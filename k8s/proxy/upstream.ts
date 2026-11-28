@@ -11,8 +11,12 @@ import net from 'node:net'
 import type { LookupAddress } from 'node:dns'
 
 /**
- * Every IPv4 address that is not publicly routable: the IANA special-purpose
- * registry, plus Azure's WireServer, a metadata service on a public address.
+ * Every IPv4 address the proxy treats as not publicly routable: the IANA
+ * special-purpose blocks, with all of 192.0.0.0/24 and the retired 6to4
+ * relay range, but without the three anycast service ranges anyone may
+ * reach (AS112 and AMT); multicast and the reserved 240.0.0.0/4, together
+ * as 224.0.0.0/3; and Azure's WireServer, a metadata service on a public
+ * address.
  */
 const NON_PUBLIC_V4 = new net.BlockList()
 for (const [prefix, bits] of [

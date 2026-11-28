@@ -660,10 +660,12 @@ operator opening it. The two exceptions are below.
 **The proxy refuses** (`k8s/proxy/upstream.ts`). Before every upstream dial a
 workspace can steer (TLS, tunneled or MITM'd; plain HTTP; the SSH tunnel's
 CONNECT), the proxy resolves the destination once and refuses it
-if any address is not publicly routable. That is anything in the IANA IPv4
-special-purpose registry (private, CGNAT, loopback, link-local,
-documentation, benchmarking, multicast and the rest), plus Azure's
-WireServer at 168.63.129.16, a metadata service on a public address. The
+if any address is not publicly routable. That is the IANA IPv4
+special-purpose blocks (private, CGNAT, loopback, link-local,
+documentation, benchmarking and the rest), less the three anycast
+service ranges anyone may reach (AS112 and AMT); multicast and the
+reserved 240.0.0.0/4; and Azure's WireServer at 168.63.129.16, a
+metadata service on a public address. The
 dial then goes to exactly the addresses checked, so a name that answers
 differently the second time (DNS rebinding) cannot slip past.
 

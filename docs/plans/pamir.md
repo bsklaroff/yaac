@@ -1,29 +1,36 @@
 # Pamir: a small orchestrator for sandboxes
 
-A proposal, not built or tried. Pamir is two Rust programs on a node
-(the node program and the relay) and the shim it puts in pods, which do
+A proposal, not built. Its spikes have run on one machine, inside a
+privileged container as the e2e tier would ("Spikes"). Pamir is three
+Rust programs on a node (pamird, the relay and the registry)
+and netshim, which it
+puts in the pods that carry connections, which together do
 for yaac what Kubernetes does today: they start
 sandboxes, watch them, and carry connections to and from them. It is
 what the `pamir` driver of docs/plans/off-kubernetes.md talks to. It lives
 in a repository of its own and knows nothing of yaac, so it can be
 deployed without it and for other things.
 
-This plan is Pamir on one machine, where its control side and its node
-side run in one process, the node program. Several machines are a follow-up,
+This plan is Pamir on one machine, where pamird runs both its halves,
+the control half and the worker half, in one process. Several machines are
+a follow-up,
 docs/plans/pamir-multi-node.md, which adds nodes behind the same API.
 
-**One path for one machine and for many.** The control side (the API,
-namespaces, Pamir's config) reaches the node side (pods, the relay, the
+**One path for one machine and for many.** The control half (the API,
+namespaces, Pamir's config) reaches the worker half (pods, the relay, the
 floor) only through the protocol a remote node's connection will carry:
-the node side serves it and the control side is its client, joined here by
-an in-memory pipe instead of a network connection. Requests
-are encoded, streams multiplexed and cancelled, and errors returned as
+the worker half serves it and the control half is its client, joined here by
+an in-memory pipe instead of a network connection. The protocol is gRPC
+over HTTP/2, which pamird already speaks to containerd, so the
+multiplexing of calls, their streams, cancelling and deadlines are its
+and none is Pamir's to invent. Requests are encoded, streams multiplexed
+and cancelled, and errors returned as
 they will be between machines, so a single-machine install exercises the
 code a fleet does, as kind does for Kubernetes today, and the follow-up
 adds a transport and the joining machinery rather than a second way to run
 pods. The protocol carries control messages only, on one machine and on
 several. No carried connection rides it and none waits on it: the relay
-decides each from the files the node program writes for it ("Two
+decides each from the files pamird writes for it ("Two
 programs"), and joins the two ends itself.
 
 ## What it replaces
@@ -42,33 +49,49 @@ Pamir has no overlay network, Services, cluster DNS, NetworkPolicy,
 replicas, rescheduling, RBAC or custom resources, and holds desired state
 only for the few pods an operator declares (below).
 
-## Two programs
+## Three programs
 
-On a node Pamir is two programs, each a system service of its own, so
-that the node program's fault or restart is not the connections':
+On a node Pamir is three programs, each a system service of its own, so
+that pamird's fault or restart is not the connections' nor a
+push's:
 
-| Program | Does | Runs as | Hears from |
-|---|---|---|---|
-| The node program | the API, Pamir's config, pods through containerd, the floor, the image store and its registry | root | the callers of its API sockets, and builds no one trusts, through the registry |
-| The relay | carries every connection: pods' sockets, imports, brokers, published ports, the namespaces' streams sockets, `egress` pods' DNS | root, with the few capabilities that binding and joining sockets take, and nothing of containerd's or the admin socket's | the header of each connection, from pods no one trusts |
+| Program | Process | Does | Runs as | Hears from |
+|---|---|---|---|---|
+| pamird | `pamird` | the API, Pamir's config, pods through containerd, the floor, the image API | root | the callers of its API sockets |
+| The relay | `pamir-relay` | carries every connection: pods' sockets, imports, brokers, published ports, `egress` pods' DNS; writes what containers print | `pamir-relay`, a user of its own, with `CAP_SYS_RESOURCE` alone | the header of each connection, from pods no one trusts |
+| The registry | `pamir-registry` | serves each namespace's registry over containerd's store | root | builds no one trusts, through the relay |
 
-**The node program is the only writer.** What may connect to what is
+`pamir` is the command an operator runs, a client of the admin socket,
+and `pamir-netshim` the program in a pod's netshim container.
+
+**pamird is the only writer.** What may connect to what is
 decided there and nowhere else: pods and their sockets, caller lists,
 imports, brokers, published ports. It writes the outcome as files under
 `/run/pamir/relay`, one for each pod and one for the published ports, as
 containerd leaves each container's spec on disk for its shim. A pod's
 file holds what the relay needs and no more: the pod's id and namespace,
-its socket directory, its broker, its imports, and its declared sockets
-with who may open each. It is not the pod's spec, which may hold the
+whether it is a static pod, its labels, its socket directory, its
+broker, its imports, its declared sockets with who may open each, each
+container's FIFO and the file its output is written to, and for an
+`egress` pod its address and the resolvers its queries go to.
+The labels and the kind are what a caller list is matched against, so a
+pod's start writes its own file and no other pod's. It is not the pod's
+spec, which may hold the
 pod's environment. Each file carries the version of its format and is
 replaced whole, written under another name and renamed, so the relay
 never reads half of one.
 
 **The relay reads those files and decides every connection from them. It
-never asks.** It watches the directory, and reads all of it when it
-starts and every few seconds besides, since a watch can miss a change. So
-no carried connection passes through the node program and none waits for
-it: while the node program is down or being replaced, connections stay
+never asks.** It watches the directory (inotify) and reads the file each
+event names, and all of them when it starts and when the kernel reports
+that its queue of events overflowed (`IN_Q_OVERFLOW`), so a burst loses
+nothing: it needs no timer for them, and idle it makes no system call
+but its word to systemd's watchdog (below). Reading
+every file on every wake would take its one thread from carrying
+connections for 21 ms at each pod's start with 1,000 pods, against
+0.6 ms (spike 15). So
+no carried connection passes through pamird and none waits for
+it: while pamird is down or being replaced, connections stay
 up, new ones are carried and DNS answers. The files cannot be wrong for
 being old, since nothing changes who may open what while the only writer
 is down. Nothing has to be sent, resent or reconnected, and either
@@ -76,25 +99,121 @@ program finds the directory as it left it.
 
 - **A pod's containers start only once the relay has bound the pod's
   socket**, which is its answer that it has taken the pod's file, so a
-  pod's first connection finds it. A file the relay cannot apply it names
-  in a status file of its own beside the directory, which the node
-  program reads when a socket has not appeared in time.
+  pod's first connection finds it. pamird watches for the socket
+  (inotify, which works on the host), so the containers start the moment
+  it is bound. The socket directory is one start's: its name is the pod's
+  id and a suffix made for that start. A pod started again under its id
+  therefore waits for a socket only the relay's reading of its new file
+  can make, and never takes the last start's for an answer. To the relay
+  a file that names another start is a pod removed and a pod added,
+  whether pamird replaced the file in one rename or removed it first: it
+  closes what it carried for the old directory, sets up the new, and
+  tells importers of both, so an importer's file for the pod goes and
+  comes back (spike 14). A file the relay cannot apply it names in a
+  status file of its own beside the directory, which pamird watches too,
+  and reports that pod's start as failed with the relay's reason.
+  A start does not wait for the socket without end ("A start overlaps
+  what it can").
 - **A pod's file goes when the pod does**, and the relay then closes
   what it carried for the pod and removes its sockets.
-- **The relay is root** because it binds in the socket root and joins the
-  floor's namespace for its resolver socket. It holds nothing of
-  containerd's or the admin socket's.
+- **The relay is not root, and holds one capability.** It reads a
+  header from every pod, none of them trusted, so a fault there should
+  not be root's. Its unit runs it as `pamir-relay`, a user of its own,
+  with `CAP_SYS_RESOURCE` and no other unless its node publishes ports
+  below 1,024 ("On the host, a socket is a published port"), which
+  exempts it from the
+  kernel's allowance of pipes for one user ("Performance"). Its
+  resolver's socket would have asked for more: it is in the floor's
+  namespace, on port 53, and joining a namespace takes `CAP_SYS_ADMIN`,
+  which opens anything on the host. So systemd binds it. A socket unit
+  of the relay's names the floor's namespace (`NetworkNamespacePath=`)
+  and hands the relay the bound sockets, one for UDP and one for TCP,
+  when it starts, so the relay never enters the namespace (spike 27).
+  The relay asks the kernel which namespace each of them is in and
+  starts only where that is the floor's, since a systemd too old for
+  the setting binds them in the host's ("What a host must have").
+  systemd keeps them while the relay restarts, so a query sent meanwhile
+  waits and is answered. The files it binds in and connects to it reaches as its user
+  ("On the host, a socket is a published port"), and containerd's socket
+  and the admin socket are root's, which it cannot open.
+
+  What a relay taken over holds is what it carries: every pod's sockets,
+  and each namespace's management socket and registry, where it could
+  write any pod's stamp ("A socket whose listener reads stamps can be
+  opened only by the relay"). That is every namespace's limits, and not
+  the machine. The user is also for the kernel's accounting: what it
+  counts for each user, pipes above all, the relay uses heavily, and
+  under root that would be taken from every other program of root's on
+  the host.
+
+**The registry reads files and never asks, as the relay does.** pamird
+writes what it needs under `/run/pamir/registry`: a file for each
+namespace, with its containerd namespace, the key its tokens are checked
+against, and what its registry may hold, and one for the machine, with
+the store's reserve. The registry watches the directory and reads the
+file an event names, and all of them when it starts and when the kernel
+reports its queue overflowed. Everything else it does is between the
+relay, which delivers it each connection, and containerd, which it
+reaches itself: no pushed byte passes through pamird.
+
+- **It holds containerd's socket, so it is root.** That socket has no
+  finer permission than all of containerd, and whoever opens it can
+  start a container with any privilege. A program of its own keeps a
+  fault or a flood in the registry from stopping the API and the pods'
+  management, and a push from ending with pamird. It does not
+  make what reads a build's bytes any less than root ("Not planned, for
+  now").
+- **A push costs the API nothing.** With a 2 GB push on the thread that
+  served it, one pod listing in ten took 11 ms and one in a hundred
+  24 ms, against 4 and 8 ms with the push elsewhere (spike 22).
+- **The two that write the store share its rules as code.** pamird serves
+  the image API and the registry the registry's protocol, so no API is
+  served twice, but both write image records to one store. How a
+  repository and a tag name a record, which containerd namespace is a
+  namespace's, the labels containerd's collector follows and the check of
+  the reserve are one library both are built from, as netshim and the
+  relay share the wire format's, so a record either writes is one the
+  other reads the same way.
+
+**systemd's watchdog ends a program that hangs.** A program that dies
+closes what it held, and whoever was waiting on it sees that at once. One
+that hangs without dying closes nothing: a hung pamird is a watch gone
+quiet, and a hung relay is every connection stalled and none refused. So
+each of the three runs under systemd's own watchdog (`WatchdogSec=`),
+which is what it is for: the program tells systemd it is alive from the
+loop that does its work, at half the interval, and systemd kills and
+starts again one it has not heard from for the whole of it. The word has
+to come from that loop: sent from a thread of its own it went on
+arriving through a hang, and nothing was ended (spike 31). The interval
+is 10 seconds unless install sets another, so a hung relay is ended and
+back well within what a pod's start waits for it ("A start returns when
+the pod's containers are running"). What could make a live program miss
+it is a machine short of memory, where a program waits to have its own
+pages read back in. So each of the three locks its memory in RAM
+(`mlockall`, with the unit's `LimitMEMLOCK=infinity`): megabytes for
+each as a rule, tens for a registry or a pamird with thousands of
+images or pods, and the relay's 450 MB only at its caps. The unit's
+limit is not optional. Under the usual one of 8 MiB the lock is taken,
+and the relay then dies at the allocation that passes it, near 1,500
+connections, so install sets the limit and checks it took. That word is
+the one thing each program does on a timer, a system call every 5
+seconds on the host. It is there so that no caller has to ping
+through its pod, netshim and the relay to learn the same thing ("What
+the connection costs, and what a caller sets"). netshim has none: it is
+in a pod, where no systemd is, and one that hangs costs its own pod its
+connections.
 
 **What a restart costs:**
 
 | Restarted | Stops meanwhile | Carries on | Comes back by |
 |---|---|---|---|
-| The node program | API calls, which a client retries; watches, which resume; pod starts and stops; an exec in flight; pushes and pulls in flight, which a build retries; reloading the host's table | pods; every carried connection, and new ones; DNS; the floor | reading its pods' specs and containerd, then writing the relay's files again, which changes none that was right |
-| The relay | every connection it carries, which reconnect; published ports and DNS, for the moment | pods; the API; the floor | reading the directory |
+| pamird | API calls, which a client retries; watches, which resume; pod starts and stops; an exec in flight; reloading the host's table and following the host's addresses | pods; every carried connection, and new ones; DNS; the floor; pushes and pulls; what containers print | reading its pods' specs and containerd, then writing the relay's and the registry's files again, which changes none that was right |
+| The relay | every connection it carries, which reconnect, a push among them; published ports, for the moment; the writing of what containers print, which waits in each one's FIFO | pods; the API; the floor; a DNS query, which waits in the socket systemd holds and is answered once the relay is back | reading the directory |
+| The registry | pushes and pulls in flight, which a build retries | pods; the API; every other connection | reading its directory |
 
-The two are replaced apart, the files' format version being all they
-share. Replacing the node program is a restart of it alone, which stops
-no pod and no connection.
+The three are replaced apart, the formats of those files being all they
+share. Replacing pamird is a restart of it alone, which stops
+no pod, no connection and no push.
 
 ## Pods
 
@@ -102,49 +221,119 @@ no pod and no connection.
 podman: one or more containers that share a network namespace and are
 started, watched and stopped together. It keeps none of the Kubernetes pod
 network: a pod has no address another can dial. Pamir has no notion of a
-workspace, a project, a spare, an allowlist or gVisor. A runtime handler is
-a name it passes to containerd, and an annotation is a string it copies
-when the pod's namespace allows it. The test of this is a second user: a
+workspace, a project, a spare or an allowlist. A runtime handler is a
+name it passes to containerd, and what Pamir knows of gVisor is only what
+running on it takes: grouping a pod's containers, its scratch and
+`/run/pod` mounts and netshim's host socket, all written by Pamir and
+none taken from a caller. The test of this is a second user: a
 pool of machines running CI jobs in sandboxes should need nothing from
 yaac.
 
 **The node is the record.** Each pod's spec is kept on disk beside the
-containers that carry its id. A node program that restarts finds its pods
+containers that carry its id. A pamird that restarts finds its pods
 still running and takes them up again without being told. A machine that
-reboots has stopped every pod: the node program then starts the declared
-ones again, and reports each namespace pod as died with the machine,
+reboots has stopped every pod: pamird then starts the static
+ones again, and reports each dynamic pod as died with the machine,
 which is its caller's to start again or not.
+
+**What a start makes, something always unmakes.** A pod's start makes
+more than containers: its network namespace, its file for the relay and
+its socket directory, the binds of its host paths, its scratch files, a
+veth and the floor's entries for an `egress` pod, its snapshots and
+their lease, a quota for a runc pod's root, and the files its containers
+print to. pamird writes the pod's spec to disk before any of them, and
+they go in one of three ways:
+
+- **A start that fails undoes what it made** before it answers, whatever
+  stopped it: an image that is not there, a mount refused, the relay not
+  answering, containerd refusing a container. The pod is reported as
+  failed to start, with the reason.
+- **A pod that ends keeps only its record**: its spec, each container's
+  exit status and what the containers printed, until its caller removes
+  the pod, so that the caller reads why, or not even that where its spec
+  asks for it to be removed ("An id names one run of a pod"). The rest
+  goes at its end, however it ended.
+- **pamird's start removes what neither could.** Each kind of thing it
+  makes is in a directory of its own or under a label of Pamir's, so it
+  lists them and removes whatever no spec on disk names, and whatever
+  belongs to a pod that had not finished starting or has ended. That is
+  where a pamird killed part way through a start is tidied, and a
+  machine that restarted: a scratch file is on disk, outlives a restart,
+  and holds a dead pod's files in clear.
 
 **A pod keeps running when everything else is down.** Restarting or
 upgrading the program that uses Pamir must not stop a pod, and neither
-must restarting the node program.
+must restarting pamird.
 
-**Pods are of two kinds**, told apart by who starts them:
+**Pods are of two kinds**, told apart by who starts them. A static pod
+is what Kubernetes calls by that name: set down in the node's own
+config, kept running by the node's own program, and only watched through
+the API. Here an operator declares one through the admin socket, and its
+entry in Pamir's config is its declaration. A dynamic pod is one a
+caller starts through the API while Pamir runs:
 
-| | Declared pods | Namespace pods |
+| | Static pods | Dynamic pods |
 |---|---|---|
 | Started by | Pamir's config, written through the admin socket | a namespace's management socket |
 | For yaac | mountd and the memory pod; the server, proxy, site router and tunnels | workspaces, spares, site releases, builders |
 | May use | any runtime, any host path, privilege, the host's process namespace (mountd), `egress` | only what their namespace's limits allow (below) |
-| Lifecycle | kept running, restarted in place when they exit, replaced when their declaration changes | started and stopped by their caller, and reported, never restarted, when they die |
-| Through a management socket | watched, its logs read, and restarted as declared: no stop, exec or streams | everything the socket grants |
+| Lifecycle | kept running, restarted when a container of theirs exits, replaced when their declaration changes | started and stopped by their caller, and reported, never restarted, when they end |
+| Through a management socket | watched, its logs read, and restarted as declared: no stop or exec | everything the socket grants |
 
-Namespace pods are where Pamir holds no desired state: their caller,
+Dynamic pods are where Pamir holds no desired state: their caller,
 yaac's database for yaac, is the record of intent, and its reconcile loop
-converges. A namespace pod's id is the caller's, so a repeated start is
-answered as the first was, and nothing moves by itself.
+converges, and nothing moves by itself.
 
-**Every pod belongs to a namespace, declared pods included.** A
-declaration names its namespace, so a declared pod's images are in that
+**An id names one run of a pod.** A dynamic pod's id is its caller's,
+and Pamir never starts one a second time:
+
+- A start under an id that is taken, with the spec it was taken with,
+  is answered with that pod as it stands, running or ended. So a start
+  sent twice, its first answer lost, runs once.
+- A start under a taken id with another spec is refused, and changes
+  nothing.
+- A pod that has ended keeps its id with its record, until its caller
+  removes it. To run under the id again a caller removes the pod and
+  starts one. Removing a pod that still runs is refused: it is stopped
+  first.
+- **A spec may ask that its pod be removed when it ends**, as `docker
+  run --rm` does. Its record then goes with the rest and its id is free
+  at once, however it ended. Its caller learns how from the watch's
+  last event for it, which carries each container's exit status, or,
+  having missed that, from the pod no longer being listed. What its
+  containers printed goes too, so it is for a pod whose caller does not
+  read that afterwards.
+
+**A pod is over when every container of its caller's has exited.**
+netshim is Pamir's and does not count, as a sidecar does not in
+Kubernetes: once the caller's last container exits, Pamir stops netshim
+and reports the pod as ended, with each container's exit status. Each
+container's exit is an event on the watch as it happens, so a caller for
+whom one container is the pod, as the workspace's container is for yaac,
+stops the pod itself when that one goes. Pamir does not choose which of
+a caller's containers matters. Two cases are not the caller's to end:
+
+- under gVisor a pod ends when its first container does, whatever the
+  others are doing, since that container is the sandbox ("The engine").
+  In a pod that carries connections it is netshim, and its exit is
+  reported as netshim's and not as the workload's. The caller's
+  containers are killed with it and their exits arrive first, a few
+  milliseconds ahead of netshim's own, so Pamir calls a container's exit
+  the workload's only once it knows netshim's task still runs (spike
+  26). In a pod with no netshim it is the caller's first container;
+- a static pod is restarted when any one of its containers exits,
+  since each is part of something meant to stay up.
+
+**Every pod belongs to a namespace, static pods included.** A
+declaration names its namespace, so a static pod's images are in that
 namespace's containerd store, its management socket can watch it, and
 caller lists can admit that namespace's pods to its sockets; what sets it
 apart is that its declaration may grant more than the namespace's limits
 and that the management socket can only watch it, read its logs and
-restart it as it is declared, never stop it, exec into it or stream to
-it. A
+restart it as it is declared, never stop it or exec into it. A
 service for the whole machine rather than one install is declared in the
 reserved `system` namespace, which has no management socket and is
-changed only through the admin socket, so two installs on one machine
+managed only through the admin socket, so two installs on one machine
 share it rather than each running their own. yaac's memory pod, which
 bounds swap and kills the workspace furthest over its request across the
 machine, is one; mountd, the server, the proxy, the router and the
@@ -164,99 +353,276 @@ A `system` pod therefore serves installs of different versions, and keeps
 what it relies on (the labels it reads, how it finds the pods it watches)
 stable across them.
 
-`system`'s images are in its own containerd store. Nothing builds or
-pushes into it, so it has no registry socket: an install builds a
-`system` pod's image straight into that store, and the admin socket
-offers the image API for `system` (list, check, pull by digest, remove).
-Layers it shares with another namespace's images are stored once.
+`system`'s images are in its own containerd store, and it has a registry
+as every namespace has, with a key of its own in Pamir's config. Who may
+push there is root's to say three times over:
 
-Declared pods are the operator's, as Kubernetes' static pods and DaemonSets
+- every pod of `system` is declared through the admin socket, so only
+  root puts a pod there at all;
+- the registry's socket admits only the pods of `system` that its caller
+  list names, as any namespace's does, so an install names its builder
+  pod for the length of a build and takes it off after, and the memory
+  pod itself cannot push;
+- each request carries a token signed for `system`'s key.
+
+A program on the host reaches it only through a port the admin socket's
+config publishes. An install may instead build a `system` pod's image
+straight into the store ("An image may be put straight into the store"),
+and either way manages it with the image API on the admin socket (list,
+check, pull by digest, remove). Layers it shares with another
+namespace's images are stored once.
+
+Static pods are the operator's, as Kubernetes' static pods and DaemonSets
 are, and Pamir keeps them as desired state with two rules and no more. One
-restart rule, always and in place, as systemd's, after a wait that doubles
+restart rule, always, as systemd's, when any container of the pod's
+exits, after a wait that doubles
 from a second to a minute while the pod keeps failing and goes back to a
 second once it has run for ten minutes, each restart an event on the watch;
 and a changed declaration replaces the pod, stopped then started, with the
-gap accepted. There are no rollouts, replicas, rollbacks, liveness probes,
+gap accepted. A restart keeps the pod's id, spec, mounts and declared
+sockets, but its containers are new, each on a fresh writable layer, as
+the kubelet's are, since runsc refuses to start a container again on a
+layer it has run on, and so is its socket directory ("Three programs").
+There are no rollouts, replicas, rollbacks, liveness probes,
 start ordering or dependencies between them: a pod that needs another
 retries until it is there, as a program under systemd does. Needing any of
 those is the sign of growing into Kubernetes, and is refused.
 
-**A declared pod takes what changes as data, never through its spec.**
+**A static pod takes what changes as data, never through its spec.**
 Changing a spec takes the admin socket, so what a user turns on at run
-time reaches a declared pod as files in a directory it mounts, or over a
-socket it reads, from the caller that knows it. yaac's site router reads
-its route table from a file the server writes, and a tunnel is declared
-from the start and idles until the server writes its credentials. No user
-action then needs root.
+time reaches a static pod as files in a directory it mounts, or over a
+socket it reads, from the caller that knows it. A program under gVisor
+cannot watch a file that something outside its pod writes: gVisor's
+inotify reports only changes made inside the sandbox (spike 8). So a
+static pod that watches files written from outside runs under runc,
+and one under gVisor takes its data over a socket, or is restarted to
+read it again. yaac's site router is under gVisor, and takes its routes
+from the server over a socket it declares
+(docs/plans/off-kubernetes.md "Sites"). A tunnel is declared
+from the start and idles until the server writes its credentials and
+restarts it through the management socket, so it reads them as it starts
+and watches nothing. No user action then needs root.
 
 ## The API
 
-An HTTP API with a watch stream, served on unix sockets (below), so it is
-usable from TypeScript or any other language. On a namespace's management
-socket:
+A gRPC API, served on unix sockets (below) and described by one schema,
+from which a client is generated for TypeScript or any other language.
+For a namespace, on its
+management sockets and the admin socket alike:
 
-- start a namespace pod under the caller's id;
-- stop, exec into, and read the events and the logs of a namespace pod;
-- read the logs of a declared pod of the namespace, and restart it;
-- watch everything in the namespace, declared pods included, as one
+- start a dynamic pod under the caller's id;
+- stop, exec into, and read the events and the logs of a dynamic pod;
+- remove a dynamic pod that has ended, and its record with it;
+- read the logs of a static pod of the namespace, and restart it;
+- read what the namespace's pods are using, static pods included;
+- watch everything in the namespace, static pods included, as one
   stream.
 
-Streams are not on it. A namespace has a streams socket beside it, which
-the relay serves, so that a stream outlives a restart of the node
-program. On it a caller opens a stream to a namespace pod's socket, with
-a header that names the pod and the socket, and receives the connections
-a pod makes.
+The admin socket alone also execs into a static pod, which is how an
+operator opens a shell in one. A static pod may hold what its
+namespace's limits would not allow, so a namespace's own sockets do not
+offer it, and the exec's process holds what its container does.
 
-It is REST with JSON, as Kubernetes', Docker's, podman's and Incus's APIs
-are, rather than gRPC as containerd's, since its main caller is
-TypeScript. It borrows three conventions:
+No connection into a pod is on it. A pod's socket is reached by a pod
+that imports it ("Inside a pod, a socket is a file"), which the relay
+carries, so a connection outlives a restart of pamird. A
+manager that runs as a pod reaches its pods this way: yaac's server
+reaches every workspace through one import.
 
-- **Watching as Kubernetes does.** A watch is a long-lived response of
-  one JSON event per line, each carrying a version, and a client that
+It is gRPC, as containerd's API is, and as the interfaces the kubelet
+has to its runtime, its storage drivers and its device plugins are: a
+daemon on a unix socket whose callers are programs. Kubernetes', Docker's
+and Incus's own APIs are REST with JSON, for callers who are people and
+scripts. Pamir's callers are yaac's server and its own `pamir` command,
+and each gets a generated client. pamird already speaks gRPC to
+containerd and between its halves ("One path for one machine and for
+many"), so its API adds no second server and no second way to describe
+one. A TypeScript client in a pod reaches it through an import, under
+gVisor and under runc, with pamird knowing the calling pod on every call
+(spike 31). Three things about it:
+
+- **Watching as Kubernetes does.** A watch is a call whose answer is a
+  stream of events, each carrying a version, and a client that
   reconnects resumes from the last version it saw rather than missing
   events, with a full listing to resynchronize from when the version it
-  holds is too old. Versions are kept on disk with the pods' specs, so a
-  watch cut by the node program's restart resumes the same way, and a
-  client holding a version the restarted program never wrote is told to
-  list again. That is the list-then-watch a Kubernetes client does,
-  and the "watch stream, plus a listing on resync" the `pamir` driver
-  expects.
-- **Exec as Docker does.** An exec is made, then started, and the start
-  takes over its request's connection with an HTTP `Upgrade`. With a
-  terminal the stream is raw both ways. Without one, what comes back is
-  framed, each frame saying whether it is the command's output or its
-  errors, as Docker frames it. Two more calls name the exec by its id:
-  one answers whether it has ended and with what exit status, the other
-  resizes its terminal. An exec runs through containerd and so through
-  the node program, and ends when that restarts.
-- **A published schema.** The API is described in OpenAPI 3.1, whose
-  types are standard JSON Schema, so a client can be generated from it,
-  and the in-memory fake yaac's unit tests use is checked against the same
-  description the node program serves. It is generated from the node
-  program's own code (`utoipa`), so it cannot drift from what is served.
-  OpenAPI describes requests, responses and the watch event's type, but
-  not a stream's behavior, so that is prose in the description, as
-  Kubernetes writes it: how a watch resumes from a version, and how an
-  exec's upgraded stream is framed. AsyncAPI could describe the
-  watch formally, which one endpoint does not justify.
+  holds is too old. Versions are kept in memory, with a short run of
+  recent events to resume from, and each carries an epoch pamird takes
+  when it starts. A client that reconnects to the same pamird resumes;
+  one holding another epoch's version, after a restart, is told to list
+  again, and the listing is the truth as it stands, so nothing is missed.
+  Keeping versions across a restart would mean keeping on disk every
+  event a client might have missed, each removed pod among them, to spare
+  a listing of a few hundred pods after a restart. That is the
+  list-then-watch a Kubernetes client does, and the "watch stream, plus a
+  listing on resync" the `pamir` driver expects. Following a container's
+  log is a stream of the same kind, and so is a listing: a pod to a
+  message, ending with the version a watch resumes from. A thousand pods
+  in one message is 6.5 MB, past the 4 MB a gRPC client takes unless
+  told otherwise, and five thousand cost pamird 130 MB to send as one
+  message against 11 MB as a stream, memory it keeps locked.
+- **An exec is one call, with a stream each way.** The caller's first
+  message names the command, whether it has a terminal and that
+  terminal's size; after it come the command's input, a new size for
+  its terminal, and the end of its input. Back come its output, its
+  errors, and last its exit status. So a command is run and its status
+  known in one call, with no id to ask by and nothing kept once the
+  stream ends. A stream that ends with no status is one that broke, as
+  it does when pamird restarts: an exec runs through containerd and so
+  through pamird, and ends with it. With a terminal, output and errors
+  arrive as one, as a terminal makes them, and a new size is taken only
+  then: an exec without a terminal has nothing to resize, and refuses
+  one. No exec outlives its call, and a caller that wants a command to
+  run on starts it so inside the pod.
+- **A published schema.** The API is its `.proto` files, which Pamir
+  publishes with each release. They describe every call, its messages
+  and its streams, a watch's events and an exec's messages among them,
+  so no part of the API is prose alone. A client is generated from them,
+  and the in-memory fake yaac's unit tests use implements the service
+  they generate, so the compiler holds it to what pamird serves. Pamir's
+  own build compares them with the last release's and refuses a change
+  that would break a caller of it. pamird also answers what it serves
+  (gRPC's reflection), so a tool such as `grpcurl` pointed at a socket
+  needs no schema in hand, which is what `curl` would have been for.
+- **Its reference is made from the same files.** What a call, a message
+  or a field means is written once, as its comment in the `.proto`
+  file, which a generated client carries too. The build makes the
+  API's reference from those comments (`protoc-gen-doc`, as Markdown
+  kept in Pamir's repository) and fails where one is missing or the
+  reference is out of date, so it cannot fall behind the schema. One
+  tool does the checks, `buf`: the comments, and a change that breaks a
+  caller. Nothing is published to a registry of schemas. What no one
+  call says is still prose beside it: how a watch resumes, what a start
+  waits for.
 
-**An exec may bring its own program.** In place of a path in the
-container, the request may name a file beneath one of the namespace's
-prefixes. Pamir opens it by descriptor and has the runtime run that
-descriptor (runsc's `--exec-fd`), with the process's arguments,
-environment and capabilities given whole in the request. So a caller runs
-a static helper of its own in a container whose image it does not trust,
-with nothing of the image's on the way: not its files, its libraries or
-its environment. And no program outside Pamir has to enter a sandbox, or
-know where a runtime keeps one.
+**What the connection costs, and what a caller sets** (spike 31):
 
-**Pamir keeps what each container prints.** With no CRI between them,
-giving a container its output is Pamir's to do: it writes each
-container's output and errors to a file of its own, capped at a size
-Pamir's config sets (10 MB unless it says otherwise), the oldest lines
-going first, so a pod no one trusts fills no disk by printing. The logs
-call reads a container's file and may follow it. A pod's files go when
-the pod is removed, not when it dies, so a caller reads why.
+- **One connection carries everything a caller does**, a watch and its
+  execs together, and so one carried connection through the relay. A
+  watch's events were not held up by an exec's output on it.
+- **Nothing pings unless a caller asks.** With a watch open and nothing
+  happening, pamird, the relay and netshim made no system call in ten
+  minutes, with either client. A pamird that ends closes its
+  connections, so its callers see that at once, and a caller's own loop
+  had its watch delivering again 0.4 s later. An exec does not resume:
+  its caller starts it again.
+- **A pamird that hangs without ending closes nothing**, until
+  systemd's watchdog ends it, within ten seconds ("systemd's watchdog
+  ends a program that hangs"): a watch on a frozen pamird was delivering
+  again 9 s after the freeze.
+- **So a caller sets no ping.** One was needed in the spike: with
+  pamird's stand-in killed again and again, 12 of 19 calls made just
+  after a restart stayed open for good, with no event and no error. The
+  cause was the spike's netshim. The relay, unable to reach the stand-in,
+  closed the connection netshim had already sent the caller's first
+  bytes into; netshim's read was answered with a reset, and it ended
+  that direction and waited on the other, which had nothing to wait
+  for. Ending the connection on a failed read left none of 118 such
+  calls hanging, with no ping ("Performance"). On one machine every end
+  of a connection is a process on one kernel, a process that dies closes
+  its sockets, and with that rule the close reaches the caller. What is
+  left is a program alive and stuck: the watchdog ends pamird, the relay
+  and the registry, and a pod's netshim has none.
+- **The API is no way to move much data.** A stream on it carried 26
+  MiB/s from a gVisor pod and 66 from a runc one, held there by HTTP/2's
+  windows, which Pamir leaves as they are: nothing on the API is bulkier
+  than a command's output, which containerd's own exec holds to about 35
+  MiB/s whatever the windows. What has to move fast goes by a pod's
+  socket through an import, which the relay splices at 250 to 1,000
+  MiB/s.
+- **An exec's keystroke** took 2.6 ms from a gVisor pod and 1.6 from a
+  runc one at the median, against 1.1 and 0.6 for as many bytes over a
+  plain connection the same way. A caller that cancels an exec ends its
+  command, within milliseconds.
+
+**A caller reads what pods use, and Pamir keeps none of it.** One call
+answers for every pod of a namespace, as a stream, a pod to a message:
+
+- its memory in use, the most it has used, its swap, and its limit;
+- the CPU time it has had in all, from which a caller works out a rate
+  between two readings;
+- what each container's root filesystem holds, and what the pod's
+  scratch does.
+
+pamird reads them when it is asked, from the pod's cgroup and from the
+sizes of the files that back its root and scratch, and holds no history:
+how often to ask, and what to keep of the answers, are the caller's, so
+nothing here runs on a timer. The figures are a pod's and not a
+container's, but for the root filesystem. Under gVisor a pod's
+containers are one process to the host, which counts them together, and
+telling them apart would mean asking the sentry at each reading. What
+the whole machine has and uses is not on this call. Not run.
+
+**Pamir keeps what each container prints, and the relay writes it.**
+With no CRI between them, giving a container its output is Pamir's to
+do. pamird makes a FIFO for each container and names it as the task's
+output and errors; the containerd shim opens the path it is given and
+writes all the container prints there. The relay reads each FIFO and
+writes the container's file, as containerd's own CRI and Docker read a
+container's output themselves (spike 37).
+
+- **The shim is given no file.** A shim whose write to a file fails, for
+  a full disk as for a file at its limit, stops reading the container's
+  output for good: the container stays running, blocks at its next
+  write, and nothing frees it, not space coming back nor a quota raised
+  (spike 32). A reader of Pamir's own that cannot write drops what it
+  read and reads on, so the container never waits on the disk: with no
+  room its output was dropped, and written again once there was room.
+  The relay counts what it drops for each pod.
+- **The relay, and not pamird, so that pamird's restart is no
+  container's wait.** While nothing reads a FIFO, a container that
+  prints blocks once the FIFO is full. With pamird reading, a pamird
+  that stayed down would in time stop every program that prints, yaac's
+  server and proxy among them, though no connection waits on pamird.
+  The relay being down already stops every connection, so a container's
+  output waiting on it too is nothing new to go wrong.
+- **A relay that restarts loses nothing, and no container is told.**
+  The shim keeps a reading end of the FIFO open itself, so a write to
+  it never fails for want of a reader: the container blocks when the
+  FIFO is full and goes on when the relay reads again. A relay killed
+  and started again five seconds later left no gap and no repeat in any
+  log, under gVisor and under runc. The FIFO is left at the kernel's
+  64 KiB, half an hour's printing at a line a second and milliseconds'
+  at megabytes a second. Grown to 1 MiB it held a second or so more,
+  and a thousand of them could keep a gigabyte of the kernel's memory.
+- **On a thread of its own.** Writing a file can wait on the disk, and
+  the relay's one thread for connections must not. So the relay reads
+  the FIFOs and writes the files on a second thread, which touches no
+  connection. With it, 16-byte round trips through the relay took 0.5
+  ms at the median beside a printer at full speed, a slow disk and a
+  full one, as with nothing printing; on the relay's one thread a
+  printer took them to 1.7 ms and a slow disk to a second each. It
+  learns each container's FIFO and file from the pod's file, as it
+  learns everything else.
+- **A container that prints faster than a rate waits.** Copying one
+  container's output at full speed took that thread's whole core, and
+  every other container's output waits behind it. So each container
+  has a rate, 1 MiB a second unless Pamir's config says otherwise, past
+  which the relay stops reading its FIFO until the rate allows, and the
+  container blocks in its write, as on a slow terminal. Reading and
+  dropping what is over the rate cost the same core as writing it.
+- **The cap is the relay's own writing.** A container's output is kept
+  to a size Pamir's config sets, 10 MB unless it says otherwise, the
+  oldest going first. The relay writes one file until it holds half
+  that, then starts another, numbered after it, and removes the one
+  before, on any filesystem: no cut of a file another program is
+  writing, and no watch on a file's size. Between half the cap and all
+  of it is kept.
+- **The relay opens a FIFO before the shim does.** The FIFO is root's
+  with the relay's group, mode `0660`, and the relay opens it for
+  reading and writing, so the shim's open never waits for a reader. The
+  files' directory is the relay's own. The relay makes a container's
+  first file once it holds its FIFO, which is its answer to pamird that
+  the container may start, where a pod has no socket to be that answer.
+- **The logs call is pamird's, and reads those files.** It reads the
+  older file and then the newer, and may follow: a follower is woken by
+  a watch of its own on the directory (inotify), kept for as long as it
+  follows, and goes on into the next file when the relay starts one. A
+  follower more than a file behind is told what it missed, the files
+  being numbered. A pod's files go when the pod is removed, not when it
+  dies, so a caller reads why.
+- **Output and errors share a FIFO.** The shim copies the two apart, so
+  their order against each other is lost before either is written, as
+  it is with a file.
 
 **Namespaces separate the users of one machine**, such as an install and
 the test runs beside it, as Kubernetes namespaces do. Every pod belongs to
@@ -265,46 +631,73 @@ a containerd namespace of its own, so installs keep separate image and
 snapshot records too.
 
 **Access is a socket, not a token.** Every caller sits on the machine, so
-identity is which socket a caller connected to. One admin socket serves
-the machine, and each namespace has three:
+identity is which socket a caller connected to. The API is one, with the
+namespace named in each request, and its sockets differ only in how much
+of it each serves:
 
-| Socket | Who reaches it | What it grants |
+| Socket | Who opens it | What it serves |
 |---|---|---|
-| `/run/pamir/admin.sock`, root only | root, through `sudo pamir …` | namespaces and their limits, declared pods, published ports, the floor's openings |
-| `/run/pamir/ns/<name>/api.sock`, the namespace's management socket | a program on the host that its file permissions admit (a test rig's user for a test run); a pod its config names, through an import (yaac's server) | that namespace's pods within its limits, and its images, and nothing else |
-| `/run/pamir/ns/<name>/streams.sock`, the namespace's streams socket, which the relay serves | as the management socket: a host program its permissions admit, a pod its config names (yaac's server) | a stream to any socket of that namespace's namespace pods, stamped as the namespace's manager |
-| `/run/pamir/ns/<name>/registry.sock`, the namespace's registry | a pod its config names, through an import or a broker (yaac's proxy, carrying builds); a program on the host, through a published port | what a signed token's scopes allow (below) |
+| `/run/pamir/admin.sock` | root, through `sudo pamir …` | the whole API: namespaces and their limits, static pods, published ports, the floor's openings, and every namespace's pods and images |
+| `/run/pamir/ns/<name>/api.sock`, the namespace's management socket for pods | the relay alone, for a pod the namespace's config names, through an import (yaac's server) | that namespace's pods within its limits, and its images, and nothing else, each call known by the pod that made it |
+| `/run/pamir/ns/<name>/host.sock`, its management socket for the host, bound only where its config names a group | a program on the host in that group (a test rig's user for a test run) | the same, each call known by the user that made it |
+| `/run/pamir/ns/<name>/registry.sock`, the namespace's registry, which the registry program serves | the relay alone, for a pod the config names, through an import or a broker (yaac's proxy, carrying builds), and for a program on the host, through a published port | what a signed token's scopes allow (below) |
 
-The namespace is implied by which socket a request arrives on, so a
-token is checked against that namespace's key, its repositories are that
+A namespace's socket serves that namespace and refuses a request that
+names another, and the registry's namespace is its socket's. The admin
+socket serves the same calls for every namespace, held to the same
+limits: what goes past a namespace's limits is a static pod. Two calls
+are the admin socket's alone: the pull of an image from an outside
+registry ("Only the admin socket pulls from an outside registry"), and
+an exec into a static pod. So a token
+is checked against that namespace's key, its repositories are that
 namespace's containerd namespace's, and nothing aimed at one namespace
 reaches another.
 
-None of these sockets' files is mounted into a pod. A pod reaches one only
-through an import, a socket file in its own pod that the shim serves
-("Inside a pod, a socket is a file"), which the relay carries and checks
-against that socket's caller list, as it does for every socket a pod
-declares; a program on the host opens the file itself, as its permissions
-allow. yaac's server thus reaches its management API at a path in its own
-pod, like everything else it reaches, and a pod no config names reaches
-none of them.
+A pod comes through the relay and the host through a socket file it
+opens, so no socket has callers of both kinds. None of these files is
+mounted into a pod: a pod reaches one only through an import, a socket
+file in its own pod that netshim serves ("Inside a pod, a socket is a
+file"), which the relay carries and checks against that socket's caller
+list, as it does for every socket a pod declares. yaac's server thus
+reaches its management API at a path in its own pod, like everything
+else it reaches, and a pod no config names reaches none of them.
 
-A namespace's sockets on the host are owned by root and a group the
-namespace's config names, mode `0660`, as Docker's socket is owned by its
-`docker` group, so a test rig's user is admitted by joining that group and
-needs no root. Every connection to a host socket is logged with the
-connecting process's user id, which the kernel reports (`SO_PEERCRED`),
-so the log says who did what even where a group admits several users.
-This is the model local daemons share (Docker, containerd, podman, Incus):
-opening the socket is the credential.
+**A socket whose listener reads stamps can be opened only by the relay.**
+A stamp is bytes at the front of a connection, which anything that can
+open the socket could write. `api.sock` and `registry.sock` are root's,
+with the relay's group and mode `0660`: the relay delivers a pod's
+connection there with its stamp, as it delivers to any socket, and
+pamird, or the registry, reads which pod is calling: the stamp comes
+ahead of everything else on the connection, and names the caller of
+every call made on it. `admin.sock` and
+`host.sock`, which programs on the host open directly, read none, and
+know a caller as the kernel reports it (`SO_PEERCRED`).
 
-**Pamir's config** holds what an operator sets: declared pods, namespaces,
-the floor's openings, each with the pods it is for, and published ports.
-The control side keeps it, the admin socket alone changes it, and it
+**A host socket exists only where an operator asks for one.** A namespace
+whose config names a group gets `host.sock`, owned by root and that
+group, mode `0660`, as Docker's socket is owned by its `docker` group and
+as Incus and libvirt keep a narrower socket beside their administrator's.
+A test rig's user is admitted by joining the group and needs no root. A
+namespace that names none is reached from the host through the admin
+socket alone.
+
+pamird logs every call that changes something with its caller:
+the user on `admin.sock` and `host.sock`, the pod on `api.sock`. So the
+log says who did what even where a group admits several users or a
+config names several pods. Opening the socket is the credential, which
+is the model local daemons share (Docker, containerd, podman, Incus).
+
+**Pamir's config** holds what an operator sets: static pods, namespaces,
+the floor's openings, each with the pods it is for, the destinations it
+drops beside its own list, and published ports.
+The control half keeps it, the admin socket alone changes it, and it
 applies to every node. Each namespace has a section of it: its limits, its
-sockets' group and caller lists, and its registry's public key. A few
+sockets' caller lists, its host socket's group if it is to have one, its
+registry's public key, what that registry may hold, and the resolvers
+its `egress` pods use where those are not the host's. A few
 settings are a node's own, chosen by install on that machine because they
-depend on it: its pods' address range.
+depend on it: its pods' address range, whether its relay may bind a
+port below 1,024, and which of its devices are its uplinks.
 
 **A namespace's pods are held to its limits**, set in its section of
 Pamir's config:
@@ -314,21 +707,23 @@ Pamir's config:
   yaac, its data dir's tiers);
 - no privilege, and capabilities from a short list (for yaac, a builder's
   engine capabilities and its bind helper's, inside gVisor), which an
-  exec's process is held to as a container's is. The shim Pamir injects is
+  exec's process is held to as a container's is. netshim is
   Pamir's own container, not the caller's, so its `NET_ADMIN` is outside
   the limits;
 - the network modes they may use (for yaac, `none` alone; a namespace
   whose pods need the internet directly, a CI pool's say, may be allowed
   `egress` too, behind the same floor);
-- the annotations they may carry, by prefix, and none unless the
-  namespace lists it (for yaac, `dev.gvisor.spec.mount.`, which shapes
-  its scratch and tmux mounts). A runtime reads some annotations as
-  instructions, gVisor's own settings for one sandbox among them, and
-  containerd's CRI service, which filters them by such a list under
-  Kubernetes, is not in Pamir's path. A pod carrying any other is
-  refused, not started without it. The annotations Pamir writes itself,
-  those that put a pod's containers in one sandbox above all, are taken
-  from no spec, a declared pod's included, and no list can admit them.
+- the largest root filesystem one may ask for ("A pod's root filesystem
+  has a size");
+- no annotations. A runtime reads some annotations as instructions,
+  gVisor's own settings for one sandbox among them (runsc lets a
+  container raise its own `host-uds` through `dev.gvisor.flag.` without
+  the administrator's leave), and containerd's CRI service, which filters
+  them under Kubernetes, is not in Pamir's path. So a pod's spec carries
+  none, a static pod's included, and one that does is refused. Pamir
+  writes the few it needs itself: those that put a pod's containers in
+  one sandbox and name its pod, the mount hints for `/run/pod` and for
+  scratch mounts (below), and netshim's `host-uds`.
 
 So the management socket is not root on the machine. One taken can do
 whatever its namespace's limits allow, which for yaac is to read and
@@ -336,9 +731,9 @@ change everything in the data dir, a compromised install, but not run
 anything outside gVisor, mount anything outside the data dir, give a pod
 a way out other than the brokers it is admitted to (since yaac's
 namespace has no `egress`, the only one is the proxy), do more to a
-declared pod than read what it logged and restart it as it is declared,
+static pod than read what it logged and restart it as it is declared,
 or change anything the admin socket guards. Root is left to
-the admin socket, install that writes through it, and the declared pods.
+the admin socket, install that writes through it, and the static pods.
 For that to hold:
 
 - **A host path is resolved beneath its prefix by descriptor, and the
@@ -364,19 +759,40 @@ For that to hold:
   and of the mount a host path resolves to at every pod start, by its
   descriptor, and refuses either that lacks one. The flags are the
   host's mount's: on the pod's own view of the directory they would do
-  nothing, since the file is run from the host's path. Mapping a pod's
-  root to an unprivileged host uid would remove the cause, and spike 3
-  tries it.
-- **mountd, a declared pod that binds into sandboxes at the server's
+  nothing, since the file is run from the host's path. They are the second
+  wall: the first is the namespace's user mapping (below), under which a
+  file a pod's root writes is nobody's on the host.
+- **A namespace's pods run in a user namespace of its mapping**: root to
+  a range of unprivileged host uids, and the uid its workloads run as to
+  the host uid that owns the directories they mount (for yaac, the install
+  uid), so those files keep one owner on both sides. runsc runs a pod's
+  sentry and gofers inside it. The image is not copied for it: Pamir
+  prepares each container's root snapshot with containerd's id-mapping
+  labels, so the overlay snapshotter mounts the image's layers id-mapped
+  and gives the writable layer to the mapped root. A file host root owns
+  is then out of the pod's reach, root's included, so an existing data
+  dir whose files host root owns is shifted once, a `chown` pass over
+  them (100k files took half a second). Static pods run unmapped, as the
+  host's root, when their declaration says so. What it costs is that a
+  workload that got out of its sandbox would be that host user, which
+  for yaac is the install's own and on a laptop the person's login, and
+  no throwaway one. A user range for each pod would end that ("Not
+  planned, for now").
+- **mountd, a static pod that binds into sandboxes at the server's
   request, applies the same rules**: only named directories, each opened
   by descriptor beneath its root, and every bind made with `nosuid` and
   `nodev`. It is where the limits are most easily undone.
-- **An image a declared pod names cannot be removed** through the image
-  API, so a taken management socket cannot break the declared pods' next
+- **An image a static pod names cannot be removed** through the image
+  API, so a taken management socket cannot break the static pods' next
   start.
-- **A streams socket reaches namespace pods only.** yaac's server
-  reaches the proxy and the router through their declared sockets, as any
-  pod would.
+- **The management socket pulls no image from outside.** containerd
+  would make the fetch from the host's own network, past the floor
+  ("Only the admin socket pulls from an outside registry").
+- **The management socket opens no pod's socket itself.** A socket is
+  reached only by a pod on its caller list ("A declared socket names its
+  callers"). So a taken management socket reaches what its exec reaches,
+  in dynamic pods alone, and what a pod it starts is admitted to: the
+  sockets that admit dynamic pods by label, a broker's above all.
 
 A namespace is a boundary against collisions between its users, such as
 an install and a test run, not against one who means harm: within the
@@ -400,21 +816,81 @@ the runtime handler is:
   and which all of them join. No CNI is called. Under gVisor this holds
   beneath runsc's own `network = "none"`; under runc it is the whole of
   it; under a micro-VM it is why the guest gets no NIC.
-- **`egress`**, for a pod that must reach the internet itself, declared
+- **`egress`**, for a pod that must reach the internet itself, static
   (yaac's proxy, server and site tunnels) or in a namespace whose limits
   allow it: the same namespace plus one veth, whose other end is in the
   floor's namespace (below) and whose traffic leaves by the host's
-  uplink, masqueraded. The floor passes public destinations and return
-  traffic and drops the rest. It is kernel state outside the pod, so
-  nothing in the pod can change it, and it holds while Pamir is down.
-  Internal destinations are opened only in Pamir's config, each for the
-  pods it names, never through a namespace's socket.
+  uplink, masqueraded. The floor passes public destinations other than
+  the host's own addresses, what an opening names, and return traffic,
+  and drops the rest. It is kernel state outside the pod, so nothing in
+  the pod can change it, and it holds while Pamir is down. Internal
+  destinations are opened only in Pamir's config, each for the pods it
+  names, never through a namespace's socket.
+
+**`egress` is the kernel's forwarding and not the relay's carrying.** A
+pod with an interface is what most of this section is for: the floor's
+namespace and its table, the host's table and its reloading, the host's
+addresses followed, forwarding turned on, a resolver. Carrying those
+pods' connections through the relay instead, to a broker of Pamir's own
+on the host that dials public addresses, as a sandbox's are carried to
+its broker, would spare all of it. It is not done, for what it would
+cost the pods `egress` is for:
+
+- **UDP.** The relay carries streams ("Performance"). A tunnel without
+  datagrams is slower or stops: tailscale falls back from its direct
+  paths to its relays, and cloudflared from QUIC to HTTP/2.
+- **A second crossing for every sandbox's connection.** yaac's proxy is
+  an `egress` pod, and every sandbox's connection leaves through it.
+  Carried, each would cross a netshim and the relay again on its way
+  out, at what a hop costs there, and hold a second set of the relay's
+  descriptors.
+- **Whatever is not a TCP connection**: ICMP, and a program that needs a
+  source port or an address of its own.
+
+`egress` pods are few and their operator's: static, or in a namespace
+whose limits allow them. What the floor costs is paid once for a
+machine, in pamird and in what install checks, and none of it is on a
+sandbox's path.
+
+**A user-mapped runc pod's network namespace is its user namespace's.**
+A kernel lets a pod mount its own `/sys`, bind a low port or open a raw
+socket only where the pod's user namespace owns its network namespace,
+and one pamird made as the host's root is the host's. So for such a pod
+pamird makes the two together, the network namespace inside the user
+namespace, pins both, and has every container join both by path, its
+spec repeating the mapping, which runc asks for. That is how Kubernetes
+builds a pod with a user namespace. The pod then has its own `/sys`,
+with its own devices and cgroup tree and nothing of the host's, and a
+start takes no longer (spike 35). Three things follow:
+
+- **pamird still sets the pod's network up from outside**, as the
+  host's root: netshim's route and rule, and an `egress` pod's veth and
+  address.
+- **A capability a pod holds is real over its own network.** With
+  `CAP_NET_ADMIN` a pod's root changes its routes and removes the rule
+  that sends its connections to netshim. So nothing Pamir puts in a
+  pod's network namespace is a wall. The walls are outside it: a `none`
+  pod has no interface, so undoing the rule only breaks its own dials,
+  and an `egress` pod's packets still meet the floor, which dropped
+  every destination and every spoofed source it should. A container's
+  capabilities are containerd's usual set less `CAP_NET_RAW` unless its
+  spec names others, and `CAP_NET_ADMIN` and `CAP_NET_RAW` are a
+  dynamic pod's only where its namespace's list has them.
+- **The pair is one more thing a start makes.** The process pamird
+  clones to make it dies with pamird, and pamird's start removes a
+  pinned pair no spec names ("What a start makes, something always
+  unmakes").
+
+A gVisor pod is as it was: runsc makes its user namespace itself and
+cannot join one made for it, and it needs none of this, the sentry
+having a `/sys` and a network stack of its own. An unmapped pod's
+network namespace is the host's root's, which is that pod's own root.
 
 **The floor has a network namespace of its own.** nftables rules belong
 to a network namespace, and the host's is shared with whatever else
 manages its firewall: a distribution's tooling may wipe the whole ruleset
 (`flush ruleset`, as Ubuntu's `nftables.service` config begins), and ufw,
-firewalld and Docker rewrite theirs. So the node program makes one
+firewalld and Docker rewrite theirs. So Pamir makes one
 namespace that nothing else enters, pinned at `/run/pamir/floor`, and
 every `egress` pod's veth ends there, not in the host's. One more veth,
 `pamir0` on the host's side and `up` on the floor's, joins it to the
@@ -425,7 +901,7 @@ pod ── pmr… ──► floor's namespace (the rules) ── up / pamir0 ─
 ```
 
 - No other program's flush or reload reaches the rules, and they stand
-  while the node program is down, so nothing has to watch them.
+  while pamird is down, so nothing has to watch them.
 - Every interface there but `up` is a pod's, so the rules need no mark to
   tell a pod's veth from a stranger's, and Pamir restricts no interface
   it did not make.
@@ -433,12 +909,28 @@ pod ── pmr… ──► floor's namespace (the rules) ── up / pamir0 ─
   every connection into a pod is a socket the relay carries, which is
   what keeps a CNI's rules in the host's namespace.
 
-The namespace and its table exist before any pod's veth does. The node
-program renders the table as text and loads it whole with `nft -f` when
-it starts, and adds and removes the `opened` set's entries as pods start
-and stop, each change one transaction, so it needs no nftables library
-and no packet meets half a table. `sudo
-nsenter --net=/run/pamir/floor nft list ruleset` shows it.
+The namespace and its table exist before any pod's veth does. A unit of
+its own makes the namespace once at boot (`pamird floor-init`): it pins
+the namespace and puts the resolver's address on its loopback, since the
+socket systemd binds there for the relay ("Three programs") fails
+without the address. The socket's unit requires it and is ordered after
+it, and so is pamird's. Two things follow for the unit (spike 27):
+
+- **It is an early unit**, ordered before systemd's `sockets.target`
+  with no default dependencies. A socket unit is ordered before that
+  target, which comes before the `basic.target` an ordinary unit waits
+  for, so behind an ordinary unit the socket is in an ordering cycle,
+  which systemd breaks without reporting it.
+- **An upgrade does not restart it.** A restart keeps the namespace but
+  has systemd close the relay's sockets and restart the relay and
+  pamird with it.
+
+pamird
+renders the table as text and loads it whole with `nft -f` when it
+starts, and adds and removes the `opened` set's entries as pods start and
+stop, in the floor's table and in the host's copy of it, each change one
+transaction, so it needs no nftables library and no packet meets half a
+table. `sudo nsenter --net=/run/pamir/floor nft list ruleset` shows it.
 
 A pod's veth is named `pmr` and 12 hex digits of a hash of the pod's id
 on the floor's side, which fits Linux's 15-character limit and is only
@@ -448,7 +940,7 @@ install picks after checking the host's routes for a free one
 inside the non-public list, so that every pod's address and the link's is
 one the floor drops as a destination). The `/31` gives the floor's
 namespace its route back to the pod, which the reverse-path check relies
-on. A veth there whose pod is gone is an orphan the node program deletes.
+on. A veth there whose pod is gone is an orphan pamird deletes.
 
 ```
 # in the floor's namespace
@@ -459,6 +951,9 @@ table inet pamir {
                                192.88.99.0/24, 192.168.0.0/16, 198.18.0.0/15,
                                198.51.100.0/24, 203.0.113.0/24, 224.0.0.0/3,
                                168.63.129.16 } }
+  set nodeaddrs { type ipv4_addr; flags interval; }                              # every address the host holds, and its subnet
+  set denied    { type ipv4_addr; flags interval; }                              # the operator's own additions
+  set routed    { type ipv4_addr; flags interval; }                              # what the host sends out of no uplink
   set opened    { type ipv4_addr . ipv4_addr . inet_service; flags interval; }   # a pod, and what is opened for it
 
   chain prerouting {                       # before any routing decision
@@ -468,9 +963,13 @@ table inet pamir {
   chain forward {
     type filter hook forward priority 0; policy drop;
     iifname "up" ct state established,related accept                # replies to a pod, and nothing else in
+    iifname != "up" ip hdrlength != 5 drop                          # no packet with options
     iifname != "up" oifname "up" ip saddr . ip daddr . tcp dport @opened accept
+    iifname != "up" oifname "up" ip daddr @nodeaddrs drop           # the host itself, unless opened
     iifname != "up" oifname "up" ip daddr @nonpublic drop
-    iifname != "up" oifname "up" meta nfproto ipv4 accept           # a pod to a public address
+    iifname != "up" oifname "up" ip daddr @denied drop              # what the operator names
+    iifname != "up" oifname "up" ip daddr @routed drop              # a tunnel's, a tailnet's, a second network's
+    iifname != "up" oifname "up" meta l4proto { tcp, udp, icmp } accept   # a pod to a public address
   }
   chain input {                            # nothing is served in this namespace but DNS
     type filter hook input priority 0; policy drop;
@@ -480,97 +979,343 @@ table inet pamir {
 
 # in the host's namespace
 table inet pamir {
+  set opened { type ipv4_addr . ipv4_addr . inet_service; flags interval; }   # a copy of the floor's
+  set uplinks { type ifname; }                                                # the devices that lead to the internet
   chain input {                            # a pod to this host itself
     type filter hook input priority 0;
-    iifname "pamir0" drop                  # no host service, on any of its addresses
+    iifname "pamir0" ip saddr . ip daddr . tcp dport @opened accept
+    iifname "pamir0" drop                  # no other host service, on any of its addresses
   }
   chain nat {
     type nat hook postrouting priority srcnat;
     ip saddr 10.250.0.0/16 oifname != "pamir0" masquerade   # the pods' range
   }
+  chain forward {
+    type filter hook forward priority 0;
+    iifname "pamir0" ip saddr . ip daddr . tcp dport @opened accept
+    iifname "pamir0" oifname != @uplinks drop      # a pod leaves by an uplink, unless opened
+    iifname != "pamir0" oifname != "pamir0" drop   # only where pamird turned forwarding on
+  }
 }
 ```
 
+- The tables are rendered from the node's own range. `10.250.0.0/16` and
+  `10.250.0.1`, the resolver's address, are the default's.
 - `nonpublic` is the proxy's own list (`NON_PUBLIC_V4` in
-  `k8s/proxy/upstream.ts`), and must stay equal to it.
+  `k8s/proxy/upstream.ts`), and must stay equal to it. It is every
+  special-purpose block that is not anyone's to reach, with multicast
+  and the reserved space, and each address a cloud serves credentials
+  at that could be found is inside it. No prefix is to be added to it:
+  what it lacks is what only a host or its operator knows.
+- `denied` is that: destinations Pamir's config names for the floor to
+  drop on every node, checked after `opened`, so an opening still
+  passes. A fixed list cannot know them, and each is a real destination
+  somewhere else, so none is a default: public ranges a network numbers
+  its own machines from, as many do (`25.0.0.0/8` and the like); a
+  cloud's services at public addresses that answer only inside it
+  (IBM's `161.26.0.0/16`); a host's own public address where a cloud
+  keeps it off the machine's interfaces, so `nodeaddrs` never sees it.
+  The caller's broker has to refuse the same, so yaac gives the list to
+  its proxy too.
+- `routed` holds what the host itself sends somewhere other than the
+  internet: every destination it routes out of a device that is not an
+  uplink. A VPN or a tailnet often routes addresses that are public to
+  look at, a company's services or a partner's network, and a pod's
+  packet to one would leave by the tunnel and arrive inside. Without
+  the set both pods reached services behind two tunnels; with it
+  neither did, an opening still passed one pod to one of them, and
+  everything public passed (spike 40).
+  - pamird reads the routes of every routing table, since a tailnet
+    keeps its own in a table apart, and follows their changes over
+    netlink, as it follows the host's addresses. It takes everything
+    queued before it changes the set, in one transaction: a tunnel
+    coming up with 300 routes took 57 ms that way and 4 s a route at a
+    time. It asks for a buffer of 4 MiB, and after an overflow reads
+    every table again.
+  - The set is checked after `opened`, and errs toward dropping: a
+    moment with no default route, or a second device on the uplink's
+    own subnet, puts more in it and not less.
+  - It is as old as pamird's last look. A route added while pamird is
+    down is not in it, so the host's `forward` chain drops what a pod
+    sends that would leave by anything but an uplink, behind the same
+    openings. The floor's set stands through a flush of the host's
+    table, and that rule through pamird being down. The masquerade
+    stays as it is, on every device but `pamir0`, so an opened
+    destination behind a tunnel is still answered.
+- **Which devices are uplinks is a node's own setting.** Unless it says
+  otherwise, an uplink is any device that carries a default route, in
+  any table, so pods go where the host does. Where a VPN takes the
+  default route the tunnel is then an uplink, and pods reach what that
+  network has at public addresses: pamird says so each time the uplinks
+  change, and what should stay out of reach goes in `denied`. The
+  setting may instead name the devices. A tunnel is then never an
+  uplink, and while one holds the default route pods have no internet:
+  Pamir drops what would go by it and sends nothing round it. Names
+  suit a server whose network card is fixed, and not a laptop that
+  moves between them.
+- A pod's packets are plain ones. The floor drops any with IP options,
+  and passes TCP, UDP and ICMP to a public address and no other
+  protocol, so no pod tunnels another packet inside one (GRE, IP in
+  IP, IPv6 in IPv4) to something that would unwrap it: with the rule
+  as it was, a far end received every one of those a pod sent, and with
+  it none. The options rule cost nothing that could be measured. In its
+  namespace pamird sets `accept_source_route`, `accept_redirects` and
+  `send_redirects` to 0 itself, for `all` and for `default`, before it
+  makes any veth: a new namespace has the last of them on, and the
+  kernel sends redirects where either says so (spike 40).
 - `opened` holds the operator's internal openings, each as a pod's
   address with the address and port opened for it, checked before the
-  drop. An opening in Pamir's config names who it is for, a declared pod
-  or a namespace's `egress` pods, and the node program adds an entry for
+  drop. An opening in Pamir's config names who it is for, a static pod
+  or a namespace's `egress` pods, and pamird adds an entry for
   each such pod when it starts and removes it when it stops. The
   reverse-path check is what makes a pod's source address its own. So an
   internal mirror opened for yaac's proxy is opened for nothing else, a
   namespace's own `egress` pods least of all.
+- `nodeaddrs` holds every IPv4 address the host has, a public one
+  included, and is checked after `opened`, so a pod's packet to the host
+  leaves the floor only where an opening names that address and port for
+  it. It holds each address with the subnet the host has it in, which an
+  interface's address says as its prefix length and the kernel reports
+  with the address. A private subnet is in `nonpublic` already. A
+  public one is the host's neighbours all the same: on a rented
+  server's shared subnet the machines beside it, its gateway and their
+  management interfaces, which often trust what comes from the subnet,
+  and that subnet's broadcast address. So they are dropped as the host
+  is, and an operator opens the one a pod is to reach. Where a host is
+  given a lone address and a gateway, as some clouds give, there is no
+  subnet to read: its gateway shows only as a route on that link, and
+  such routes' destinations are held with the address. For an address
+  with a peer the prefix is the far end's. With the subnet held, a pod
+  that had reached a neighbour and the gateway's own service reached
+  neither, an opening let one pod through to one of them, and the
+  internet still left by the gateway (spike 40). A host on a very large
+  subnet loses all of it, so install says what will be blocked. It asks
+  nothing: an operator who wants part of it reached opens that. It is what keeps a pod off the host, and it is in the floor because
+  the host's own table cannot do it alone: other tooling flushes that
+  one, and a destination the host rewrites itself, a port Docker
+  publishes say, is forwarded there and never meets its `input` rule.
+  pamird reads the host's addresses when it starts and subscribes to
+  their changes over netlink (`RTM_NEWADDR`, `RTM_DELADDR`), which costs
+  nothing while none changes, adding or removing an entry on each. A
+  dropped notification fails the socket's next read with `ENOBUFS`.
+  pamird then discards whatever is still queued on the socket and reads
+  all the addresses again: a notification queued before the loss and
+  applied after the re-read would undo it (spike 11).
 - The floor's `forward` drops by default, so what no rule names does not
   pass: IPv6, one pod to another, and anything the host or the internet
   would open into a pod.
-- The host's `input` rule refuses a pod every service on the host,
-  whichever of its addresses is dialed, its resolver included, so a pod's
-  DNS is Pamir's to carry (below).
-- The host forwards between `pamir0` and its uplink, so the node program
+- The host's `input` rule is a second layer for the same. It refuses a
+  pod whatever the host itself answers, whichever address is dialed, its
+  resolver included, so a pod's DNS is Pamir's to carry (below), and it
+  covers an address the host gains while pamird is down, which
+  the set learns only when that is back. Ahead of the drop it accepts
+  what an opening names, from a copy of `opened` pamird keeps
+  beside the floor's, so an opening for a host address reaches a service
+  the host answers itself as it reaches one the host forwards. A wrong
+  copy admits nothing, since a packet meets the floor's first, and the
+  accept ends only Pamir's chain, so the host's own firewall still
+  decides.
+- The kernel follows each connection of an `egress` pod in a table of a
+  fixed size, in the floor's namespace and again in the host's for the
+  masquerade, which the host's own connections share, and drops new ones
+  when it is full. pamird warns when it starts if the host's
+  holds fewer than 262,144 entries (`net.netfilter.nf_conntrack_max`),
+  the kernel's usual size on a machine of 4 GB or more and what
+  Kubernetes' own proxy sets on one of eight cores. It changes nothing
+  there, and limits no pod's share: one `egress` pod can fill the table
+  and cost every other pod, and the host, their new connections. So
+  `egress` is for pods trusted that far, and a namespace of pods no one
+  trusts is allowed it only with that accepted.
+- The host forwards between `pamir0` and its uplink, so pamird
   turns on `net.ipv4.ip_forward` when it starts, as Docker does, and adds
   the route for the range. A firewall whose forward policy drops (ufw's,
   Docker's) must let `pamir0`'s traffic through, which install checks.
   Install refuses a host that already has an interface named `pamir0`.
-- That switch is the whole host's. One that had it off now passes on a
-  packet that a neighbour on one of its networks routes through it to
-  another, a VPN's or a second card's. Pamir adds no rule against that
-  and asks the operator for none: a rule dropping other interfaces'
-  forwarding would restrict interfaces Pamir did not make and break the
-  next program that needs them to forward. What gets across carries the
-  neighbour's own source address, so a VPN's far end usually drops it and
-  no answer finds its way back, and a host with a firewall manager or
-  Docker refuses to forward for others already.
+- **The way back to a pod is in the host's main routing table, and
+  pamird sees that it is the one consulted.** A host that sends its own
+  traffic through a tailnet's exit node has a rule putting that
+  tailnet's table ahead of the main one, with a route there for
+  everything. The host's reply to a pod then goes into the tunnel, and
+  every pod's connections stop. So pamird adds one rule of its own,
+  that what is addressed to the pods' range is looked up in the main
+  table, at priority 1,000, ahead of what such software adds
+  (Tailscale's begin at 5,210). With it the pods came back, and reached
+  the internet through the exit node as the host does (spike 40).
+  - It is for the way back alone. What a pod sends out is routed by
+    where it is going, so it still follows the host's rules, a VPN's
+    among them.
+  - A network manager may remove a rule that is not its own. pamird
+    follows the rules over netlink and puts its own back, as it does
+    its table. Until it has, pods have no network and nothing is opened
+    by its absence.
+  - It makes the pods' range Pamir's in every table. A network the host
+    reaches through a tunnel at those same addresses can then not be
+    reached from the host, as it could not through the main table
+    either. Install picks a range no route of the host's has, and a
+    route may come later: pamird, reading every route as it does for
+    `routed`, says when one covers part of the range, and the operator
+    names another range.
+
+  Not run: a real Tailscale, or the rule removed under pamird.
+- That switch is the whole host's. One that had it off would now pass
+  on a packet that a neighbour on one of its networks routes through it
+  to another, a VPN's or a second card's, and between two networks the
+  host is on the answer finds its way back. So where pamird is the one
+  to turn forwarding on, the host's table also drops whatever is
+  forwarded that neither came in by `pamir0` nor leaves by it, which is
+  what the host did with all of it before. Docker's iptables rules do
+  the same when Docker is the one to turn it on.
+  - pamird records that forwarding was off the first time it starts, in
+    its data directory. After that it finds the switch on, its own doing
+    or the last boot's, and could not tell.
+  - Where forwarding was already on, something else on the host relies
+    on it, and Pamir adds no rule.
+  - Pamir's config may turn the rule off, for a host that comes to need
+    forwarding afterwards, a Docker installed later or the machine made
+    a tailnet's exit node say, as Docker's own `ip-forward-no-drop`
+    does. Until it is turned off the rule drops what such a host
+    forwards for others. A drop in one table is final whatever
+    another accepts, so nothing else on the host can let its own
+    traffic past the rule.
+  - The rule is in the table other tooling flushes, so a flush lets the
+    host forward between its other networks until pamird has reloaded
+    the table ("What is left on the host"). No pod's wall rests on it.
 
 **An `egress` pod's DNS is the host's, carried by Pamir.** The resolver
-a host uses is nearly always one the floor drops: a router's or a cloud
+a host uses is often one the floor drops: a router's or a cloud
 network's private address, a company's server, or a stub on the host's
 own loopback. A public one is often blocked, and knows none of the names
 a proxy must resolve for an internal mirror or a tailnet. So the relay
-holds a socket in the floor's namespace, on port 53 of the range's first
-address, which no pod is given, and Pamir writes that address into each
+serves a socket in the floor's namespace, on port 53 of the range's first
+address, which no pod is given and which systemd binds for it ("Three
+programs"), and Pamir writes that address into each
 `egress` pod's `resolv.conf`. It sends each query on to whatever the host's own
-`resolv.conf` names and returns the answer, without reading either, as
-Docker's built-in resolver does, so a pod's names follow the host's when
-a VPN connects or the network changes. A pod's queries are capped in
-rate. An answer that names a private address opens nothing: the floor
-still drops what is sent there unless an opening covers it.
+`resolv.conf` names and returns the answer unread, so a pod's names
+follow the host's when a VPN connects or the network changes. It reads
+that file when it starts and when it changes, and not for a query: it
+watches (inotify) the directory the file is in and the one its target is
+in, since the file is most often a link, and is replaced by a rename. A pod's
+queries are capped in rate. An answer that names a private address opens
+nothing: the floor still drops what is sent there unless an opening
+covers it.
 
-**What is left on the host** is that table's two rules, in the namespace
-other tooling flushes. The node program subscribes to nftables' change
-events (as `nft monitor` does), checks every few seconds besides, since
-netlink may drop events, and reloads the table when it is gone or
-changed, and reports it. Until it has:
+**The relay passes on only a plain lookup.** The host's resolver is a
+service the floor would keep a pod from, and it takes what the relay
+sends as the host's own. So the relay reads each query's header and
+question, and passes on a standard query for one name and nothing else:
+
+- no update, notify or zone transfer, which an internal server may
+  accept from the host's address, and which would change its records or
+  copy them out;
+- none that asks not to recurse, which a resolver answers from its cache
+  alone, and so says what the host looked up lately. The relay sets that
+  bit on every query;
+- none for a name of one label or under `.local`, which a host's
+  resolver may ask of every machine on its local network (LLMNR, mDNS)
+  in place of a server, so that a pod would find the machines there by
+  name.
+
+What it does not pass on it answers itself, as refused.
+
+**A namespace may name its own resolvers.** Through the host's resolver
+an `egress` pod looks up whatever the host can, the internal names of a
+company's network or a tailnet among them, and learns their addresses,
+and how soon an answer comes says whether the host had it cached. A
+question does not say whether its name is internal, so no filter ends
+that. A namespace's section of Pamir's config may instead name the
+resolvers its `egress` pods' queries go to, public ones say, static
+pods' with the rest, and those pods then learn nothing the host's
+resolver knows. The relay carries their queries as it does any, from the
+host's namespace and under the same rules. A namespace that names none
+keeps the host's resolver, as yaac's does, whose proxy needs it for an
+internal mirror or a tailnet.
+
+**What is left on the host** is that table, in the namespace other
+tooling flushes. pamird subscribes to nftables' change
+events over netlink, as `nft monitor` does, which costs nothing while
+nothing changes. Every message of a change names its table and that
+table's family, and one more with neither ends each transaction. So
+pamird reads to that end and acts only where a message of the
+transaction named its own table: what other programs do to theirs, as
+Docker does at every container's start, costs it the reading. A flush of
+the whole ruleset deletes pamird's table with the rest, and so names it.
+Three hundred changes to another table cost one comparison, for the one
+change to Pamir's set among them, where acting on every one cost three
+hundred and one and over a second of CPU (spike 36). Two changes send no
+message at all, an element timing out of a set and a rule adding to one
+as packets pass, so Pamir's tables use neither. When a transaction did
+name its table, pamird compares the live table with
+the one it rendered, a 4 ms `nft` listing, and reloads the table when it
+is gone or changed, and reports it. A dropped event is not silent: the socket's next
+read fails with `ENOBUFS`, and pamird compares then too. It
+reads nothing on a timer: the wall is the floor's, and what a missed
+change here would cost is a pod's internet. Until it has reloaded:
 
 - `egress` pods have no internet, since nothing masquerades them. The
   floor is untouched, so a wipe costs the connection and not the wall.
-- A pod reaches the host's own services at any of the host's addresses
-  the floor passes, a public one it holds or one an opening covers, and
-  nothing else. While the node program is down that lasts until it is
-  back; systemd restarts it within seconds.
+- A pod still reaches nothing on the host that no opening names for it,
+  since `nodeaddrs` is in the floor, which is what it reaches with the
+  table in place. The one address outside the set is a public one the
+  host gained
+  while pamird was down too, which lasts until that is back;
+  systemd restarts it within seconds.
+- The host forwards between its other networks, where the table's
+  `forward` rule was what kept it from that.
 
-Nothing of Pamir's is among those services: its programs listen only on
-loopback or unix sockets (the API sockets, the published ports below, and
-health and metrics on `127.0.0.1`), and on the resolver's port inside the
-floor's namespace, and the floor never passes `127.0.0.0/8`. A published
-port on another address authenticates every request. Other services an
-operator runs on the host are theirs to bind to the interfaces they mean.
+Nothing of Pamir's would answer there in any case: its programs listen
+only on unix sockets and, for the published ports below, on loopback,
+and on the resolver's port inside the floor's namespace, and the floor
+never passes `127.0.0.0/8`. A published port on another address
+authenticates every request. Health and metrics are on socket files
+under `/run/pamir`, root's and a group's, and on no port: a loopback
+port answers every user of the host and any program that can be made to
+fetch a URL, and the metrics name each pod and what it carries.
 
 **There is no host mode.** A pod in the host's own namespace would reach
 the host's loopback, where a local server treats a caller as its owner,
 and would have no floor. yaac needs none: the browser's port is the
 relay's own listener, and node setup is an install step.
 
-**A pod can ask for transparent egress, delivered to a broker.** Pamir
-then adds a small shim container to the pod from its own image. The shim
-takes every TCP connection the pod's other containers make, so they need
+**netshim goes in every pod that carries a connection, and in no other.**
+Pamir adds it, a small container from Pamir's own image, to a pod that
+names a broker, declares a socket or imports one; a pod with none of
+these has no netshim and no socket directory, and is reached only by
+exec, its logs and its mounts. Nothing is added to a running pod: its
+broker, sockets and imports are fixed by the spec it starts with.
+
+**netshim is a pod's first container, started and waited for before any
+of the caller's.** A workload then finds its network there at its first
+instruction, under every runtime, with nothing of the caller's altered
+and no container added to hold the pod: started ahead of netshim, a
+workload's first dial failed every time, under gVisor and under runc,
+and behind it got through every time (spikes 24 and 26). The wait is
+short, and pamird does around it whatever needs no order ("A start
+overlaps what it can"): a gVisor pod's workload was running 189 ms after
+the start request at the median, and a runc pod's 144 (spike 28).
+
+**What a netshim's exit costs depends on the runtime.** Under gVisor the
+first container is the sandbox, so a netshim that exits takes its pod
+with it, and Pamir reports the pod as ended by netshim. That is the
+price of netshim being first, and a small one: a pod whose netshim is
+gone has no network either way. Under runc nothing holds a pod but
+Pamir, so a netshim that exits is started again alone, as the kubelet
+restarts a sidecar and not its pod: after the wait a static pod's
+restarts have, a second, doubling to a minute while it keeps failing,
+and a second again once one has run for ten minutes, each restart an
+event on the watch. Meanwhile the pod's dials are refused and deliveries
+to it closed, and what netshim was carrying ends; the route and the rule
+that send the pod's connections to netshim stay, and the new netshim
+reads its list of names back.
+
+**A pod can ask for transparent egress, delivered to a broker.** netshim
+then takes every TCP connection the pod's other containers make, so they need
 no proxy settings, and hands each to Pamir's relay. It answers their DNS
 queries itself, each name with an address of its own from a reserved
 block, so the name travels with the connection. Any other UDP goes
 nowhere. The relay delivers each connection to the broker the pod's spec
 names, a socket served by another pod of its namespace, stamped with:
 
-- the pod's id, from where the connection arrived, never from the shim;
+- the pod's id, from where the connection arrived, never from netshim;
 - the destination address and port, and the name when there is one.
 
 That is one wire format: a PROXY protocol v2 header with the pod's id and
@@ -580,11 +1325,57 @@ a stock proxy (Envoy, HAProxy) reads and writes them. Pamir decides
 nothing about the connection: the broker does, and the broker is the
 caller's (for yaac, its egress proxy). Pamir may ship a small reference
 broker, a name allowlist and a splice, for tests and for other users. A
-broker's socket is a path (below), which nothing but the relay's
-deliveries reaches, so no shared secret is needed.
+broker's socket is a path (below), which nothing outside the broker's
+pod reaches but the relay's deliveries, so no shared secret is needed
+("A stamp holds between pods, not within one").
+
+**The stamp's layout is part of Pamir's API**, since a broker is written
+against it. The standard's own address fields say only what the standard
+means by them, and what is Pamir's travels in fields of its own:
+
+| Connection | Source | Destination | Pamir's fields |
+|---|---|---|---|
+| A pod's outbound connection, at its broker | the placeholder | the address and port the program dialed | the calling pod's id, and the name it looked up when there was one |
+| A published port off loopback, at the socket it leads to | the peer's address and port | the address and port it came in by | that it came by a published port |
+| A published port on loopback | the placeholder | the address and port it came in by | that it came by a published port |
+| A pod opening another's socket through an import | the placeholder | the placeholder | the calling pod's id |
+
+- **A field of its own type for each thing.** The types are in the
+  range the format keeps for its users, and none is one a cloud's load
+  balancer writes (`0xE0`, `0xEA`, `0xEE`): `0xE1` the looked-up name,
+  `0xE2` the calling pod's id, `0xE3` a published port, `0xE4` the
+  calling node (docs/plans/pamir-multi-node.md). A stock proxy reads a
+  field by its type and takes the first of a type it finds, so two
+  things under one type with a byte to tell them apart, which is how
+  the clouds lay theirs out, would hide the second: Envoy and HAProxy
+  both read only the pod's id from a stamp that also carried the name
+  that way, and each read every field once it had a type of its own
+  (spike 33). A receiver ignores a type it does not know, so more can
+  be added.
+- **No namespace.** A receiver hears only pods of its own namespace, so
+  a pod's id is enough, and a field that never varies is one a receiver
+  could come to lean on.
+- **No address from inside a pod.** The source is never the program's
+  loopback address, which says nothing to a receiver.
+- **A placeholder where there is no address, never none and never
+  zero.** Every stamp has the IPv4 family and an address in each place.
+  Envoy and HAProxy both close a connection whose header's family says
+  no address, and Envoy one whose addresses are zero, and each reads
+  Pamir's field once the addresses are real ones (spike 33). The
+  placeholder is `192.0.0.8` with port 0, the address the internet keeps
+  for a source that is none, which both proxies took in every stamp
+  above and report as the client's. Envoy closes a connection for a
+  zero source alone, beside a real destination. Loopback would do for
+  the proxies too, and is not used because a receiver that trusts what
+  comes from loopback would then trust every caller.
+- **At most 1,024 bytes.** The relay closes a connection whose header
+  from netshim is longer, and writes none longer.
+
+The header netshim writes the relay is Pamir's own, shared by the two in
+one crate, and no part of this.
 
 **A stamp's name is what the pod looked up, not what the connection
-says.** The shim gives each name a pod asks for an address of its own and
+says.** netshim gives each name a pod asks for an address of its own and
 keeps the list, so a connection to that address is stamped with the name,
 and a broker can act on a protocol that never says one, ssh's or a
 database's. Two rules keep that name from misleading:
@@ -596,36 +1387,85 @@ database's. Two rules keep that name from misleading:
   broker that allowed by the one and chose a credential by the other
   would send a secret to the wrong place. The stamp decides alone only
   where the protocol carries no name.
-- **An address means one name for the pod's life.** A program may keep an
-  address long after it asked for it. So the shim keeps its list in the
-  pod's directory under the socket root, where a restarted shim reads it
-  back and the relay reads nothing, and never gives an address to a
-  second name: once the block is used up, a new name gets no answer.
+- **An address keeps its name.** A program may keep an address long
+  after it asked for it. So where a netshim can be started again alone,
+  which is under runc, it keeps its list in the pod's directory under
+  the socket root, where a restarted netshim reads it back and the relay
+  reads nothing. Under gVisor a netshim's exit ends its pod, so the list
+  is in its memory and nowhere else. The addresses come from
+  `240.0.0.0/8`, leaving its first for the pod's own under runc, in the
+  block the internet keeps reserved, which no destination a program
+  means to reach is in, and which Istio gives its made-up addresses from
+  too. Once a name has an address it keeps it for the pod's life, and
+  no other name is ever given it, so a stamp never names a host its pod
+  did not look up at that address.
+- **A pod's names are capped, and at the cap a new name gets no
+  answer.** netshim keeps at most 131,072 names for a pod. The cap is
+  what bounds its memory, which is the pod's, and its file: about 40 MB
+  with short names and 100 MB with the longest, and a file of 4 to 33 MB
+  (spike 25). What a caller and its users need to know of it:
+  - A name the pod has looked up before goes on resolving, and its
+    connections go on working. Only a name the pod has never asked for
+    is refused, with a failure from the resolver, as a resolver that is
+    down gives.
+  - Nothing gives an address back. The count falls only when the pod
+    ends, so a pod at its cap stays there until it is started again.
+  - netshim logs the first refusal and tells the relay, which counts
+    refusals for each pod with its metrics, so an operator sees a pod at
+    its cap without reading its log.
+  - Pamir's config may raise the cap, to the millions: the block holds
+    16.7 million addresses, and what a higher cap costs is the pod's
+    memory, 280 to 790 MB at a million as the spike kept them.
 
-The shim is untrusted by position: whatever it writes only describes its
+  A dev sandbox looks up hundreds of names, or a few thousand; a pod
+  that crawls the web is the kind that reaches the cap. Giving the least
+  recently used name's address to a new one, as Xray and Clash do, would
+  let the cap never bind, at the price of the one way a stamp could name
+  the wrong host: a program that kept an address past its reuse would
+  reach another name's destination, with nothing to catch it where the
+  protocol names none. It is left out until a pod needs it.
+
+netshim is untrusted by position: whatever it writes only describes its
 own pod's traffic. How it reaches the relay depends on the runtime, which
 is why it is Pamir's and not the caller's: a host unix socket under gVisor
-(`host-uds`) and runc, vsock under a micro-VM. Under runc Pamir can also
-install the shim's loopback route and NAT rule from the host before the
-pod starts, so there the shim needs no `CAP_NET_ADMIN`.
+and runc, vsock under a micro-VM. A runc pod shares the host's kernel,
+so the relay could open its sockets itself and spare it a netshim, but a
+pod under gVisor or in a micro-VM has a kernel of its own that only a
+program inside reaches. So every pod has a netshim, and there is one way
+to carry a connection and not two. Under gVisor the runtime handler gives
+no container `host-uds`, and Pamir grants it to netshim's container
+alone, through runsc's per-container `dev.gvisor.flag.host-uds`: `all`,
+since netshim connects to the relay's sockets and binds the
+`ingress.sock` the relay delivers into, and its only host mount is the
+pod's directory under the socket root. So no other container of a pod
+reaches a host socket, whatever socket files its mounts hold, and none
+creates one. Under gVisor netshim sets its own route and rules when it
+starts, in its own process and not by running `ip` and `iptables`: a
+program run in a sandbox costs about 11 ms, and five of them were most
+of netshim's time to ready (spike 28). Under runc Pamir installs netshim's loopback route and NAT
+rule from the host before the pod starts, so there netshim needs no
+`CAP_NET_ADMIN`. The kernel needs one thing gVisor's network stack does
+not: an address from the reserved block on loopback, named as the default
+route's source, without which a connection to any other address hangs.
 
 **A declared socket names its callers.** Each socket a pod declares lists
 who may open it, and the relay checks the list before it connects. An
 entry is one of two kinds, which the relay tells apart by how the pod was
 started, not by anything the pod says of itself:
 
-- **a declared pod, by its name.** No namespace pod can be one, whatever
+- **a static pod, by its name.** No dynamic pod can be one, whatever
   its labels.
-- **namespace pods, by label.** Whoever holds the management socket
-  writes a namespace pod's labels, so such an entry admits any pod that
+- **dynamic pods, by label.** Whoever holds the management socket
+  writes a dynamic pod's labels, so such an entry admits any pod that
   holder chooses to start, and is for sockets meant for them: a broker's,
-  which yaac's proxy opens to every sandbox.
+  which yaac's proxy opens to every sandbox. The relay matches the entry
+  against the labels in the calling pod's own file.
 
 yaac's site router may open a release's site socket, by its name, and no
-other pod may. The namespace's manager reaches any namespace pod's socket
-through the streams socket ("The API"), which is how yaac's server opens a
-workspace's stream socket. So a taken management socket reaches no socket a
-declared pod keeps for another declared pod, such as the one the router
+other pod may, and yaac's server a workspace's `stream` socket the same
+way. Nothing reaches a socket but a pod on its list, a namespace's
+manager included. So a taken management socket reaches no socket a
+static pod keeps for another static pod, such as the one the router
 serves the tailnet tunnel.
 
 **Nothing a pod names leaves its namespace.** Its broker, each import and
@@ -639,19 +1479,26 @@ one does for the whole machine it does with the host paths and privilege
 its declaration grants.
 
 **Inside a pod, a socket is a file.** Each pod whose programs use one has
-a directory of its own for them, which Pamir mounts at `/run/pod` in the
-shim and in each container whose spec asks for it. It is apart from the
+a directory of its own for them, which Pamir mounts at `/run/pod` in
+netshim and in each container whose spec asks for it. It is apart from the
 pod's directory under the socket root, which holds the relay's end of
-every connection and which only the shim mounts; the shim joins the two.
+every connection and which only netshim mounts; netshim joins the two.
 Which containers mount it decides who reaches a socket there, and each
-file has the owner and mode the pod's spec gives it, since the shim binds
+file has the owner and mode the pod's spec gives it, since netshim binds
 as root and a program such as cloudflared runs as a user of its own.
 Under runc it is a directory Pamir makes for the pod, under a micro-VM
-one in the guest, and under gVisor a tmpfs the sandbox's containers share
-or a host directory through `host-uds`, whichever spike 2 finds.
+one in the guest, and under gVisor a tmpfs in the sentry's memory that
+its containers share, so the pod's own sockets exist only in its sentry
+and nothing on the host can open them. Pamir asks for it with gVisor's
+mount hints (a pod-wide `tmpfs`, mounted as `tmpfs` in each container,
+whose source path is only a key and is never written). Its pages are the
+pod's memory and count against its limit, so it is capped small, 16 MiB
+unless Pamir's config says otherwise: a program that fills it gets
+`ENOSPC`, where an uncapped one past the pod's limit would have the whole
+pod OOM-killed. Empty, it costs nothing.
 
 - **An import**, for a program reaching out of its pod: the pod names a
-  socket (the router's `public`), the shim binds a file for it
+  socket (the router's `public`), netshim binds a file for it
   (`/run/pod/public.sock`) and carries each connection through the relay,
   which checks the far socket's caller list. cloudflared reaches the
   router this way, as the origin `unix:/run/pod/public.sock`. An import is
@@ -661,38 +1508,115 @@ or a host directory through `host-uds`, whichever spike 2 finds.
   forwarder from whoever writes its pod, not from Pamir.
 - **A declared socket** is served in one of two forms.
   - As a **path**, the program binds a file in `/run/pod`, and each
-    connection the shim delivers there opens with the relay's stamp,
+    connection netshim delivers there opens with the relay's stamp,
     which names the caller: a pod, or the published port a connection
-    came in by, with the peer's address when that port is off loopback,
-    or the namespace's manager for a stream opened through its streams
-    socket. A
-    program that acts on who is calling takes this form: a broker, or
+    came in by, with the peer's address when that port is off loopback.
+    A program that acts on who is calling takes this form: a broker, or
     yaac's proxy taking its feed from the server.
-  - As a **port**, the shim dials a loopback port and delivers the bytes
+  - As a **port**, netshim dials a loopback port and delivers the bytes
     alone, for a program that can neither bind a file nor read a stamp,
     such as a release's web server. That program cannot tell a delivery
     from a dial made inside its own pod, so a port belongs only in a pod
     where nothing dials on anyone else's behalf. A sandbox is such a pod;
     yaac's proxy and server are not.
 
+**A stamp holds between pods, not within one.** A pod's socket is
+reached from outside the pod only through the relay, so between pods a
+stamp is the relay's word and nothing else can write one: no sandbox can
+pose to a broker, to its manager or to another sandbox. Inside a pod it
+is weaker. A path socket's file is in `/run/pod`, and a program of the
+same pod that can open the file connects to it without the relay, and
+writes whatever stamp it likes. Who can open the file is the pod's own
+to arrange, by which of its containers mount `/run/pod` and by the
+file's owner and mode, and no further: root in the pod opens any. So a
+pod is one trust. A program that acts on a stamp shares its pod only
+with what it would trust with the answer, or gives a stamped caller
+nothing the pod's own programs should not have. yaac's proxy, server and
+router share their pods with nothing else; streamd shares a sandbox with
+the code it runs for, and gives its caller nothing beyond that sandbox.
+
+**A path socket is ready when it is bound.** netshim watches `/run/pod`,
+and when a program binds a declared socket's file there it tells the
+relay, over the control connection it holds (below). Until then the
+relay carries no connection to that socket and names the pod to no
+importer of it, and when the file goes netshim tells the relay that too.
+So a caller learns that a program is listening from the kernel's own
+notice of a file, with nothing polled, nothing retried and nothing the
+program must say: a file is the signal at both ends. A netshim that
+starts, or finds its relay again, reports what is bound then.
+
+- A program that binds its file and listens a moment later is reported
+  at the bind. Binding and listening back to back was never caught
+  between the two in 1,000 tries, the way to the importer being
+  milliseconds long, but a program that must never be reported early
+  binds under another name, listens, and renames the file into place,
+  which netshim sees as it sees a bind (spike 19).
+- netshim does that itself for every file it offers an importer: it
+  binds under another name, listens, and renames. A file made by binding
+  in place was caught before it listened in a few tries of a thousand.
+  So an importer's watch is for a file moved into place.
+- It says a program began to serve, not that it still does: a program
+  that dies leaves its file, its pod stays named to importers, and a
+  connection to it is closed.
+- A pod stays named while its netshim is away. The relay keeps a pod's
+  last report until the pod's netshim reports again or the pod goes, so
+  a netshim that restarts takes no file from any importer.
+- A port has no such notice. Nothing tells netshim that a program has
+  begun to listen on one, short of trying it, so a port socket is taken
+  as there from its pod's start, and a caller that must know asks the
+  program some way of its own.
+- From a program's bind to an importer's watch reporting its file took
+  3 to 5 ms under gVisor and under 1 ms under runc, and 5 to 7 ms and
+  2 to 3 ms with 500 pods (spike 19).
+
 **An import leads to one socket, or to every socket of a name.** One of
 the first kind names a pod's socket (the router's `public`) or one of its
 namespace's own (the management API, the registry), and the program just
 connects. One of the second kind names only a socket (`site`), and leads
-to that socket in whichever pods of its namespace declare it. The program
-says which pod on each connection, by opening it with a header that
-carries the pod's id in a TLV, which Envoy's upstream PROXY protocol
-writes, as yaac's router does to netd's relay today. The relay takes the
-header off, delivers what follows when that pod exists, declares the
-socket and lists the caller, and closes the connection otherwise.
+to that socket in whichever pods of its namespace declare it and list the
+importer as a caller. It is a directory, not a file: netshim keeps one
+socket file in it for each such pod, `/run/pod/site/<pod>.sock`, and the
+program picks a pod by which file it opens, so it speaks nothing of
+Pamir's. netshim learns the pods over a control connection: the relay
+binds `control.sock` in the pod's directory under the socket root,
+netshim holds one connection to it, on which netshim also reports the
+pod's own path sockets as they are bound, and the relay sends each import's
+whole list of pods when netshim connects and after that only each pod
+added or removed. A pod's start then costs the relay one short message
+to each importer of its sockets, however many pods the namespace has,
+and netshim binds or removes one file and sleeps between (in spike 8,
+which sent whole lists to 20 pods, a file appeared within 0.1 s of its
+pod). A netshim that loses the connection keeps its files and
+reconnects, with a wait growing from 0.2 to 5 seconds, and is sent the
+whole list again, as every netshim is when the relay restarts, and
+removes any file the list no longer names. Polling
+a list file instead cost 3.6 ms of CPU a second in every pod, since under
+gVisor each read is a trapped call and a watch inside the sandbox never
+sees a file the host changes. A connection to a file goes
+to the relay naming that pod, and the relay delivers it when that pod
+exists, declares the socket and lists the caller, and closes it
+otherwise: the list is netshim's convenience, and the relay's check is
+the wall, so a netshim that names a pod off its list gains nothing.
 
 The far socket's caller list is the check in both kinds, so the second
 reaches nothing an import of the first kind to each pod would not. It is
 for a pod whose spec only the admin socket changes and whose peers come
-and go: which peer is then data the pod reads, as everything that changes
-for a declared pod is. yaac's router reaches every release through one
-such import. It is to a pod what the streams socket is to a namespace's
-manager, who names a pod on each connection there too.
+and go: which peers exist is then data Pamir keeps current, and which one
+to use is data the pod reads, as everything that changes for a static
+pod is. yaac's router reaches every release through one such import,
+each release a cluster whose endpoint is its file, and yaac's server
+every workspace through another: each workspace declares a `stream`
+socket as a path, with the server as its one caller, and the server
+opens `/run/pod/stream/<pod>.sock`. The relay tells the importer's
+netshim of a pod once the pod's socket is there: for a path, when the
+pod's netshim reports it bound ("A path socket is ready when it is
+bound"), and for a port, when the relay takes the pod's file. The
+importer may watch its directory for the file: a watch reports it under
+runc and under gVisor, where netshim makes the file inside the
+importer's own sandbox (spike 14). So the server opens a workspace's
+stream once, when its file appears, and the program is listening. Each
+file is a socket netshim listens on, so such an import costs netshim
+one descriptor for each pod it leads to.
 
 **On the host, a socket is a published port.** Pamir's config maps a
 loopback port on a node (for yaac's, the control node) to a pod's
@@ -701,18 +1625,107 @@ carries each connection. The browser, the `yaac` CLI and
 `tailscale serve` use these, so no program on the host is handed a path
 under the socket root. Only a port whose socket authenticates every
 request, such as the server's token listener, may be published on another
-address.
+address. A published port is 1,024 or above: the relay binds it as its
+own user, which the kernel lets bind no lower (spike 27). A node's
+settings may allow lower ones, and install then grants the relay's unit
+`CAP_NET_BIND_SERVICE` too, which binds a low port and does nothing
+else.
 
-The socket root is a root-owned directory of mode `0700`, and a pod's
-directory there is mounted in its shim alone, so nothing but root on the
-host reaches the relay's end of a pod's sockets. A published port is
+The socket root is root's directory, with the relay's group
+(`pamir-relay`) and mode `0750`, which the relay only passes through. A
+pod's directory there is owned by the pod's mapped root and its group
+(host root's for a pod that runs unmapped), mode `0770`, since netshim
+runs in the pod's user namespace and could not open a directory host root
+owns. The relay is admitted by an access-control list on the directory,
+with a default list for what is made in it, so the relay binds there and
+opens the sockets netshim binds without overriding permissions. The
+relay's group on the directory would not do: under gVisor a netshim
+cannot make a file in a directory whose group is not in its pod's
+mapping, and a socket it binds does not take the directory's group
+(spike 12). The directory is mounted in its netshim alone, so nothing
+but root and the relay on the host, and that pod, reaches the relay's
+end of its sockets.
+
+**The relay trusts no name in a pod's directory.** netshim can write
+there and is untrusted by position, so a name in it may be a link to
+anything on the host. The relay therefore:
+
+- opens what it reads or connects to beneath a pod's directory by
+  descriptor, following no link;
+- checks that what it opened is a socket, and connects through the
+  descriptor, never the path;
+- removes a pod's directory entry by entry, by descriptor.
+
+A connect by path would follow a link to any socket the relay's user may
+open, a namespace's management API among them, which trusts what arrives
+there; a removal by path would follow one to any file.
+
+A published port is
 reachable by every process on the host, whose user TCP does not report;
 that is the trust the server's loopback owner already rests on, so on a
 host with users who are not trusted, a port is published only if its
 socket authenticates.
 
+**A connection's header has 15 seconds to arrive.** The relay cannot
+place a connection before it has read netshim's header, and one that has
+sent none by then holds descriptors for nothing. So the relay closes it
+after 15 seconds, which is what Envoy gives a listener's filters by
+default (`listener_filters_timeout`), and closes at once one whose header
+does not parse.
+
+**The relay caps what it carries.** A connection costs it up to six
+descriptors ("Language and footprint"), and its unit gives it 1,048,576,
+the kernel's default ceiling for one process (`fs.nr_open`), which is
+room for about 174,000 connections. It refuses below that, so that it
+never meets the limit itself and no pod uses up what the others need. A
+connection counts against whoever opened it, so a sandbox's egress is the
+sandbox's and not its broker's. The caps are defaults that Pamir's config
+may change:
+
+| Cap | Default |
+|---|---|
+| Every connection | 150,000 |
+| Dynamic pods' connections together | 128,000, which leaves the rest to static pods and loopback published ports, so sandboxes never crowd out their manager |
+| One dynamic pod's | 1,024, which its namespace's limits may raise: Envoy's default for one upstream, and what a program that has not raised its own descriptor limit can hold |
+| One published port's, off loopback | 4,096 |
+| Pipes holding bytes | a quarter of the cap on every connection, 37,500, which is HAProxy's default for its own (`maxpipes`) |
+
+A connection past a cap is closed at once and counted against its pod in
+the relay's metrics. The cap on pipes closes nothing and stops nothing:
+with that many holding bytes for slow receivers, the relay carries any
+further transfer through a 16 KiB buffer of its own in place of a pipe,
+as HAProxy does at its `maxpipes`, with a buffer of its size. That is
+about half as fast, 1.0 GB/s against 1.9, and waits on no other
+connection's receiver: with every pipe held by a transfer stuck behind
+its receiver, small round trips still took 0.5 ms (spike 20). Reading
+from no further sender at the cap would instead stall every connection
+on the relay behind those receivers, the manager's among them (spike
+13). The choice is made for each run of bytes as it arrives, so a long
+transfer may pass through a pipe at one moment and the buffer at
+another; what has gone into a pipe leaves by it, and order holds. The
+cap is what bounds the relay's memory, since the kernel's own limit on
+pipes exempts it ("Performance"): 2.3 GiB with every pipe full, about
+23 kB for each transfer waiting past that, and about 450 MB of its own
+at its caps, at the 3 kB a connection that spikes 5 and 13 measured.
+
+**No descriptor limit is met before a cap.** netshim pays up to six
+descriptors a connection as the relay does, so Pamir gives its container
+1,048,576,
+soft and hard, in every pod. Every other container gets a soft limit of
+1,024 and a hard one of 524,288 unless its spec says otherwise, which is
+systemd's default for a service: a program that uses `select` is safe
+below 1,024, and one that needs more raises its own. A pod that receives
+many pods' connections, a broker above all, asks for more in its spec.
+pamird runs under the same default and raises its own soft
+limit when it starts. Install checks that `fs.nr_open` and `fs.file-max`
+have not been lowered beneath what these take, and that
+`net.core.somaxconn` is at least 4,096, which bounds the relay's queue of
+connections it has not yet accepted.
+
 **The relay counts what it carries**, for each pod: connections, and
-bytes each way, served with its metrics. No connection is an event on the
+bytes each way, served with its metrics, beside the pipes it has in use
+and how often the kernel gave it a small one ("Performance"). No
+connection is an event on the
 watch stream, which carries pods and nothing that comes and goes a
 thousand times in one package install.
 
@@ -720,7 +1733,35 @@ thousand times in one package install.
 
 **containerd's image store is the store**, one containerd namespace per
 Pamir namespace, so installs keep separate image records over shared
-layer data.
+layer data. Pamir keeps no record of images beside containerd's.
+
+**An image may be put straight into the store**, by a program that holds
+containerd's socket, which is root's: a build whose daemon writes into
+containerd, as yaac's install builds its own images. Two things make
+that part of Pamir's API and not a way round it:
+
+- A namespace's containerd namespace is named in its record on the admin
+  socket, so such a program asks where to build and assumes nothing.
+- An image record that appears there is that namespace's image like any
+  pushed one, since containerd's records are the only ones: the image
+  API lists, checks and removes it, a pod starts from it, the registry
+  serves it to a node whose pods name it, and its size is the store's.
+
+What the registry holds a pusher to, it cannot hold this path to: the
+reserve, the size cap and a tag that never moves are the builder's own
+to keep. So it is for builds root trusts, and everything else comes
+through the registry. An image BuildKit built into the store was listed
+with every blob it names, served to a second containerd that pulled and
+ran it, and collected once its record was removed, with no label missing
+that a push would have written (spike 18). Two things come with it. Such
+an image is unpacked only if its builder does that. BuildKit's image
+output does when asked (`unpack=true`), under the keys Pamir's own
+unpack makes and with the label that keeps them, and a pod then starts
+from it as built (spike 30). Without it the image waits, as a pushed one
+does, for the image API to be asked or for a pod's start ("An image is
+unpacked when its caller asks"). And a builder that writes into the
+namespace keeps its own snapshots and cache there, in the store and
+outside Pamir's records, until it prunes them.
 
 **Pamir serves a registry over that store.** It speaks the OCI
 distribution protocol (blob uploads, manifests, tags) on top of
@@ -736,8 +1777,9 @@ conformance tests, and it is what lets another machine pull a pod's image
 management socket ("The API"). A management socket is the credential for
 everything its namespace's limits allow, while the
 registry faces callers no one trusts, each held to its token's scopes;
-one socket for both would let a build reach the management routes, or
-put a second authorization scheme on every one of them. A caller with the
+one socket for both would let a build reach the management calls, or
+put a second authorization scheme on every one of them. The registry
+speaks HTTP, as its protocol has it, and is no part of the gRPC API. A caller with the
 management socket has no need of the registry, since the image API
 answers whether an image is there.
 
@@ -751,9 +1793,10 @@ and pushes at the end, so a build's must outlast the build. The caller issues
 the tokens (for yaac, its server, with the scopes its grants carry
 today), and whoever carries a request, yaac's proxy for a build, only
 forwards it, so taking the carrier grants no repository it does not
-already have a token for. Only the node program pulls without one, being
-Pamir itself. The socket also admits only the callers the config names,
-as a second wall, and pushes are capped in size.
+already have a token for. Only a worker node's pull carries none, known
+by the relay's stamp for the node it came from
+(docs/plans/pamir-multi-node.md). The socket also admits only the
+callers the config names, as a second wall.
 
 The registry always challenges with `Basic`, never `Bearer`: docker,
 podman and BuildKit then send the credentials stored for it, and yaac
@@ -769,16 +1812,18 @@ repository and the action:
 | a valid token whose scopes do not cover it | `403` | `DENIED` |
 | a manifest pushed under a tag that names another one | `403` | `DENIED` |
 | a blob read through a repository it is not in | `404` | `BLOB_UNKNOWN` |
-| a manifest that names a blob its repository does not hold | `400` | `MANIFEST_BLOB_UNKNOWN` |
+| a manifest that names a blob its repository does not hold and its token could not have brought | `400` | `MANIFEST_BLOB_UNKNOWN` |
 | a delete | `405` | `UNSUPPORTED` |
 | the catalog of every repository | `403` | `DENIED` |
-| a push over the size cap | `413`, or `400` for a declared size over it | `SIZE_INVALID` |
-| a push while the store is below its reserve | `507` | `DENIED` |
+| a push over its size cap, where the namespace sets one | `413`, or `400` for a declared size over it | `SIZE_INVALID` |
+| a push while the store is below its reserve, or one that would pass a quota | `507` | `DENIED` |
 
 A caller missing from the socket's caller list gets no answer at all: the
 relay refuses its connection first.
 
-**The registry reads what builds send, inside the node program.** A
+**The registry reads what builds send, in a program that is root.** It
+is a program of its own ("Three programs"), but it holds containerd's
+socket. A
 mistake there is root's, and the likeliest is a wrong decision, a token
 taken that should not be or a check made on one repository's name and a
 write on another's, which no separate process would contain. So the care
@@ -801,25 +1846,75 @@ project's layers among them. So the registry keeps which repositories a
 blob is in. It is in one when:
 
 - it was uploaded through that repository;
-- a manifest there names it; or
+- a manifest there names it;
 - it was mounted there from a repository it is in, by a caller whose
   token may pull from that one too.
+
+**A pusher is told of a blob it could have brought itself.** A token
+that may push to a repository, and may pull some repository of the
+namespace that holds a blob, is answered 200 when it asks whether the
+blob is there (`HEAD /v2/<repository>/blobs/<digest>`), so it sends
+nothing. The token could have read the blob and uploaded it there
+itself, and a 200 tells it of no blob it could not already read. The
+question records nothing: a `HEAD` is a read, and what it answers
+follows from the token and the store alone. The blob comes to be in the
+repository when a manifest pushed there names it, which the registry
+accepts by the same rule. A token without push on the repository gets
+the plain answer for it.
 
 Through any other repository the blob does not exist:
 
 - a read of it is answered as a read of a blob the store does not hold,
   so nothing is learned of what other repositories hold;
-- a manifest that names it is refused;
+- a manifest that names it is refused, unless its pusher's token could
+  have brought the blob as above;
 - a mount the token or the source does not allow falls back to an
   ordinary upload, as the protocol provides, and the caller sends the
   bytes. They are stored once, however many repositories hold them.
 
 A build that pushes an image over its parent holds a pull scope for the
-parent's repository, so the parent's layers are mounted and not sent
-again. The link is no second store: a manifest's references are the
-labels containerd's collector follows from an image record, which the
-registry writes with every manifest it takes, and an upload no manifest
-names yet is tied to its repository by the lease that keeps it.
+parent's repository, so the parent's layers are not sent again. BuildKit
+asks for no mount from a fresh builder, and from a warm one names
+whichever repository it last pushed a layer to, not the parent's (spike
+1); what it always does is ask with `HEAD` first, which the rule above
+answers. Docker, podman and crane send `mount=…&from=`, which the
+registry honours on the same conditions. The link is no second store: a
+manifest's references are the labels containerd's collector follows from
+an image record, which the registry writes with every manifest it takes,
+and an upload no manifest names yet is tied to its repository by the
+lease that keeps it. That lease ends when the token the upload came with
+does, so what a build uploaded and never named is containerd's to
+collect, and no one has to remove it.
+
+The registry answers whether a blob is in a repository from an index it
+keeps in memory and nowhere else. It builds the index when it starts,
+from the namespace's image records and the manifests they name, and
+keeps it current from containerd's own events, since records change
+behind it: pamird's image API removes them, and a build may write one
+straight into the store. A blob uploaded or mounted that no manifest
+names yet is in the index by its lease, which carries its repository as
+a label. Nothing of the index is on disk to fall out of step with the
+store, and a repository's quota is counted from it. At 2,000 records in
+200 repositories it was built in 0.2 s and took 8 MB, a change another
+program made reached it in 1 to 2 ms, and the check added nothing to a
+download that could be measured. Three rules keep it right (spike 34):
+
+- **It asks for events before it builds, and does not wait for the
+  asking to be answered.** containerd answers a subscription only with
+  its first event, so a registry that waited for the answer would sit
+  with no index until something changed. Events that come during the
+  build wait for it to end.
+- **It builds again whenever its events' connection is made again.**
+  containerd keeps no events for a subscriber that was away, and a
+  record made in the gap came as none.
+- **It drops a lease's blobs at the time it gave the lease to end.**
+  containerd says nothing when a lease ends or when its collector takes
+  what the lease held, so an index that waited to be told would count
+  them for good. The registry wrote each lease's end itself.
+
+An upload still being written has no digest, and is in no repository's
+set: a quota counts it by the size it has reached, which containerd
+lists for each upload.
 
 **A tag never moves.** The registry refuses to point an existing tag at a
 manifest with a different digest; removing the tag is the only way to
@@ -845,13 +1940,48 @@ one. Pamir does not vet images; the caller chooses them, and containment
 comes from the runtime and the mounts, not from which image runs.
 
 **The API manages images**, so no pod needs containerd's socket. Within a
-namespace: list images and check whether one is there, pull one by digest
-from an outside registry, and remove one that no declared pod names.
+namespace: list images, check whether one is there, unpack one, and
+remove one that no static pod names.
+
+**An image is unpacked when its caller asks.** An image arrives as
+compressed archives, one a layer, and a container starts from
+directories: unpacking writes each layer out as one, once for a machine,
+and takes the longer the larger the image. yaac's server image, 412 MB
+compressed and 1 GB unpacked, took 10 s, all of it one core of
+containerd's writing files out a layer at a time, and a second build
+that shared nine of its eleven layers 0.9 s (spike 30). Left to an
+image's first pod, that is a start's wait. So the image API has a call for it, on a
+management socket as on the admin socket, which returns when the image
+can start a pod, and a caller makes it when a build is done and not when
+a pod is wanted. It is refused while the store is below its reserve, as
+a start's unpack is ("The store keeps a reserve of free space").
+
+- A start that finds its image not unpacked unpacks it then, so the call
+  only moves the wait and nothing depends on it.
+- One unpack runs for an image at a time. A call or a start that arrives
+  meanwhile waits for the one in flight, which pamird keeps count of
+  itself: containerd either refuses the second or runs both, at twice
+  the work.
+- The compressed layers stay in the store beside what was unpacked from
+  them, which took 2.4 times their room.
+- A push unpacks nothing. A build also pushes what no pod will run, its
+  cache above all, and only the caller knows which images it will start.
+
+**Only the admin socket pulls from an outside registry.** A pull by
+digest puts a stock image that nobody builds into a namespace's store,
+Envoy for yaac's site router say. containerd makes the fetch, from the
+host's own network and so past the floor. A management socket that could
+ask for one would have the host fetch from what the floor keeps that
+namespace's own `egress` pods from: the host's loopback, a cloud's
+metadata address, a registry on an internal network. So the route is on
+the admin socket and no other, as declaring a pod is. A namespace's
+other images come through its registry, pushed by a build that fetched
+what it needed through its broker.
 
 A pushed image is untrusted content when a sandboxed build made it. Pamir
 checks only its digests and size; containerd's snapshotter unpacks it on
-the host when a pod uses it, as a node unpacks an untrusted image it
-pulls today.
+the host when its caller asks or a pod uses it, as a node unpacks an
+untrusted image it pulls today.
 
 Removing an image drops its record, and containerd reclaims any layer or
 snapshot no record references, while its leases keep uploads in progress
@@ -861,11 +1991,11 @@ collect.
 **The store keeps a reserve of free space.** containerd's store is on
 whatever filesystem the machine gives it, most often the host's own, and
 Pamir counts on no other. So it holds back a reserve on that filesystem,
-set in Pamir's config: 10 GB, or a tenth of the filesystem where that is
-less. While less than the reserve is free:
+set in Pamir's config: 5 GB unless it says otherwise. While less than the
+reserve is free:
 
 - the registry refuses a push;
-- the image API refuses a pull from an outside registry;
+- the admin socket refuses a pull from an outside registry;
 - no image is unpacked, so a pod whose image is not unpacked yet does not
   start. Pods already running are not touched.
 
@@ -874,82 +2004,366 @@ do through the image API. The reserve is checked as each of these begins
 and as a push goes on, so the pushes of many builds cannot together take
 the disk. It does not bound a layer that unpacks far larger than it
 arrived, which is past the reserve before anything can stop it, as it is
-for a node that unpacks an image no one vetted today.
+for a node that unpacks an image no one vetted today. Pamir cannot stop
+one part way: containerd writes a layer out whatever becomes of the call
+that asked for it (spike 17).
+
+An operator who wants unpacking bounded gives containerd's snapshots a
+filesystem of their own (the snapshotter's `root_path`, on ext4 or xfs),
+and leaves containerd's own records and its content where they are. The
+kernel is then the limit on every write there: a layer that does not fit
+fails for lack of space and what it wrote is removed, a pod that fills
+its writable layer is held by the same limit, and the host's own disk is
+never the snapshots' to fill. With project quotas on, that filesystem
+is also what holds each runc pod to its own root's size ("A pod's root
+filesystem has a size"). A partition or a volume serves it best: as an
+image file on the host's disk it carried reads and writes as fast, and
+work that syncs every file at half the rate (spike 29). With containerd's records on the same
+filesystem a full one is not clean: containerd cannot write the removal
+down, the space stays taken and the next unpack fails until its
+collector runs. A quota on the directory does not do instead, since
+containerd is root and passes it (spike 17). After an unpack that fails
+at a pod's start, Pamir removes the snapshot it was preparing and its
+lease, which containerd leaves to the caller.
+
+**A namespace's config may cap what its registry holds**, in three ways,
+none of them set unless the config sets it, as a project's quota is
+unlimited in Harbor until an administrator gives it one:
+
+- **a size for one push**;
+- **a quota for each repository**, which holds one project's builds to
+  that project's room. It counts every blob the repository holds, an
+  upload no manifest names yet among them, and a layer two repositories
+  hold counts in each;
+- **a total for the namespace**, which holds an install and a test run
+  beside it to their own. A token's issuer may name as many repositories
+  as it likes, so only this bounds a namespace as a whole.
+
+A repository exists once something is pushed to it, and only a token can
+name one, so a pusher no one trusts fills no more than the repositories
+its token lists. The reserve stays the machine's own backstop under all
+three.
 
 ## The engine
 
 **containerd, through its own gRPC API.** It is the integration gVisor
 documents and the one yaac's pods go through today. Pamir passes through
-what the generic sandbox needs: the runtime handler, annotations, mounts
+what the generic sandbox needs: the runtime handler, mounts
 with propagation, cgroup limits, exec, each container's output, and exit
 and OOM events. It creates
 containers and tasks from an OCI spec it writes itself, so a pod's
 containers join the network namespace Pamir pinned by its path; it pulls
 and unpacks images through containerd's transfer service, which does both
 on containerd's side; and its registry streams pushed blobs into the
-content store. Pamir does not use containerd's CRI service, which would
-call a CNI for every pod, put everything in one containerd namespace and
-bring the kubelet's conventions.
+content store, which checks each digest at commit. Pamir does not use
+containerd's CRI service, which would call a CNI for every pod, put
+everything in one containerd namespace and bring the kubelet's
+conventions. A pod with no interface needs no CNI at all.
+
+Against containerd's API Pamir does six things itself, the first three of
+which containerd's Go client would have done for it:
+
+- **A lease over what is being started.** A snapshot prepared for a
+  container is held by a lease until the container that names it exists;
+  otherwise containerd's collector can remove it in between. pamird keeps
+  one lease for that, and takes a snapshot off it once its container
+  exists: a lease made and deleted for each start cost the start 7.6 ms
+  (spike 28).
+- **An image is unpacked before its first pod.** An image has no
+  snapshot a container can start from until something unpacks it,
+  however it arrived: pushed, or built straight into the store, where
+  BuildKit keeps what it built under keys of its own. So Pamir unpacks
+  an image that has none, when the image API is asked to or at the first
+  start that finds it so ("An image is unpacked when its caller asks"),
+  layer by layer under a lease, and labels the image's config with the
+  snapshot it made, which is what keeps the collector from removing the
+  snapshot while the image is there (spike 18). Each unpack has snapshot
+  keys and a lease of its own, and pamird deletes at its start every
+  unpack lease it finds: one cut short by a restart then blocks none
+  after it, and the collector removes the layer it left half made
+  (spike 30).
+- **A task goes before its container.** containerd's API deletes a
+  container whose task still exists, and the task's state then outlives
+  containerd's restarts, so Pamir deletes the container only once its
+  task is gone.
+- **Swap is in the spec.** runsc sets the cgroup from the spec's memory
+  limit and swap; a spec that gives swap equal to the limit gets
+  `memory.swap.max` of zero. An OOM kill arrives as containerd's
+  `/tasks/oom` event followed by the task's exit, for every container of
+  a gVisor pod, whose sentry is its one process, and for the one
+  container under runc (spike 23).
+- **runsc's options** (`runtimeoptions.v1.Options`, its config file's
+  path) go with every container on the runsc handler.
+- **Container ids of its own.** runsc finds a container by any prefix of
+  its id, so a pod `a` beside a pod `ab` would make `a` ambiguous. A
+  container's id in containerd is a fixed-length hash of its namespace,
+  pod, container name and restart count (kept in the pod's record), and
+  distinct ids of one length are never prefixes of one another. The
+  caller's names go on the container as labels and in its spec's
+  annotations, which is how Pamir maps containerd's events and lists back,
+  and the hash appears in none of Pamir's API. Callers' ids are then also
+  free of containerd's rules for ids.
+
+**A start overlaps what it can.** In a pod that carries connections two
+things have an order: runsc creates no container in a sandbox before
+netshim's task exists, and a caller's container starts only once netshim
+is ready. Around those pamird does the rest at once (spike 28):
+
+- it pins the pod's network namespace while netshim's snapshot is made;
+- it makes the caller's containers' snapshots and container objects once
+  netshim's are made. Beside netshim's they slowed it;
+- it creates each caller's task as soon as netshim's task exists, before
+  netshim has started, and the shim takes several at once;
+- it starts each caller's container the moment netshim is ready, all of
+  them at once. It learns that from a watch on the pod's directory under
+  the socket root (inotify, on the host) for `ingress.sock`, which
+  netshim binds under another name and renames into place once it is
+  listening, so nothing is polled.
+
+A gVisor pod's workload was then running 189 ms after the start request
+at the median, against 286 with the same steps one after another, and a
+runc pod's 144 against 196. What is left is a chain in which each step
+needs the one before: the sandbox's creation, netshim's start and the
+workload's own start, about 50 ms each, and netshim's setup, about 12.
+
+**A start returns when the pod's containers are running, or with why
+they are not, and its network has 30 seconds to be there.** Two things a
+start waits on are another program's to do: the relay binding the pod's
+socket, and netshim saying it is ready. Both take milliseconds. A relay
+that is down takes as long as systemd takes to start it again, which the
+30 seconds are for, and a netshim that hangs would otherwise hold a
+start for good. So the two share one limit, counted from the start's
+first step. Past it the start fails, saying which did not answer, with
+what it had made for the pod removed ("What a start makes, something
+always unmakes"). A pod with no netshim waits only for the relay to
+hold its containers' FIFOs ("Pamir keeps what each container prints").
+
+**A pod is tens of host threads, and one containerd shim.** An idle
+gVisor pod of three containers holds about 57 host threads in 10
+processes and 24 MB: the sentry and its stubs, a gofer for each
+container, and one containerd shim for the pod, which runs in
+containerd's own service (spike 23). So install sets `TasksMax=infinity`
+on containerd's and Pamir's units, as Docker's does for its daemon. A
+hundred such pods is about 6,000 threads.
+
+**A pod has no limit on its processes but its memory.** Under gVisor a
+workload's processes are the sentry's own and each costs the pod's
+memory, so a workload that makes them without end meets the pod's memory
+limit, and the pod is killed for that. A limit on the host's count of
+the pod's processes does not do instead: the sentry's own threads count
+against it, and a workload that passed one had its whole pod die with no
+`fork` refused (spike 26). Under runc such a limit would hold as it is
+meant to, and Pamir sets none there either until something needs it.
+
+A pod's containers share a shim by the annotation that puts them in one
+sandbox (below). runc's shim shares on that alone. gVisor's shares only
+where its own config for the machine says `grouping = true`, a file of
+containerd's that every runsc shim on the machine reads and that the
+config Pamir passes with each container does not reach, and safely only
+from gVisor 20261123.2. An older gVisor does not ignore the setting.
+Before 20261102.0 it shares the shim and then fails to delete a
+container from it. From there to 20261123.1, in a shared shim, mounting
+a container whose image has many layers can kill a running container's
+wait and stop it: on 20261116.0 a container that should have been
+running was found stopped in 5 of 12 checks, and on 20261123.2 in none
+of 135 restarts (spike 38). The setting still decides it on that
+release for containers made as Pamir makes them, one shim with it and
+one a container without, whatever containerd now does for a pod of the
+kubelet's. So Pamir's
+install turns it on by default, and only where the machine's runsc is
+that release or later; on an older one it leaves it off and says so. It
+sets that one key in the file in effect, which is the one under `/run`
+where there is one and the one under `/etc` otherwise, and keeps
+whatever else the file holds. Every runsc shim on the machine reads the
+file, so a pod some other program runs under gVisor through the same
+containerd shares a shim too, as it would under runc; a container with
+no sandbox annotation keeps a shim of its own. An operator may have
+install leave it off. Without it a pod runs the same and costs a shim
+for each container, about 4 MB and nine threads each (spike 23).
 
 What CRI would give that Pamir does itself is grouping: gVisor's and
 Kata's shims put a pod's containers in one sandbox or VM by reading
 annotations CRI sets (`io.kubernetes.cri.container-type`,
-`io.kubernetes.cri.sandbox-id`). Pamir sets them itself, or uses
-containerd's sandbox API; spike 1 says which, and one of them has to
-work, since the shim must share its pod's sandbox.
+`io.kubernetes.cri.sandbox-id`). Pamir sets them itself, on containers it
+creates through containerd's plain API: the first is the sandbox, and
+every other names it and starts in its sentry, sharing its loopback.
+Stopping the first stops them all under gVisor, where the first
+container is what keeps the sandbox alive, and runsc starts no container
+in a sandbox whose first has not started. So in a pod that carries
+connections the first is netshim ("netshim is a pod's first container"),
+and the pod's own settings, its memory limit and its shared mounts, are
+on netshim's spec, which is Pamir's to write. Two other ways of
+putting netshim ahead of the workload were tried and not taken: holding
+the first container's program until netshim is ready, which alters a
+caller's container, and a container of Pamir's own that does nothing as
+the first, which costs every pod about 5 MB (spike 24). Host sockets
+stay netshim's alone with netshim first: the flag that grants them is
+each container's own, held to by its gofer, and the first container's
+does not become the sandbox's (spike 26). One thing does change with it:
+the first container's `/proc` shows every process of the pod, so netshim
+sees the caller's processes and they see neither it nor one another's.
+Each spec's annotations also name its namespace, pod and container, which
+is how a program reading the runtime's state finds a container ("Not
+planned, for now": an exec that brings its own program). containerd's
+sandbox API is no alternative, since gVisor's shim does not
+implement it.
 
 **Storage is host paths.** Pamir mounts directories of the machine into
 pods, with the propagation a pod asks for, and runs no storage system of
-its own: no classes, claims or volume drivers. For yaac on one machine
-every tier is a directory of the data dir on the local disk, as on kind
-today: the server, a declared pod, gets its server-local and global
-directories as host paths, mountd, another, binds what each sandbox may see
-into its node-mounts directory, and a project volume is a folder under
-`<dataDir>/volumes`, where a database is safe because the disk is local.
+its own: no classes, claims or volume drivers.
+
+**A mount's propagation is none, from the host in, or both ways.** The
+first two work under any runtime: a mount made on the host beneath the
+directory afterwards appears in the pod, or does not. Both ways, where a
+mount the pod makes appears on the host, takes a pod that makes its
+mounts in the host's own kernel and is let to: under runc, with no user
+mapping, and with privilege. A pod under gVisor or in a micro-VM mounts
+in a kernel of its own, one without privilege cannot mount, and under a
+user mapping the kernel turns every shared mount into one from the host
+in. So Pamir accepts both ways only in a pod that is all three, which
+only a declaration can make, and refuses it in any other spec: a setting
+taken and silently without effect is worse than one refused (spike 4).
+yaac's mountd is the one such pod, for the directories it mounts
+sandboxes' trees in.
+
+**A pod may also ask for scratch**: a mount with a size and no host path,
+which under gVisor is a tmpfs in the sentry, paged to a backing file on
+disk so it can hold more than the pod's memory. Pamir writes the mount
+hints for it, and keeps the backing file in a directory of its own for
+the pod (`/var/lib/pamir/scratch/<namespace>/<pod>`), on a filesystem
+that pages to disk, which no pod mounts and which goes with the pod. The
+file holds the tmpfs's contents in clear, which is why it never lies
+under a caller's host path, where another pod mounting the same directory
+could read it. yaac's scratch and tmux directories are scratch mounts.
+For yaac on one machine every tier is a directory of the data dir on the
+local disk, as on kind today: the server, a static pod, gets its
+server-local and global directories as host paths, mountd, another, binds
+what each sandbox may see into its node-mounts directory, and a project
+volume is a folder under `<dataDir>/volumes`, where a database is safe
+because the disk is local.
+
+**A pod's root filesystem has a size.** What a container writes outside
+its mounts lands in its writable layer, on the disk containerd's
+snapshots are on, which without a bound one pod can fill for the whole
+machine. So a pod's spec may give each container's root a size, past
+which a write fails and the pod carries on, where the kubelet's limit on
+the same thing evicts the pod:
+
+- The size is a container's, and each of a pod's containers is held to
+  its own under both runtimes: three containers of 64 MB each wrote 64
+  MB, and one full left the others as they were (spike 36). A total for
+  a pod would be one project quota over all its snapshots, under either
+  runtime, and is not offered: it takes the filesystem a runc pod's size
+  takes, and a workload that filled it would leave netshim unable to
+  write.
+- A container has a size only where its pod's spec names one, a dynamic
+  pod's or a static one's. Pamir sets no default, and a container that
+  is given none is bounded by the disk alone. netshim, which is Pamir's
+  and writes nothing to its root, is held to 16 MiB under gVisor
+  whatever the pod's spec says.
+- A namespace's limits cap what its pods may name.
+- **Under gVisor the sentry holds it.** runsc keeps a container's root
+  writes in a file of the sentry's in that container's snapshot, and
+  takes a size for it (`overlay2 = "root:self,size=…"`), which Pamir
+  sets for the pod through an annotation it writes itself, as it writes
+  netshim's `host-uds`. It needs nothing of the host, costs nothing
+  measurable, and gives the space back when files are deleted inside
+  (spike 29).
+- **Under runc the host's filesystem holds it**, as it would for a
+  micro-VM whose root is a directory of the host's: a project quota on
+  the snapshot's upper and work directories, set before the container
+  starts (0.1 to 0.25 ms) and cleared when it goes, under a project id
+  from a counter pamird keeps. The pod's own writes are held to it,
+  whichever of its users makes them. That takes containerd's snapshots
+  on a filesystem with project quotas on (the snapshotter's
+  `root_path`, on xfs or ext4), which few hosts have by default: it is
+  the filesystem an operator gives the snapshots to bound unpacking
+  ("The store keeps a reserve of free space"), with quotas turned on.
+  pamird finds out at its start by asking that filesystem for a
+  project's quota, since xfs takes a project id with quotas off and
+  enforces nothing.
+- **Where a node cannot hold a pod to its size, the pod is refused.** On
+  a node whose snapshots are on no such filesystem, that is every runc
+  pod that names a size: a limit taken and not kept is worse than a
+  start refused. A runc pod that names none, and every gVisor pod,
+  starts there as anywhere.
+
+Three things are outside it. A scratch mount and `/run/pod` have sizes
+of their own. Under gVisor an image whose `/tmp` is empty gets one in
+the sentry's memory, which the pod's memory limit bounds and its root's
+size does not; a pod that wants `/tmp` on disk and bounded mounts
+scratch there. And on ext4 the host's root passes a project quota, so
+what containerd or pamird itself writes into a layer is not counted,
+which xfs counts.
 
 ## Language and footprint
 
-**Pamir is written in Rust**, the node program and the shim alike, with
-the wire format between the shim and the relay in one crate both use. The
-footprint matters on both sides of a node: the shim runs in every pod,
-under gVisor, where each system call is trapped and costly, and the node
-program runs on machines whose memory is for workspaces. A Go runtime is
-never idle (a monitor thread, garbage collection, preemption by signal)
-and keeps heap headroom for its collector; a single-threaded Rust event
-loop makes no system call while nothing happens, and async tasks cost far
-less than goroutines per connection. What Go would have given most, the
-containerd client's pull and unpack helpers, containerd's transfer service
-does on its own side, and the floor is text loaded by `nft`, so neither
-needs Go's libraries. yaac's own programs (mountd, acpd) stay Go.
+**Pamir is written in Rust**, pamird and netshim alike, with the wire
+format between netshim and the relay in one crate both use. The footprint
+matters on both sides of a node: netshim runs in every pod that carries a
+connection, under gVisor, where each system call is trapped and costly,
+and pamird runs on machines whose memory is for workspaces. A Go runtime
+is never idle (a monitor thread, garbage collection, preemption by
+signal) and keeps heap headroom for its collector; a single-threaded Rust
+event loop makes no system call while nothing happens, and async tasks
+cost far less than goroutines per connection. What Go would have given
+most, the containerd client's pull and unpack helpers, containerd's
+transfer service does on its own side, and the floor is text loaded by
+`nft`, so neither needs Go's libraries. yaac's own programs (mountd,
+acpd) stay Go.
 
-That is the case for Rust, not a measurement of it. Spike 5 builds both
-parts both ways and decides each on its own, before either is written in
-full.
+Spike 5 built the parts both ways. For pamird and the relay the
+numbers favour Rust clearly:
 
-Budgets, which the spikes replace with measured numbers:
+| | Rust | Go |
+|---|---|---|
+| pamird, idle and subscribed to events | 5 MB, 1 thread | 17 MB, 5 threads |
+| pamird binary | 3.5 MB | 17 MB |
+| relay, idle | 1 MB | 2.8 MB |
+| relay, carrying 1,000 connections | 3.8 MB | 27 MB, and 73 MB on a second round, kept after they close |
+| one spliced stream through the relay and a broker | 2.3 GB/s | 1.7 GB/s |
 
-- the shim under 2 MB resident per pod, and no system call while idle;
-- the node program under 20 MB resident while idle, and the relay under
-  5 MB, growing by little more than its buffers per carried connection;
-- the relay moving spliced bytes at kernel-routing speed.
+Kernel loopback carries the same stream at 2.8 GB/s, so with two extra
+hops the relay is within a fifth of kernel routing. What the Rust relay
+pays instead is descriptors: two sockets for a connection, and a pipe
+each way while bytes wait in it ("Performance"), so its open-file limit
+is six times the connections it may carry. With 1,000 idle connections
+the pooled relay held 2,019 descriptors and one pipe, against 6,017 and
+2,000 with a pipe each way held for a connection's life, at the same
+3 kB of its own memory a connection (spike 13). What Rust
+pays on pamird's side is code: talking to containerd without
+its Go client takes about three times as much, the points under
+"The engine" among it.
+
+netshim is Rust as well. In Rust it measured 1.6 to 1.9 MB resident per
+pod, about 2 MB less than yaac's Go netshim, which is 3 to 6.5% of what an
+idle sandbox already holds, depending on the measure; neither wakes while
+idle. That is the program's own memory. Its container adds more to an
+idle gVisor pod than the program does: three host processes (two of the
+sentry's stubs and a gofer), about 12 threads and 4.3 MB, with 4.7 MB
+more counted in the pod's own memory, where the pod's containers share a
+shim, and a shim's 4 MB and nine threads besides where they do not
+(spikes 21 and 23). The saving alone would not decide it, but with pamird and
+the relay in Rust it costs no second language, and netshim and the relay
+then share the wire format's code.
 
 ## Where yaac's node programs live
 
-netd's relay becomes Pamir's relay and netshim its shim, so both leave
-yaac, ported to Rust unless spike 5 keeps them Go. The relay's core is
+netd's relay becomes Pamir's relay and yaac's netshim becomes Pamir's, so
+both leave yaac, ported to Rust. The relay's core is
 small and written for that: a package that imports nothing of yaac or
 Kubernetes (`k8s/mountd/internal/sockets`; docs/workspace-egress.md "The
-relay, and the rest of netd"). netshim already ships in an image of its own
-rather than the workspace's.
+relay, and the rest of netd"). yaac's netshim already ships in an image of
+its own rather than the workspace's.
 
-The proxy stays yaac's: it is the broker every sandbox names, a declared
+The proxy stays yaac's: it is the broker every sandbox names, a static
 `egress` pod, and what it decides (allowlists, credentials, git grants,
 the `yaac.internal` routes) is yaac's policy.
 
 mountd, the arborist, the swap bound and the pressure kill stay yaac's,
-as declared pods, so Pamir and yaac release separately. The server, the
-site router and the tunnels are declared pods too, and the server starts
-only namespace pods.
+as static pods, so Pamir and yaac release separately. The server, the
+site router and the tunnels are static pods too, and the server starts
+only dynamic pods.
 
 ## Performance
 
@@ -960,179 +2374,1356 @@ TCP below what a kernel-routed container gets:
   connection's header it moves the bytes between the two sockets with
   `splice`, never through its own memory: a pod's socket to its broker's,
   the server to a workspace's stream socket, a published port to its pod,
-  and an import's far end.
-- **The shim splices too.** After it writes a connection's header it moves
+  and an import's far end. That carries 2.3 GB/s where copying through
+  small buffers carries under 1.
+- **Pipes are pooled, in the relay and in netshim**, as HAProxy and Go's
+  own socket copy pool theirs. A splice between two sockets passes
+  through a pipe, and a connection holds one only while it has bytes in
+  it: it takes an empty pipe from the pool when bytes arrive and returns
+  it once they have passed through, keeping it longer only while a slow
+  receiver leaves bytes waiting. So an idle connection holds two
+  descriptors and no pipe, and opening one makes no pipe. A pool keeps
+  one spare and closes any other that comes back; a connection that
+  closes with bytes in its pipe has the pipe closed, not returned; and a
+  netshim closes its spare when its last connection closes. A transfer
+  whose sender has closed, and whose receiver then takes nothing for 60
+  seconds, is closed, in the relay and in netshim: a receiver that
+  neither reads nor closes would otherwise keep the pipe for good (spike
+  13). That is the wait Linux gives a connection half closed
+  (`tcp_fin_timeout`). A connection with both ends open is never timed,
+  however quiet. How a connection ends depends on what ended it, in the
+  relay and in netshim alike. An end of file from one side closes the
+  other side for writing and leaves the other direction carrying. A
+  write that fails ends its own direction alone: the far end that would
+  take no more may still have a reply on its way, and closing the whole
+  connection then lost that reply in 107 of 1,000 (spike 19). A read
+  that fails ends the whole connection at once: its far end is gone, a
+  reset being what a unix socket gives when the other end closed with
+  bytes unread, and a carrier that went on waiting for the other
+  direction held its caller for good (spike 31). The two together lost
+  no reply in 1,000 and left no call hanging in 59 restarts, where
+  closing both on any error lost 31 to 144 replies in 1,000 (spike 41).
+  They rest on a unix socket giving what was sent before its reset,
+  which it did 4,000 times of 4,000. TCP may drop unread bytes at a
+  reset, so the rule is to be checked again for connections between
+  machines (docs/plans/pamir-multi-node.md). The relay
+  caps the pipes it has holding bytes ("The relay caps what it carries");
+  a netshim's are its pod's memory, under gVisor and under runc alike
+  (spike 16), and need no cap. Pooling costs no
+  speed: one stream through the relay and a broker carried 2.0 to
+  2.2 GB/s either way, and through netshim under gVisor 750 MB/s, where
+  a netshim with 20 idle connections held one 1 MiB pipe in place of 40
+  (spike 13).
+- **A bulk flow does not slow a small one on the same relay.** A stream
+  of 16-byte round trips, as a terminal's keystrokes are, took 0.3 ms at
+  the median and about 1 ms at the 99th percentile through the relay and
+  a broker while a bulk stream saturated the relay's one thread, as it
+  did with the relay idle (spike 13).
+- **netshim splices too.** After it writes a connection's header it moves
   the bytes both ways with `splice`, for egress, for `ingress.sock` and
   for imports. Under runc both of its sockets are kernel sockets, so with
   the relay and the broker doing the same, a carried TCP connection never
   crosses user space after its header; a sockmap can drop even the pipe.
   Under gVisor the Sentry emulates `splice` over its own network stack,
-  which saves only the shim's trapped system calls. Under a micro-VM it
-  depends on vsock's splice support.
+  and what decides a stream's speed is how much moves per wakeup, since
+  each is a trapped system call: netshim grows a pipe to 1 MiB when it
+  makes it, which carries 730 MB/s where the default 64 KiB carries 450
+  (a copy through a buffer of the same size is 7 to 17% slower). A
+  refusal to grow is no error, and the pipe is used as it is. Under a
+  micro-VM it depends on vsock's splice support.
+- **The kernel allows each user 64 MiB of pipes**, which is 1,024 of the
+  default size, counts a pipe from when it is made whether or not it is
+  in use, and past that gives a process without `CAP_SYS_RESOURCE` or
+  `CAP_SYS_ADMIN` pipes of 8 KiB that it cannot grow and that splice a
+  third slower (spike 10). Three things follow:
+  - The relay's pipes are counted against `pamir-relay`, which no other
+    program runs as, and `CAP_SYS_RESOURCE` exempts it (spike 10). With
+    3,000 connections held by a relay that `CAP_SYS_ADMIN` exempted the
+    same way, root with no capabilities was still given a full pipe
+    (spike 12). Under root, with a
+    pipe held for every connection, it would have used root's allowance
+    up at about 512 connections, for every program of root's on the host
+    that runs with its capabilities dropped.
+  - Under gVisor a pod's pipes are the sentry's, netshim's and its
+    workloads' alike, and the host counts none of them.
+  - Under runc a pod's pipes are the kernel's, counted against the host
+    user each program runs as, and a namespace's pods share one mapping.
+    So all its netshims draw on one allowance and its workloads on
+    another: about a thousand pipes each across the namespace, a pool's
+    spare, a transfer in flight and a shell's pipeline all counting. A
+    program inside a user mapping cannot be exempted. yaac's dynamic
+    pods are under gVisor; a namespace of many hundreds of runc pods
+    needs a user range for each pod ("Not planned, for now").
 - **UDP is not carried.** A pod that needs it and can be trusted with an
   interface uses `egress`, which is kernel forwarding behind the floor.
 
 The runtime's own cost (gVisor's network stack, vsock under a micro-VM) is
 separate from all of this.
 
+## What a host must have
+
+Pamir runs on Linux alone, and asks more of a host than Linux. Every
+spike ran on one machine: x86-64, Linux 7.0, Ubuntu 26.04, systemd 259,
+containerd 2.4.1 and gVisor 20261005 to 20261123. Nothing older and
+nothing else has been run, and a kernel's age cannot be tried in a
+container, which shares its host's. Where a floor is given below it is
+the release that first had the thing, from that project's own history,
+and not a host Pamir has run on.
+
+| A host has | Because | Which leaves out |
+|---|---|---|
+| Linux | namespaces, nftables, containerd and gVisor are Linux's | every other system. A Mac runs Pamir in a Linux VM (docs/plans/off-kubernetes.md) |
+| systemd, 242 or later | it binds the relay's resolver sockets in the floor's namespace, orders the floor's unit ahead of them and is the three programs' watchdog ("Three programs"). 242 is where its notes give socket units a namespace, and the units ran unchanged on 243 to 259 (spike 39) | Alpine, Void, Devuan and a default Gentoo, which have none; RHEL 8 and its rebuilds, at 239 |
+| A kernel of 5.19 or later, as far as is known | a host path bound by descriptor (`openat2`, 5.6; `open_tree` and `move_mount`, 5.2); an image's layers mounted id-mapped under overlayfs for a pod with a user mapping (5.19); the floor's sets of an address, an address and a port (5.6); a runc pod's root size (`quotactl_fd`, 5.14) | the kernels Ubuntu 22.04 and RHEL 9 first shipped, 5.15 and 5.14, unless theirs carries the later work |
+| cgroup v2 | a pod's memory limit with its swap, and the event when it is passed | a host still on the first hierarchy |
+| containerd, run at 2.4 | its transfer service, the id-mapping of a snapshot by its labels, a lease's labels and its events | whatever older one a distribution packages, until it is tried |
+| runc, run at 1.5 | it joins a user namespace made for it, by its path, for a user-mapped runc pod | an older one, until it is tried |
+| gVisor, 20261123.2 or later for one shim to a pod | "The engine". An older one runs, with a shim to each container | |
+| `nft` on the host | pamird loads the floor's tables and the host's by running it | |
+| containerd's snapshots on ext4, xfs or btrfs | overlayfs has to sit on it and id-map it. xfs or ext4 with project quotas on, for a runc pod's root size alone ("A pod's root filesystem has a size") | |
+| Access-control lists on `/run` | the relay is let into each pod's socket directory by one | |
+| A data directory on a mount with `nosuid` and `nodev` | "A namespace's pods are held to its limits". An install binds the directory onto itself to have one | |
+| IPv4, and a private `/16` no route of the host's uses | an `egress` pod's addresses and the floor's rules are IPv4's | `egress` on a host with IPv6 alone |
+| Forwarding allowed for `pamir0` | an `egress` pod's way out. A firewall manager whose policy drops forwarded packets has to let it through, which install checks | |
+| `fs.nr_open` and `fs.file-max` not lowered, `net.core.somaxconn` of 4,096 or more | the relay's and netshim's descriptors, and the relay's queue of connections | |
+| root, for install and the admin socket | | |
+
+**An older systemd does not refuse the socket unit. It binds in the
+wrong place.** systemd 239 logged the setting as unknown and went on to
+bind the resolver's sockets in the host's own namespace, where they came
+up wherever the host held that address too. So install does not go by
+the version alone: it refuses a systemd older than 242, and once the
+socket unit has started it checks that the sockets are in the floor's
+namespace and in no other. The relay checks too. It asks the kernel
+which namespace each socket it is handed is in, and does not start on
+one that is not the floor's, whatever made it.
+
+What Pamir uses of systemd is those three things and a unit's ordinary
+ones: a user, capabilities, limits on descriptors and locked memory, and
+starting a program again when it dies. A host without systemd would
+need the first three another way: pamird binding the resolver's sockets
+in the floor and handing them to the relay as systemd does, the
+supervisor's own ordering, and a check of each program's liveness in
+the watchdog's place. None of that is built.
+
+Not looked at, and each may turn out to be a requirement. They stay
+unknown until there is an e2e tier to run on such a host, which is what
+answers each:
+
+- **SELinux and AppArmor.** The spikes ran in a privileged container,
+  where neither confines anything. What a host that enforces one makes
+  of Pamir's sockets, its mounts under `/run/pamir` and a pod's own
+  labels is not known.
+- **arm64.** gVisor and containerd run there, and nothing of Pamir's
+  has. A Mac's VM is one, under Lima or any other
+  (docs/plans/off-kubernetes.md).
+- **A kernel older than 7.0**, for the reason above: the floors in the
+  table are read from history.
+- **WSL 2**, whose kernel is Microsoft's build and whose systemd is a
+  setting.
+
+Several machines add the kernel's WireGuard (5.6) if the tunnel is what
+they are joined by (docs/plans/pamir-multi-node.md).
+
 ## Testing
 
 An in-memory fake of the API for unit tests, and the real programs on one
-machine for the e2e tier, the node program's control and node sides joined
+machine for the e2e tier, pamird's control and worker halves joined
 by the in-memory pipe and speaking the real protocol.
 
-The e2e tier runs the two programs inside a privileged container of
-their own, as kind runs a node, so a test run never loads or wipes nftables
-tables on the developer's or CI machine. Almost everything the node
-program touches is per network namespace (nftables tables, interfaces,
+The e2e tier runs the three programs inside a privileged container of
+their own that boots systemd, as kind's node does, since the relay's
+resolver sockets come from a socket unit, so a test run never loads or wipes
+nftables tables on the developer's or CI machine. Almost everything
+pamird touches is per network namespace (nftables tables, interfaces,
 routes, `ip_forward`, the floor's namespace beneath it), and the rest
 (`/run/netns`, `/run/pamir`, the socket root, a containerd of its own) is
 per mount namespace, so the container is a machine to it. gVisor already
-runs inside kind's node containers. The node program therefore always uses
-the namespaces it runs in, and never reaches for the machine's by any
-other route. One case flushes the whole ruleset of the namespace the node
-program runs in, and shows that a pod still reaches no non-public address
-and gets the internet back once the host's table is reloaded. Another
-restarts each program under load: a stream and an `egress` pod's
-connection outlive the node program's restart while new ones open and DNS
-answers, and the relay comes back from its files with the node program
-stopped.
+runs inside kind's node containers. pamird therefore always uses the
+namespaces it runs in, and never reaches for the machine's by any other
+route. One case flushes the whole ruleset of the namespace pamird runs
+in, and shows that a pod still reaches no non-public address and none of
+the host's own, and gets the internet back once the host's table is
+reloaded. One gives the host a public address after pamird has started
+and a port it forwards elsewhere (a DNAT rule), and shows that a pod
+reaches neither with the host's table in place, and that an opening for a
+service the host answers itself lets in the pod it names and no other.
+One sends the resolver an update, a zone transfer, a query that asks not
+to recurse and one for a `.local` name from an `egress` pod, and shows
+that the host's resolver sees the third with the bit set and none of the
+others, and that the pods of a namespace that names its own resolvers,
+a static one among them, are answered by those.
+One starts pamird with forwarding off and shows that a packet routed
+between two other interfaces of the host is dropped, and that with
+forwarding on beforehand, or the rule turned off, it passes.
+One brings a tunnel up on the host that routes a public range, in the
+main table and in one of its own, and shows that no pod reaches it but
+through an opening, with pamird running and with a route added while it
+is stopped.
+One writes past a pod's root size, under gVisor and under runc with its
+snapshots on a filesystem with project quotas, and shows the write
+refused and the pod running on, and a runc pod with a size refused
+where the snapshots are on none.
+One holds a few thousand idle connections open through the relay and
+shows that a program of root's with no capabilities is still given a pipe
+of the default size. One kills pamird every few seconds under a caller that subscribes again
+at once, with no ping set, and shows that no call is left open with
+nothing behind it.
+Another restarts each program under load: an
+import's connection, an `egress` pod's and a push outlive pamird's
+restart while new ones open and DNS answers, and the relay and the
+registry each come back from their files with pamird stopped.
 
 ## What is built
 
-The two programs on one machine: start, stop, exec and watch a pod under a
+The three programs on one machine: start, stop, exec and watch a pod under a
 caller's id, with its spec kept on disk; namespaces and their sockets; the
-two network modes and the floor; the shim, the relay and brokers; declared
+two network modes and the floor; netshim, the relay and brokers; declared
 sockets with their callers; published ports and imports; the
-registry and the image API; logs; declared pods and namespace limits. The HTTP
-API, and the in-memory fake of it the driver's unit tests use. This is
+registry and the image API; logs; static pods and namespace limits. The gRPC
+API and its schema, from which the driver's client and the in-memory
+fake its unit tests use are made. This is
 what the `pamir` driver needs for a single-machine install.
 
 ## Spikes
 
-1. **The node side alone.** One Rust program on one machine starts
-   yaac's generic sandbox on containerd from a spec through containerd's
-   gRPC API and its Rust bindings, with no kubelet:
-   - the runsc flags reach it, and the `dev.gvisor.spec.mount.*`
-     annotations apply;
-   - a mount made on the host under a bound directory appears inside,
-     when the directory reaches the sandbox through Pamir's own bind of
-     its descriptor ("A namespace's pods are held to its limits"), and a
-     read-only one stays read-only against root inside;
-   - a second container joins the first's gVisor sandbox, through the CRI
-     grouping annotations Pamir sets or containerd's sandbox API. Nothing
-     stands in for this: the shim takes a pod's connections only from
-     inside the pod's own network stack, so if neither way works there is
-     no transparent egress and the plan is reshaped;
-   - an exec runs a program handed in by descriptor, with its process
-     given whole, through containerd's exec if that can carry a
-     descriptor, and otherwise by Pamir calling runsc's own exec with the
-     state directory and ids that are Pamir's to know;
-   - cgroup limits hold, and exits and OOM kills are reported;
-   - no CNI plugin is needed for a sandbox with no interface;
+Spikes 1 to 9 ran on one 8-core machine (Linux 7.0, containerd 2.4.1,
+runsc 20261005, BuildKit 0.33.1, Envoy 1.34), inside a privileged
+container with a containerd of its own, as the e2e tier would run.
+pamird, relay, netshim and a reference broker were written in Rust far
+enough to run them, and pamird and relay again in Go. A restart of that
+container stood in for a reboot of the machine. Spike 10 ran against that
+machine's own kernel, in containers under a user id nothing else on it
+used, and spikes 11 to 26 in the privileged container again, its network
+namespace standing for the host's.
+
+1. **The worker half alone.** One Rust program, through containerd's gRPC
+   API alone, starts a two-container gVisor pod in 0.3 to 0.4 s with the
+   image present:
+   - the runsc flags reach it through `runtimeoptions.v1.Options`;
+   - a mount made on the host under a directory bound by its descriptor
+     appears inside after the pod has started, and a read-only bind stays
+     read-only against root inside (`EROFS`, and a remount refused), with
+     links planted on the way refused by `RESOLVE_BENEATH`;
+   - a second container joins the first's sentry through the grouping
+     annotations ("The engine");
+   - runsc's own `exec --exec-fd`, given the runtime's state directory
+     and a container's id, runs a static helper handed in by descriptor
+     with its arguments, environment, uid and capabilities as given. That
+     is how a caller entering a sandbox itself runs its own program
+     (Pamir's exec does not; "Not planned"). A static glibc helper fails
+     there, since its `/proc/self/exe` reads `host:[n]`; Go is fine;
+   - cgroup limits hold, and OOM kills and exits are reported;
+   - no CNI plugin is installed or needed;
    - an image pulls and unpacks through the transfer service, and a blob
-     streams into the content store;
-   - BuildKit pushing an image over a parent it may pull mounts the
-     parent's layers and does not send them again ("A blob is served only
-     through a repository it is in").
+     streams into the content store under a lease;
+   - with the spec on disk, a restarted pamird adopts its running
+     pods, a restarted containerd loses none, and after a restart of the
+     machine the static pod starts again and the dynamic pod is
+     reported as died with it.
 
-   Whatever containerd's Rust bindings fall short on here counts against
-   Rust for the node program in spike 5.
+   It also showed that a restarted container needs a fresh writable
+   layer (static pods), and that BuildKit pushing over a parent never
+   mounts the parent's layers from the parent's repository, cold or warm,
+   but always asks with `HEAD` first ("A blob is served only through a
+   repository it is in"), and that runsc resolves container ids by
+   prefix ("The engine").
+2. **Carrying a socket.** netshim in a gVisor pod takes the pod's
+   connections with no proxy settings and hands each to the relay, and the
+   broker reads the pod's id and namespace (from where the connection
+   arrived) and the destination and looked-up name (from netshim), a
+   name carried on port 22 as on 443. Each name gets an address of its own,
+   kept in the pod's directory. A declared socket refuses a caller its
+   list leaves out, and a pod of another namespace with the same id. A
+   socket file bound in one container is opened from another over a
+   tmpfs the sandbox shares and over a host directory with `host-uds`. An
+   `egress` pod's DNS goes through the relay's resolver in the floor's
+   namespace over UDP, and an answer too large for a datagram comes back
+   truncated and then whole over TCP. The floor's two tables, as they
+   were before `nodeaddrs` (spike 11), drop every non-public destination,
+   the host's own address and a spoofed source, and a flush of the
+   host's ruleset costs the internet and not the wall.
+   Envoy on a path listener reads the relay's stamp, its
+   TLVs as connection metadata. The measurements are in "Language and
+   footprint" and "Performance".
 
-   Then keep the spec on disk, restart the program and the machine, and
-   find the sandbox still running or brought back.
-2. **Carrying a socket.** The shim injected into a gVisor pod, its
-   connections arriving at a broker with the pod's id, destination and
-   name, and a declared socket refusing a caller its list leaves out.
-   A socket file in a gVisor pod's own directory, bound in one container
-   and opened from another, over a tmpfs the sandbox shares and over a
-   host directory with `host-uds`. A stock Envoy at both ends of a path:
-   listening on one and reading the relay's stamp, and naming a pod in the
-   header it writes to an import, which its PROXY protocol support is not
-   known to do when its own listener is a path. An `egress` pod's DNS
-   through the relay's resolver socket, over UDP and over TCP, with an
-   answer too large for one datagram.
-   Measure the relay against netd's relay and kernel routing, with
-   splicing on and off, under runc and under gVisor, and measure against
-   the budgets ("Language and footprint"): the shim's memory per pod and
-   its idle CPU across a hundred idle sandboxes, beside today's Go
-   netshim; the node program's memory idle and under a thousand carried
-   connections.
-3. **A pod whose root is not the host's.** Spike 1's sandbox again, in a
-   user namespace: its root mapped to a range of unprivileged host uids,
-   and the uid its workload runs as mapped to the host uid that owns the
-   directories it mounts (for yaac, the install uid), so those files keep
-   one owner on both sides. A file a pod writes as root is then nobody's
-   on the host, where `nosuid` only stops it running as root. Each of
-   these is a way it could fail:
-   - the image's files keep their owners inside. Try an id-mapped mount
-     of the image through gVisor's shim first, which costs nothing.
-     Failing that, measure a shifted copy in disk and start time: one per
-     image for a namespace's one mapping, not one per pod, with any layer
-     a declared pod also uses stored a second time, since declared pods
-     run as the host's root;
-   - a mount made on the host under a bound directory still appears
-     inside, though the sandbox's mount namespace is the user
-     namespace's;
-   - the sandbox is still entered from the host, and a program entered
-     with `CAP_DAC_OVERRIDE` and `CAP_CHOWN` still makes a directory
-     inside one the mapped uid owns and chowns what it makes, which
-     yaac's mountd does at every bind;
-   - the shim still opens the pod's sockets, whose directory is root's;
-   - a file host root owns, as everything a pod's root wrote before the
-     mapping is, is out of the pod's reach, so say what shifting a data
-     dir's owners takes;
-   - on a Mac, all of it through the VM's shared folder.
+   Under runc netshim's loopback route needed a source address (now in
+   "A pod can ask for transparent egress"), and a pod held 77 to 90 host
+   threads ("The engine"). Envoy writes no PROXY header at all from a
+   path listener, which is why an import of every socket of a name is a
+   directory of files rather than a header the program writes.
+3. **A pod whose root is not the host's.** It holds, with the image
+   id-mapped rather than copied ("A namespace's pods are held to its
+   limits"): files keep their owners, mounts made later still appear, a
+   program entered with `CAP_DAC_OVERRIDE` and `CAP_CHOWN` makes and
+   chowns a directory to the mapped uid, host root's files are out of
+   reach, and the whole netshim-and-app pod runs in it, once its socket
+   directory is the mapped root's. Not run on a Mac.
+4. **What a listed annotation's value can do.** No value made a read-only
+   mount writable or reached a path outside the prefixes or the spec's
+   own mounts.
 
-   If it holds, a namespace's limits gain the mapping, and `nosuid` and
-   `nodev` stay as the second wall. If it does not, they are the wall.
-4. **What a listed annotation's value can do.** A namespace's list admits
-   annotations by key, so yaac's admits any value under
-   `dev.gvisor.spec.mount.`. Start spike 1's sandbox with hostile ones
-   and look for anything the pod's own spec would have been refused:
-   - a mount the spec makes read-only turned writable through its
-     `options`;
-   - a `source` that names a path outside the namespace's prefixes, or a
-     mount the spec does not hold;
-   - a `share` or `type` that lets a second pod see the first's files or
-     memory.
+   But yaac's values did nothing useful off Kubernetes, a value could
+   silently turn a bind into an overlay that never reaches the host, and a
+   disk-backed tmpfs kept its pages in the host directory, where a second
+   pod mounting it read the first's in clear. So a pod carries no
+   annotations, and Pamir writes the scratch mount's itself.
+5. **Go or Rust.** pamird and the relay are Rust on the
+   numbers, and netshim with them ("Language and footprint").
+6. **Narrowing `host-uds`, and `/run/pod` in memory.** With the handler
+   giving none and `open` or `all` on netshim's container alone, netshim
+   reached the relay (and with `all`, the relay reached the `ingress.sock`
+   netshim bound), while the pod's other container reached no host socket
+   in its mount and created none; a container whose own annotation said
+   `all` got it back. `/run/pod` as a memory-backed sentry tmpfs carried a
+   socket between two containers and left nothing on the host. 64 MB
+   written into it is 64 MB of the pod's `shmem`, freed on removal; 256 MB
+   past a 192 MB pod limit OOM-killed the pod, and a 16 MiB cap turned the
+   same write into `ENOSPC`. The disk-backed form wrote the same 256 MB
+   without a kill, its pages being reclaimable cache, which is why yaac's
+   GiB-sized scratch stays disk-backed.
+7. **Capping a container's output.** A gVisor pod printed numbered lines
+   nonstop (about 3.5 MB/s) into the file Pamir created, through the
+   shim, while its head was collapsed whenever it passed 1 MiB: 60 cuts
+   removed 65 MB in 20 s, and the 1 MB left was one unbroken run of 20,118
+   lines with no gap, no malformed line and no NUL byte, its first line
+   cut mid-way. Emptying the file instead also left the writer carrying on
+   at the new end, unsparse. ext4 and overlayfs over it collapse; tmpfs
+   refuses.
+8. **An import of every socket of a name, as a directory.** A stock
+   Envoy router in a gVisor pod routed `Host` names to
+   `/run/pod/site/<pod>.sock` files that netshim kept from the lists the
+   relay pushed over its control connection: a pod added got its file in
+   0.1 s and its traffic, stamped with the router as caller; one whose
+   caller list left the router out never got a file; one removed lost its
+   file in 0.07 s and the router answered 503; a relay restarted while
+   targets changed was caught up with within 0.7 s of coming back. Twenty
+   idle pods held their connections at no measurable CPU, where polling a
+   list file every half second cost each 3.6 ms a second. Inside gVisor a
+   watch saw no file the host created or renamed in; under runc it saw
+   all. Naming pods straight at the relay, as a netshim might, carried the
+   listed one and closed the rest. Nothing of `/run/pod` showed on the
+   host.
+9. **Noticing a change without a timer.** On the host, a full check of
+   the table with `nft` took 4.2 ms of CPU, a read of the ruleset's
+   generation over netlink 2 µs, and a subscription to its change events
+   nothing while idle; events arrived within 8 ms of a change, and with
+   the subscription's buffer made to overflow, the next read reported the
+   loss (`ENOBUFS`). The relay, frozen while its directory took three
+   times more changes than inotify queues, took the last of them the
+   moment it ran again, with no rescan on a timer.
+10. **The kernel's allowance of pipe memory for one user.** With the
+    kernel's defaults (`fs.pipe-user-pages-soft` of 16,384 pages, 64 MiB,
+    and no hard limit):
+    - a user without `CAP_SYS_RESOURCE` got 1,024 pipes of the default
+      64 KiB. The next was 8 KiB, two pages, and could not be grown
+      (`EPERM`), in every process of that user, in any container, until
+      pipes were closed. Another user was not affected;
+    - grown to 1 MiB each, 64 pipes used the allowance up, which is 32
+      connections;
+    - a process with `CAP_SYS_RESOURCE` was exempt but still counted:
+      while one held 3,000 pipes, a process of the same user without the
+      capability, in another container, got 8 KiB pipes;
+    - a splice from one unix socket to another carried 2.3 GB/s through
+      an 8 KiB pipe, against 3.4 through 64 KiB and 3.5 through 1 MiB, in
+      seven times the calls;
+    - inside gVisor none of it applied: a user with no capabilities held
+      3,000 default pipes and grew 500 to 1 MiB, and nothing was counted
+      against any user of the host.
+11. **The host's addresses in the floor.** Two `egress` pods, a host with
+    a public address, a service it answers itself and a port it forwards
+    to a backend (a `dnat` rule, as Docker's `-p` makes), and a small
+    program in pamird's place feeding `nodeaddrs` from netlink:
+    - without `nodeaddrs`, and with the host's table in place, both pods
+      reached the forwarded port, which never meets the host's `input`
+      rule. That is why the set is in the floor;
+    - with the tables as written above, neither pod reached the host's
+      own service or the forwarded port, with the host's table in place
+      or deleted, nor either on an address the host gained afterwards,
+      which the set held within a second;
+    - an opening for one pod let that pod reach both and the other
+      neither, and with the host's copy of `opened` emptied the forwarded
+      port still answered but the host's own service did not;
+    - with the socket's buffer made to overflow, a delete queued before
+      the loss and read after the re-read took a live address out of the
+      set, and a pod reached the host's own service there with no
+      opening. Discarding what was queued before reading again left the
+      set equal to the host's addresses.
 
-   If any succeeds, Pamir stops copying these and writes them itself
-   from a field of the pod's mount (a memory-backed directory and its
-   size), and yaac's namespace lists no annotation at all.
-5. **Go or Rust, for the shim and for the node program apart.** Build
-   each part both ways, as far as spikes 1 and 2 take it, and decide each
-   on its own:
-   - **The shim.** Today's Go netshim beside spike 2's Rust one, in a
-     hundred idle gVisor sandboxes: resident memory per pod, system calls
-     and CPU while idle, which says whether a Go runtime with nothing to
-     do wakes at all, and a spliced connection's throughput. Count the
-     saving as a share of what an idle sandbox already holds in
-     containerd's shim, the sentry and the gofer, which are Go whatever
-     Pamir is.
-   - **The node program.** Spike 1's list and spike 2's relay, in Go with
-     containerd's own client and in Rust with its bindings: resident
-     memory idle and under a thousand carried connections, with the
-     kernel's pipe buffers for each splice counted, since they are the
-     same in both and may be most of it; and what each had to write that
-     the other was given, the spec, snapshots and leases on one side,
-     whatever the registry needs on the other.
+    Not run: IPv6, a real Docker daemon, or pamird itself.
+12. **The relay under a user of its own.** Each thing the relay does, run
+    as `pamir-relay` under one set of capabilities at a time, and then
+    the spike's relay as that user against a gVisor pod with a user
+    mapping, whose netshim ran as the pod's mapped root:
+    - `CAP_SYS_ADMIN` is what joining the floor's namespace takes, and it
+      also exempts the relay from the pipe allowance;
+      `CAP_NET_BIND_SERVICE` is what port 53 there takes. Nothing else
+      was needed: the relay binds only in pods' directories, and reaches
+      those, a socket of root's with its group and mode `0660`, and
+      netshim's sockets as its user;
+    - the relay bound its sockets in the pod's directory, netshim
+      connected to them, an egress connection reached a broker stamped
+      with its pod and destination, and the resolver answered in the
+      floor's namespace;
+    - a pod's directory with the relay's group failed under gVisor:
+      netshim could make no file there, its names file among them, so
+      lookups got no answer, and a socket it bound came out with the
+      pod's group and refused the relay. The pod's own group with an
+      access-control list and a default list for the relay worked for
+      both ("On the host, a socket is a published port");
+    - with 3,000 idle connections through the relay, two pipes each, the
+      relay held 18,012 descriptors and 9.5 MB and no pipe it was given
+      was small; root with every capability dropped was still given a
+      64 KiB pipe and grew it to 1 MiB; a process of `pamir-relay`'s
+      without capabilities was given 8 KiB ones. Without
+      `CAP_SYS_ADMIN` the relay itself was given small pipes.
 
-   Each part takes the language its numbers favor. Where they do not
-   separate the two, which for the shim is a saving under a twentieth of
-   what the sandbox already holds, it is Go: the relay's core, netshim
-   and yaac's other node programs are Go today, and one more language in
-   the build has to buy something. The parts may come out different, and
-   the wire format is then a written format with a codec in each, not
-   one crate. The shim's share is measured under gVisor, whose own
-   processes in every sandbox are Go. A micro-VM runtime has none of
-   those, and a process that wakes there keeps a whole guest awake, so a
-   plan to run under one weighs the shim's tie toward Rust.
+    Not run: a pod without a user mapping, or published ports. The
+    relay under systemd is spike 27.
+13. **Pooled pipes.** The spike's relay and netshim with pooling behind a
+    switch, so both ways ran in one session, the relay as `pamir-relay`:
+    - one stream through the relay and a broker: 1.9 to 2.2 GB/s with a
+      pipe each way held, 2.0 to 2.2 pooled. Through netshim under
+      gVisor with 1 MiB pipes: 726 to 743 MB/s against 748 to 757;
+    - 300 connections at once, each with its own pattern of up to 4 MB,
+      every third read slowly and every fifth closed half way: every
+      byte that arrived was the sender's, pooled or not;
+    - 1,000 idle connections: 2,019 descriptors and 1 pipe pooled,
+      against 6,017 and 2,000, with the relay's own memory the same,
+      about 3 kB a connection, and a third of the kernel's;
+    - 100 transfers stalled on a receiver that never reads held 100
+      pipes pooled, one each, against 200;
+    - a netshim under gVisor with 20 idle connections held 1 pipe pooled
+      against 40, and none once they closed;
+    - 16-byte round trips 5 ms apart through the relay and a broker took
+      0.44 ms at the median and 1.2 ms at the 99th percentile with the
+      relay idle, and 0.29 and 1.0 ms beside a bulk stream saturating
+      it. With the 100 stalled transfers holding their pipes the median
+      held and the 99th percentile was 4 ms;
+    - with reads stopped at a cap of 50 pipes and 50 stalled transfers
+      holding them, the round trips got no answer in 20 s. That is why
+      the relay copies through a buffer at its cap ("The relay caps what
+      it carries"; spike 20);
+    - a stalled transfer kept its pipe after its sender had gone, the
+      relay still waiting on a receiver that neither reads nor closes.
+
+    Not run: a relay of several threads, or a micro-VM's vsock.
+14. **An import of every socket of a name, at 500 pods.** The relay
+    sending an import's whole list once and then each change, 500 pods
+    declaring `stream` with one importer as their caller, and the
+    importer a real pod with a watch on its directory in another
+    container:
+    - the watch reported every file netshim bound and removed, under
+      gVisor and under runc, 20 of 20 each way;
+    - from a pod's file being written to the importer's watch reporting
+      its socket file took 25 ms at the median under gVisor and 22 ms
+      under runc, about 10 ms of it the relay reading all 501 files
+      (spike 15);
+    - a pod replaced under its id in one rename left the importer's file
+      in place, with connections going to the old pod until 6 ms after
+      and to the new from then; removed and written again 0.3 s later,
+      the file went and came back, and a connection opened between
+      closed with no reply. The spike's relay did not tell one start
+      from another, which is why a start has a directory of its own
+      ("Three programs");
+    - at 1,000 pods netshim stopped at about 1,016 files on the default
+      1,024 descriptors, which the limit Pamir gives its container
+      covers.
+
+    Not run: an importer reconnecting while files change, or a relay's
+    restart with 500 pods.
+15. **The relay's files at scale.** The relay's one thread, away from
+    carrying connections for each pod's start or stop:
+
+    | Pod files | Reading every file | Reading the file the event names |
+    |---|---|---|
+    | 100 | 2.3 ms | 0.17 ms |
+    | 500 | 10.7 ms | 0.38 ms |
+    | 1,000 | 20.9 ms | 0.60 ms |
+
+    With the relay frozen while its directory took three times the
+    events the kernel queues, its next wake read every file, as
+    `IN_Q_OVERFLOW` told it to, and a pod written last got its socket
+    then. The read of 1,000 files at start took 50 to 65 ms, most of it
+    binding two sockets a pod.
+16. **Pipe memory under runc.** A runc pod with a 32 MiB memory limit
+    and no swap, its one program without capabilities filling pipes: the
+    bytes showed in the pod's `memory.current` as kernel memory, and
+    passing the limit killed the pod (an OOM event, then exit 137), with
+    no write refused first. 510 empty pipes cost it 4 MiB. Not run with
+    a user mapping.
+17. **Holding the reserve while a layer unpacks.** A second containerd
+    with its root on a 1.5 GB filesystem of its own, two 9 MB layers
+    that unpack to 2.1 GB (a thousand files, and one file), and a
+    watcher that cancelled the unpack once free space fell under a
+    scaled reserve:
+    - containerd did not honour the cancel, between files or inside one,
+      through the call that applies a layer or through the transfer
+      service: every run wrote on until the filesystem was full, at any
+      check interval, and a 1 GB layer cancelled 0.2 s in was written
+      whole;
+    - with no watcher, an unpack into the full filesystem failed with
+      "no space left on device". Through the transfer service containerd
+      removed what it had written; through the call that applies a layer
+      the partial snapshot stayed for the caller to remove, and removing
+      it gave the space back;
+    - with containerd's records on that same full filesystem its cleanup
+      could fail, the space stayed taken and the next unpack failed at
+      once, until its collector ran. With only the snapshots there and
+      its records and content elsewhere, every case failed cleanly and
+      the next unpack worked;
+    - a project quota on the snapshot directory was ignored: containerd
+      is root and passes it.
+
+    Not run: xfs, or a containerd without `CAP_SYS_RESOURCE`.
+18. **An image put straight into the store.** BuildKit with only its
+    containerd worker built an image into a namespace's containerd
+    namespace, with nothing pushed, and stand-ins for Pamir's image API
+    and registry read it back:
+    - the image record was there like any other, with every blob its
+      manifest names in the content store;
+    - a pod did not start from it as BuildKit left it: BuildKit keeps
+      what it built under snapshot keys of its own, and none existed
+      under the image's own. Once pamird unpacked it and
+      labelled its config, the pod started, in 1.7 s with the unpack;
+    - a second containerd pulled it from a registry that answered from
+      the content store alone, and ran it;
+    - with BuildKit's cache pruned and its daemon stopped, removing the
+      record collected the manifest, the config, the new layer and the
+      snapshot the start had made, and left the layer another image
+      still names.
+
+    Not run: Pamir's own registry and image API, or a build for several
+    platforms.
+19. **A path socket is ready when it is bound.** netshim watching
+    `/run/pod` and reporting a declared path socket's file to the relay,
+    the relay naming a pod to importers only while its socket is bound,
+    five real pods and 495 stand-ins, under gVisor and under runc:
+    - before a program bound, the importer's directory was empty; once
+      it bound, netshim in another container of its sandbox saw the
+      file, the importer's file appeared, and the importer's one
+      connection reached the program with the relay's stamp in front;
+    - from the bind to the importer's watch reporting its file: 3 to
+      5 ms under gVisor and 0.5 to 1 ms under runc with five pods, 5 to
+      7 ms and 2 to 3 ms with 500;
+    - a program that waited 10 ms or more between binding and listening
+      was caught not listening, so the test sees the gap. Back to back
+      it never was in 1,000 tries, nor when it bound under another name,
+      listened and renamed, which netshim saw and which left the socket
+      connectable under both runtimes;
+    - the importer's own file was caught before netshim listened on it
+      in 4 to 6 tries of 1,000 while netshim bound it in place, and in
+      none of 1,000 once netshim renamed it into place;
+    - a program that unlinked its file took the importer's with it; one
+      killed with its file left stayed named, and a connection to it
+      was closed with no reply;
+    - a restarted relay had its importers' files back in under 2 s with
+      no program doing anything, and a restarted netshim found the
+      socket already bound and no importer's file went;
+    - a connection closed whole on an error in one direction lost a
+      reply in flight in 107 of 1,000; ending only that direction lost
+      none.
+20. **The buffer at the relay's pipe cap, and the 60-second rule.** The
+    relay taking a 16 KiB buffer of the connection's own for bytes that
+    arrive while its cap of pipes is lent:
+    - with a cap of 50 and 50 transfers stuck behind receivers that
+      never read, 16-byte round trips took 0.48 ms at the median and
+      1.8 ms at the 99th percentile, where stopping reads had stalled
+      them; with 250 stuck, the same;
+    - one bulk stream carried 1.7 to 1.9 GB/s through a pipe and 1.0
+      with every run of bytes through the buffer;
+    - 300 connections at once with their own patterns, slow readers and
+      early closes, at caps that put all, most and few through the
+      buffer: every byte that arrived was the sender's, in order;
+    - 200 transfers waiting past the cap cost the relay 4.7 MB, about
+      23 kB each, with the pipes in use held at 50;
+    - with the 60 seconds shortened to 5: transfers whose senders were
+      killed were closed and their pipes back 5 s later, and 50
+      connections with both ends open and nothing moving were all still
+      open.
+
+    Not run: a cap reached by many bulk flows moving at once, which the
+    buffer would halve, or the buffer in netshim, which has no cap.
+21. **What netshim's container costs.** Ten idle gVisor pods of one
+    sleeping container, and ten with netshim beside it, for each pod:
+
+    | | Without netshim | With netshim | Added |
+    |---|---|---|---|
+    | Host processes | 5 | 9 | 4: two of the sentry's stubs, a gofer, a containerd shim |
+    | Host threads | 34 | 54 | 20 |
+    | Host memory | 22.2 MB | 33.1 MB | 10.9 MB: the shim 5.3, the gofer 3.5, the sentry 2.2 |
+    | The pod's own memory | 12.6 MB | 19.0 MB | 6.4 MB |
+
+    netshim's own 1.6 to 1.9 MB is within the pod's 6.4 MB. The shim is
+    one for each container, as spike 1 found; a pod whose containers
+    shared one would save about 5 MB. Not run under runc.
+22. **A push on pamird's one thread.** A stand-in answering a
+    pod listing every 5 ms while it streamed a 2 GB blob into
+    containerd's content store, 1 MiB at a time:
+
+    | | Median | 90th | 99th |
+    |---|---|---|---|
+    | Nothing streaming | 1.2 ms | 2.5 ms | 5.2 ms |
+    | The push on the same thread | 1.3 ms | 11.1 ms | 24.2 ms |
+    | The push on a second thread | 1.2 ms | 3.8 ms | 8.2 ms |
+
+    The push took 12 s either way. Not run: several pushes at once, or
+    bytes arriving over HTTP, which a registry also has to parse.
+23. **One containerd shim for a pod's containers.** Each container had a
+    shim of its own because gVisor's shim shares one only where its
+    machine-wide config says `grouping = true`, which the config passed
+    with a container does not set; runc's shares by the sandbox
+    annotation alone. With it set, on gVisor 20261116.0, since before
+    20261102.0 a shared shim fails to delete a container:
+    - a pod of a workspace, a tree, netshim and a fourth container had
+      one shim and one sentry, under gVisor and under runc, with exec
+      into each, each container's output in its own file, and an exit
+      event for the one that exited;
+    - past the pod's memory limit, every container of a gVisor pod got
+      the OOM event and exited, the sentry being the pod's one process,
+      and under runc the one container did;
+    - netshim was killed and started again alone on a fresh layer, in
+      the same sandbox and shim, with the workspace's process untouched;
+    - a restarted pamird took the pod up again, and containerd
+      restarted found the shim still running and the pod's tasks with
+      it;
+    - killing a gVisor pod's first container stopped every container in
+      it, with or without a shared shim.
+
+    For each idle gVisor pod:
+
+    | | Processes | Host threads | Host memory |
+    |---|---|---|---|
+    | One container | 5 | 33 | 16.8 MB |
+    | Two, a shim each | 9 | 54 | 25.1 MB |
+    | Two, one shim | 8 | 46 | 21.1 MB |
+    | Three, a shim each | 12 | 73 | 31.9 MB |
+    | Three, one shim | 10 | 57 | 23.8 MB |
+
+    Under runc a shim is most of an idle pod's cost: 4.4 MB for a pod
+    of two containers against 7.7 MB with one each.
+24. **What a gVisor pod's first container should be.** On gVisor
+    20261116.0 with a shared shim:
+    - runsc refused to start netshim in a sandbox whose first container
+      was created and not started: "sandbox is not in started state";
+    - with the caller's first container started and netshim at once
+      after it, a workload that dialed in its first instruction failed
+      20 times of 20;
+    - a gate held the first container's program: a 34 KB static program
+      of Pamir's, mounted read-only into that container and run in the
+      program's place, waited for a file netshim wrote into `/run/pod`
+      once ready and then became the caller's program. The first dial
+      got through 100 times of 100, with no process, thread or memory
+      added. The pod still ended with its first container;
+    - a pause container, 13 KB that sleeps, as the first: netshim was
+      started and waited for before the caller's containers, and the
+      first dial got through 100 times of 100. Any container, the
+      caller's first among them, was stopped and started again alone
+      with the others untouched, and the sandbox outlived every one of
+      the caller's. It added to each pod 2 host processes (one of the
+      sentry's stubs and a gofer), 10 threads, 2.4 MB of host memory and
+      2.5 MB of the pod's own. A read-only root saved it nothing, and
+      runsc gave it a gofer regardless;
+    - under runc neither is needed: a pod has no first container that
+      holds it up, and netshim was started and waited for before the
+      caller's, and later killed and started again alone.
+25. **Names from `240.0.0.0/8`, a million to a pod.**
+    - Under gVisor the route, the redirect and reading the dialed
+      address all worked for these addresses. Under runc a default route
+      on loopback with no source left connections coming from `0.0.0.0`,
+      connected and never answered; with a source it worked, which is
+      what the plan gives it. gVisor refuses a source on that route and
+      needs none.
+    - curl, Python, Node, Go with its own resolver, Java, ssh and git
+      over ssh, from a musl image and a glibc one under both runtimes,
+      all looked a name up, were given a `240.x` address and connected,
+      and the name reached the broker each time, on port 22 as on 80
+      and 443.
+    - a million names under gVisor:
+
+      | | 16-character names | 253-character names |
+      |---|---|---|
+      | netshim's memory | 282 MB | 789 MB |
+      | The names file | 29 MB | 255 MB |
+      | A lookup, with the table full | 0.2 ms | 0.2 ms |
+      | A restarted netshim reading the file back | 6.5 s | 20 s |
+
+      A lookup took the same with the table empty or full. The memory
+      is the spike's, which kept each name twice.
+    - with the cap at five and the hour shortened: a name with a
+      connection open kept its address though it was the oldest, the
+      next idle one gave its address to a new name, a dial to that
+      address then carried the new name, and with none idle the new
+      name got no answer, logged and counted by the relay.
+    - a restarted netshim does not know when a name was last used, and
+      counts each as used at its start, so a pod at its cap gets no new
+      name for an hour after one.
+26. **netshim as a pod's first container.** A user-mapped gVisor pod of
+    netshim, a workspace and a tree, netshim created first:
+    - with netshim holding the flag for host sockets, as `open` or as
+      `all`, netshim reached a host socket and the workspace and the
+      tree could neither connect to one in a host directory they
+      mounted nor make one there;
+    - the pod's memory limit, the cap on `/run/pod` and a scratch
+      mount's size all held from netshim's spec as they had from the
+      workspace's: past the memory limit every container got the OOM
+      event and exited;
+    - a workload's first dial got through 100 times of 100, and the
+      workload was running 305 ms after the pod's start at the median,
+      against 360 ms behind a pause container and 165 ms with no
+      ordering, when the dial fails;
+    - the workspace and the tree were each killed and started again
+      alone with the others untouched, and with both gone netshim and
+      the sandbox stayed and a workspace was started into it again;
+    - netshim killed took every container: the caller's exits arrived
+      8 ms before netshim's own, each with status 137;
+    - netshim's `/proc` listed every process of the pod and the
+      workspace's only its own. The runtime's state names netshim as
+      the sandbox, and a container is found there by its own id or its
+      annotations as before;
+    - a host process limit of 128 on the pod did not refuse a workload's
+      200th process: the sandbox died, every container exiting 128,
+      whichever container was first.
+
+    Under runc, with the route, its source and the redirect made from
+    the host and netshim running as the pod's user with no capability:
+    - the first dial got through 100 times of 100 by address and 100 by
+      name with netshim started and waited for, and 0 times of 50 with
+      the caller's container started before netshim. It fails refused,
+      at once, and does not hang;
+    - netshim killed and started again alone cost a workload dialing
+      every 100 ms three dials over 0.3 s.
+
+    Not run: checkpoint and restore.
+27. **The relay with `CAP_SYS_RESOURCE` alone.** In a privileged
+    container booting systemd 259 as its first process (Ubuntu 26.04,
+    Linux 7.0): the relay as `pamir-relay` under a unit granting that
+    one capability, its resolver's sockets bound by a socket unit that
+    names the floor's namespace, the namespace made by a oneshot unit, a
+    network namespace with a veth as the `egress` pod, and stand-ins for
+    pamird and the host's resolver:
+    - the socket unit bound port 53 on the resolver's address inside the
+      floor's namespace, UDP and TCP, and the relay answered the pod on
+      the sockets it was handed: over UDP, and a truncated answer whole
+      over TCP;
+    - the address has to be there first. Without it the socket unit
+      failed; with `FreeBind=` it bound, and a pod's query got "network
+      unreachable" until the address was added. On the namespace's
+      loopback, put there by the unit that makes the namespace, it
+      worked;
+    - a process with the relay's user and capability could not join the
+      floor's namespace (`EPERM`), nor open a socket of root's with mode
+      `0660` or `0600`;
+    - with 3,000 idle connections and a pipe each way held for each, all
+      6,000 of the relay's pipes were 1 MiB. Meanwhile a process of
+      `pamir-relay`'s without the capability was given 8 KiB and could
+      not grow it, and one with it 64 KiB, grown to 1 MiB;
+    - a restarted relay was handed the same two sockets. Killed, and
+      started again by systemd two seconds later, it answered queries
+      sent half a second after the kill 1.8 s on, over UDP and TCP, none
+      lost; stopped, a query started it and was answered in 18 ms;
+    - the stand-in for pamird restarted, stopped and started touched
+      neither the namespace, the sockets nor the relay. Restarting the
+      namespace's unit kept the namespace but had systemd close and
+      reopen the sockets and restart the relay and pamird, each of which
+      requires it;
+    - as an ordinary oneshot, the namespace's unit put the socket in an
+      ordering cycle, which systemd reported nowhere and broke by
+      starting the socket late. With `DefaultDependencies=no` and
+      `Before=sockets.target`, a restart of the container brought up the
+      namespace, the socket, the relay and pamird in that order, and the
+      pod's queries were answered with no help;
+    - the relay could not bind a host port below 1,024.
+
+    Not run: the real pamird, its `floor-init` or its table; a reboot of
+    a real machine; a gVisor or runc pod behind the floor; or the socket
+    unit wanting the namespace's unit in place of requiring it.
+28. **What a start can overlap with netshim's wait.** The pod of spike
+    26 (user-mapped, netshim first, a workspace and a tree) on gVisor
+    20261116.0 with its image unpacked: 100 starts in each order, the
+    orders interleaved, timed from the start request to the workspace's
+    first instruction.
+    - One step after another took 286 ms at the median: netshim's
+      snapshot and container object 31, its task's creation, which is
+      the sandbox's, 52, its start 45 and 50 more until it was ready,
+      then the workspace's snapshot and object 28, its task's creation
+      26 and its start 40. The tree's came after.
+    - The spike's own node program added 101 ms to every start: a user
+      namespace for id-mapped mounts, made by a program it ran and slept
+      100 ms for, which no mount of this pod used. The orders below were
+      timed with it in, against 398 ms.
+    - runsc refused to create a caller's task before netshim's task
+      existed, and took it once that was created, before it was started.
+      Two creates at once finished in 26 to 33 ms, against 26 each in
+      turn: the shim takes them together, and they share its work.
+    - netshim's setup in the sandbox was five programs run in turn, 51
+      to 64 ms of its time to ready. With the route set over netlink in
+      its own process and both rules given to one
+      `iptables-legacy-restore`, it took 17 to 22.
+
+    | Order | Median | 90th percentile |
+    |---|---|---|
+    | One after another | 398 ms | 441 ms |
+    | The callers' snapshots and container objects made while netshim starts | 361 | 390 |
+    | And their tasks created ahead, only the starts held | 363 | 398 |
+    | And both callers at once | 342 | 375 |
+    | One after another, netshim's readiness watched for and not read from its log every 5 ms | 398 | 434 |
+    | One after another, netshim's setup the quick one | 357 | 398 |
+    | One after another, without the unused user namespace | 286 | 334 |
+    | All of those together | 226 | 257 |
+    | And the namespace pinned during netshim's snapshot, the callers' tasks created once netshim's exists, one lease kept | 189 | 227 |
+
+    - The workspace's first dial got through 100 times of 100 in every
+      order. With the callers started behind netshim and no wait it did
+      too, at 343 ms, only because a caller's own creation outlasts
+      netshim's time to ready.
+    - In the fastest order the pod's memory limit held from netshim's
+      spec, the workspace was killed and started again alone with its
+      first dial through, and netshim killed took the pod.
+    - Under runc, 60 starts each: 196 ms one after another, 144 in the
+      fastest order, the first dial through every time. The host's
+      setup of the pod's route and rules, 35 ms as programs run, was
+      outside the clock.
+
+    Not run: pamird itself; netshim's rules set in its own process,
+    which would spare the one program it still runs, about 11 ms; the
+    host's setup for a runc pod without running programs; or a pod of
+    more than two caller containers.
+29. **A size for a pod's root filesystem.** User-mapped pods on gVisor
+    20261116.0 and runc, containerd 2.4.1.
+    - gVisor with `overlay2 = "root:self,size=256m"`: `df /` showed the
+      size, a 400 MB write stopped at 256.0 MB with "no space left on
+      device", and the sandbox carried on. The sentry's file in the
+      container's snapshot was 256 MB on disk when full, none once the
+      file inside was deleted, and went with the pod. A scratch mount
+      and `/run/pod` did not count against it.
+    - set for each pod by the `dev.gvisor.flag.overlay2` annotation,
+      with no size in the handler's config: two pods at once at 128 and
+      384 MB each stopped at its own.
+    - without a size nothing in gVisor bounds the root: a 1 GB write
+      went through.
+    - the size cost nothing: starts, a 200 MB write and 2,000 small
+      files took the same with and without it, over eight interleaved
+      pairs.
+    - an image's empty `/tmp` is a tmpfs in the sentry's memory: 400 MB
+      went into it with the root's 256 MB untouched, charged to the
+      pod's memory.
+    - a project quota of 64 MiB on a runc pod's upper and work
+      directories, containerd's snapshots on a loop-mounted xfs
+      (`pquota`) and ext4 (`prjquota`): writes by the pod's mapped root
+      and by its workload's user, and copies up of the image's own
+      files, all stopped at the limit, with "no space left on device"
+      on xfs and "quota exceeded" on ext4, and exec worked afterwards.
+      A process of the host's root passed ext4's quota and not xfs's.
+    - setting the project and its limit took 0.09 to 0.25 ms, clearing
+      it 0.01 to 0.02. Cleared, a project left nothing behind; left
+      uncleared, its limit stays for the next to use its id.
+    - without project quotas: ext4 without the feature, btrfs, tmpfs
+      and overlayfs refused the project id (`EOPNOTSUPP`). xfs mounted
+      without `pquota` took the id and refused only the quota call
+      (`ENOSYS`).
+    - the same quota under a gVisor pod with no size of its own: the
+      sentry's file met the quota, the write failed as under runc, and
+      the sandbox carried on.
+    - a runc pod on the loop-mounted filesystem against one on the
+      host's own: a 512 MiB write and a cold read ran as fast (180 to
+      275 MB/s and about 300), and 2,000 files each synced ran at 62 to
+      78 a second against 151 to 159.
+    - a user-mapped runc pod cannot mount `sysfs`, its network
+      namespace being Pamir's and not its user namespace's. The spike
+      bound the host's `/sys` read-only, as rootless runtimes do.
+
+    Not run: a micro-VM; the snapshots on a real partition; a pod of
+    several containers, where the size is taken to be each one's; a
+    gVisor pod at its size and a quota both; or project ids from a
+    counter.
+30. **Unpacking.** BuildKit 0.33.1 with its containerd worker,
+    containerd 2.4.1, gVisor 20261116.0.
+    - Built straight into a namespace with `unpack=true`, an image
+      started a user-mapped pod as built, under gVisor and under runc,
+      where the same build without it failed for want of its parent
+      snapshot. Its snapshots were under the keys Pamir's unpack looks
+      for and its config carried the collector's label. With BuildKit's
+      cache pruned and its daemon stopped, the image's snapshot stayed;
+      removing its record collected its own layer and snapshot and left
+      the base another image names. Pamir's unpack call on such an image
+      returned in 2 to 3 ms with nothing to do, and the option added to
+      the build what the unpack itself takes.
+    - yaac's server image, eleven layers, 412 MB compressed and 999 MiB
+      unpacked, mostly small files: 10.1 to 10.8 s over five runs, its
+      212 MB layer 5.5 to 5.9 s of that. containerd spent as much CPU
+      as the unpack took, on one core, a layer at a time. A parallel
+      decompressor changed nothing, and it wrote at about 100 MB/s, far
+      under the disk.
+    - a second build sharing nine of the eleven layers: 0.86 to 0.95 s,
+      for its two new ones.
+    - two starts at once of an image not unpacked, with nothing joining
+      them: under one name for the snapshot being made, the second
+      failed in 31 ms ("already exists"); under a name for each, both
+      unpacked the whole image, in 18 s of CPU and 2.1 GB written
+      against 10.5 s and 1.1 GB, and both took 12.5 s.
+    - an unpack killed part way left its finished layers, which count,
+      and one snapshot half made under its lease. Under one name that
+      blocked every later unpack and start of the image; under a name
+      for each, the next unpack went through at once, and deleting the
+      dead one's lease let the collector remove the rest.
+
+    Not run: yaac's base and tools images; layers compressed with zstd;
+    pamird's own joining of unpacks; or a machine restarted part way.
+31. **The API as gRPC, from TypeScript through an import.** A stand-in
+    for pamird (tonic 0.14) on a namespace's `api.sock`, reading the
+    relay's stamp ahead of each connection, a second socket for the host
+    knowing its caller from the kernel, and a TypeScript client (Node
+    24) in a pod that imports the first, under gVisor 20261116.0 and
+    under runc. An exec was a real one through containerd, in a second
+    pod.
+    - a call, a watch and an exec with a terminal all worked from both
+      pods, the stand-in naming the calling pod on each. The stamp is
+      read before the connection is handed to tonic, and holds for every
+      call on it;
+    - `@grpc/grpc-js` dials the import's path as it is. Connect's node
+      client, speaking gRPC, does given a connection it is handed, in a
+      quarter of the generated code, and has a transport in memory for a
+      fake. Either way the compiler held a fake to the schema;
+    - a keystroke through the exec: 2.57 ms at the median and 7.92 at
+      the 99th percentile from the gVisor pod, 1.58 and 4.06 from the
+      runc one. Sixteen bytes over a plain connection the same way: 1.11
+      and 0.60 ms at the median. A new size sent just ahead of input was
+      in effect for it 20 times of 20, the exit status came last, an
+      exec without a terminal refused a size, and a cancelled exec's
+      command was killed 4 ms on;
+    - a command's output moved at 16 to 19 MiB/s, and at 35 through
+      containerd's exec alone. One gRPC stream with nothing behind it:
+      26 and 66 MiB/s with 64 KiB windows, 47 and 130 with 4 MiB. A
+      plain connection the same way: about 250 and 840 to 1,000;
+    - a watch's events with an exec's output flooding the same
+      connection: 1.2 ms at the median from the gVisor pod and 0.6 from
+      the runc one, as without the flood;
+    - the stand-in restarted, and the relay: the watch and the exec
+      ended as unavailable, and the watch was delivering again 1.0 s
+      later on a new connection, stamped. The exec's command ended with
+      the stand-in;
+    - idle with a watch open: no system call at the stand-in, the relay
+      or netshim in ten minutes, and no ping from either end. With the
+      stand-in frozen the client waited without end; with a keepalive
+      of ten seconds it gave up after fifteen;
+    - a pod of three containers encoded to 6.5 KB, and a listing of
+      1,000 in one message, 6.5 MB, was refused by the client;
+    - `grpcurl` against the host's socket listed the service, described
+      its messages and made calls with no schema in hand.
+
+    Then with Connect's client, and the stand-in and the relay as
+    systemd units with a watchdog of 10 seconds:
+    - the stand-in restarted, and the relay: the watch and the exec
+      ended as cancelled, where grpc-js says unavailable, and a loop of
+      the client's own had the watch delivering again 0.36 to 0.38 s
+      later, on a new connection, stamped. Connect waits for nothing
+      and backs off by nothing itself;
+    - with the stand-in killed every 2.5 s and the client subscribing
+      again at once, 12 of 19 calls made just after a restart hung for
+      good from a runc pod, and 2 of 28 from a gVisor one. With
+      Connect's ping at 3 s, none of 23 did. Traced, the relay had
+      failed to reach the stand-in and closed netshim's connection with
+      the client's first 172 bytes unread; netshim's read of it failed
+      with a reset, and its copying ended that direction and went on
+      waiting for the client, which was waiting for a reply. With any
+      error made to close both sockets, and no ping, none hung in 59
+      restarts from each kind of pod;
+    - neither client pings unless set to, and Connect never closes a
+      connection that has a call open. With the stand-in frozen a watch
+      waited without end; with a ping of 10 s it ended 15 s on;
+    - under the watchdog, a stand-in stopped or with its loop hung was
+      killed 8.4 to 8.9 s after the freeze and back 0.25 s later, and
+      the client's watch was delivering again 9.1 to 9.3 s after the
+      freeze. With the notify sent from a thread of its own, a hung
+      loop was never caught. systemd continues a stopped process to
+      kill it;
+    - a frozen relay was killed at 8.1 to 8.3 s and had its pods'
+      sockets back 0.3 s later, and a pod started during the freeze got
+      its first answer 8.4 to 8.6 s after the freeze;
+    - over a quiet ten minutes each unit's notifies were 4,997 to 5,002
+      ms apart;
+    - the relay as `pamir-relay` with `CAP_SYS_RESOURCE` alone locked
+      its memory with `LimitMEMLOCK=infinity`, 1.3 MB idle and 14.8 MB
+      holding 3,000 connections. Under a limit of 8 MiB the lock was
+      taken and the relay died later, of an allocation refused;
+    - a keystroke through an exec took 2.67 and 1.57 ms at the median,
+      as with grpc-js, and a stream was as fast or a little faster;
+    - a listing of 5,000 pods as one message took the stand-in 130 MB
+      at its peak, and 11 MB as a stream of a pod to a message.
+
+    Not run: a hang of some of a runtime's threads and not all; the
+    stand-in closing its connections in good order; an exec through
+    containerd's API and not its command; or many callers at once.
+32. **Freeing a log's head where it cannot be collapsed.** Spike 7's
+    pod, printing nonstop through the shim, its file on btrfs and on
+    tmpfs, the head freed with `FALLOC_FL_PUNCH_HOLE` whenever the file
+    held more than 1 MiB:
+    - over 64 punches in 20 s on each, the shim's appends carried on and
+      the data after the hole was one unbroken run of 24,049 and 26,131
+      lines, none malformed;
+    - the blocks on disk stayed at about 1.2 MB while the length grew to
+      69 MB, past the tmpfs's own size, and `cat` read zeros for all of
+      the hole first;
+    - a reader that sought the first data landed on a block's start,
+      skipped to the first newline and read the run. Bytes read at an
+      offset before a punch and after it were the same;
+    - a range not on block boundaries was zeroed as asked, and only the
+      whole blocks inside it were freed, on btrfs, tmpfs and ext4;
+    - vfat refused both calls (`EOPNOTSUPP`);
+    - on ext4 the most one file may have is 16 TiB less 4 KiB. With the
+      file 64 KiB short of that, the shim's append failed ("file too
+      large"), containerd logged "error copying stdout", and the
+      container stayed running with its writer blocked for good. At
+      this pod's 3.5 MB/s that is 58 days of printing.
+    - the same hang when the file's filesystem was full, under gVisor
+      and under runc, on ext4 and on tmpfs: the shim stopped, the
+      container's writer blocked, and neither the cap freeing the head
+      nor space freed elsewhere started it again. At an xfs project
+      quota the shim's write failed the same way and the collapse and
+      the punch were both refused. On ext4 the shim, as root, passed a
+      project quota and wrote on until the filesystem was full.
+    - with the path a FIFO that the node program read, held open for
+      reading and writing, and copied to the file itself, dropping what
+      it could not write: the writer never blocked, 17 MB and 134 MB
+      were dropped while there was no room, and output resumed at once
+      when there was.
+
+    Not run: NFS, or the FIFO's reader restarted while the shim holds
+    its end.
+33. **An import's stamp at a stock proxy.** Envoy 1.34.0 and 1.38.9 with
+    the proxy-protocol listener filter, and HAProxy 3.4.8 with
+    `accept-proxy`, each on a unix listener, given a header with Pamir's
+    field holding a pod's id:
+
+    | Header | Envoy | HAProxy |
+    |---|---|---|
+    | The family that says no address | closes the connection | closes it |
+    | IPv4, addresses and ports zero | closes it | reads the field |
+    | IPv4, loopback at both ends, port 0 or any | reads the field | reads it |
+    | IPv4, real addresses, as spike 2 sent | reads the field | reads it |
+    | The LOCAL command | passes the connection, without the field | reads the field |
+
+    Envoy gives the field to routing and its access log as metadata,
+    the subtype's byte at its front. It also closes a connection whose
+    sender has shut its own side before the header is read, which a
+    relay carrying a live connection does not do.
+
+    Then each stamp of the plan's table with `192.0.0.8:0` where it has
+    no address: an import's, a pod's outbound connection with a real
+    destination, and a loopback published port's. All three passed at
+    both proxies, each reading the field and reporting the client as
+    `192.0.0.8:0`. The last two with a zero source in its place were
+    closed by Envoy and taken by HAProxy. A stamp with two fields of
+    one type, the pod's id and the name it looked up, gave each proxy
+    only whichever came first.
+
+    Then the same stamps with a type for each field and no byte ahead
+    of the value (`0xE1` the name, `0xE2` the pod's id, `0xE3` a
+    published port, `0xE4` the calling node): both proxies read every
+    field by its type, the pod's id and the name of one stamp among
+    them, and neither treats any of the four as its own.
+
+    Not run: IPv6, or nginx, whose stock build reads no field of a
+    sender's own.
+34. **The registry's index of what each repository holds.** A stand-in
+    for the registry over 2,000 image records in 200 repositories, each
+    of 10 to 20 layers, most shared, on containerd 2.4.1:
+    - the index built in 0.17 to 0.24 s with manifests read 32 at a
+      time, 0.8 s one at a time, and took about 8 MB. Reading each
+      manifest from the store is what bounds it; listing the records
+      took 10 to 18 ms;
+    - a record another client made or removed reached the index 0.7 to
+      2.4 ms after containerd stamped the event, and one made during
+      the build was applied when the build ended;
+    - containerd's answer to a subscription came only with its first
+      event. A stand-in that waited for it before building sat with no
+      index after containerd restarted, until something changed;
+    - with containerd killed and started again, a record made before
+      the stand-in had its events back came as no event, and the build
+      it made on finding containerd again had it;
+    - a lease carried its repository as a label and was listed back
+      with it, its end and its blob by a fresh process, for an upload
+      and for a blob mounted from another repository. Past its end the
+      lease and its blob stayed until the collector next ran, and no
+      event came for the lease's making, its end, its removal or the
+      blob's collection;
+    - the check, two lookups, took 88 ns, against 7 to 8 ms for a 4 MiB
+      download with it or without;
+    - counted from the index, the repositories' sizes came to 80.7 GB
+      over 22.6 GB of blobs, a shared layer counting in each. An upload
+      part written was in no repository's set, having no digest yet,
+      though containerd listed it with what it had reached.
+
+    Not run: ten times the records, BuildKit writing a record during
+    the watch, or the check behind the registry's own HTTP.
+35. **A user-mapped runc pod's `/sys`, and its say over its own
+    network.** runc 1.5.2 through containerd 2.4.1. Two ways of giving
+    such a pod a `/sys` of its own were run.
+    - **The pod's user namespace owning its network namespace.** A
+      stand-in made the two together in one `clone`, pinned both, and
+      every container joined both by path. runc joined them where the
+      spec repeated the mapping, and refused where it gave none. The
+      pod mounted its own sysfs, showing its own devices and none of
+      the host's, and its own cgroup tree. The image's id-mapped
+      snapshots worked as before. The stand-in still set the pod's
+      route, rule and veth from outside, netshim ran with no capability,
+      and a first dial got through 100 times of 100. A second container
+      joined the pair, and the first was started again in it.
+    - what such a pod's root can do to its network follows from its
+      capabilities. With none it could change nothing. With containerd's
+      default set it could bind port 80 and open a raw socket. With
+      `CAP_NET_ADMIN` it changed its routes and addresses and flushed
+      the rule Pamir had put there. In every case the floor outside
+      still dropped a non-public destination, the host's addresses,
+      another pod and a spoofed source.
+    - making and pinning the pair took 1.3 to 1.6 ms. A start took 150
+      ms at the median against 151 for a mapped pod in a namespace of
+      the host's, and 140 unmapped.
+    - the stand-in killed part way left the cloned child alive, holding
+      both namespaces, until the child was made to die with its parent.
+    - runsc refused the pair ("error setting namespace of type user"),
+      so a gVisor pod's namespaces stay as they are.
+    - **The network namespace staying the host's, with a sysfs mounted
+      from inside it on the host and bound read-only into the pod.** The
+      pod saw its own devices and none of the host's, and its own cgroup
+      tree over it. Its root could do nothing to its network whatever
+      its capabilities: no raw socket, and a flush of the rules refused.
+      A low port took the namespace's own
+      `net.ipv4.ip_unprivileged_port_start` set from outside.
+    - what spike 29's stopgap, the host's `/sys` bound read-only, showed
+      the pod: the host's network devices, and the host's whole cgroup
+      tree, every pod's usage readable there and writes refused only by
+      the files' owner. On a real host its other mounts under `/sys`
+      would come too, the security module's list of profiles among
+      them.
+    - a pod as yaac's server would be, mapped, `egress`, its program the
+      user the mapping sends to the host user that owns a host path: the
+      files it wrote there were that host user's and its root's the
+      mapped range's, and it reached a public address and no other.
+
+    Not run: a `none` pod granted `CAP_NET_ADMIN` as a pod, the second
+    way with an `egress` pod, or either on a host that is no container.
+
+36. **A root size in a pod of several containers, and what nftables'
+    events name.**
+    - a gVisor pod of netshim, a workspace and a tree, each given a
+      root of 64 MB by its own spec's `dev.gvisor.flag.overlay2`: each
+      wrote 64 MB and was refused past it, 192 MB in the pod, and one
+      full changed nothing for the others. A size on one container's
+      spec held that container alone, and netshim at 16 MB beside the
+      others at 64 held each to its own. gVisor's own annotation for a
+      container's root takes no size.
+    - the same pod under runc with a project quota on each snapshot:
+      each container stopped at its own 64 MB.
+    - one project over the pod's three snapshots, 96 MB: the workspace
+      wrote 96 MB, and the tree and netshim could then not make a file,
+      under runc and under gVisor alike.
+    - nftables' events, read as `nft monitor` reads them, while other
+      tables changed through `nft` and through iptables' own commands,
+      Pamir's set changed, its table was replaced in one transaction
+      and deleted, and the whole ruleset was flushed: every message for
+      a table, chain, rule, set, element or object named its table and
+      family, a flush's and a deletion's among them, and one message
+      naming neither ended each transaction.
+    - nothing was sent when an element timed out of a set, or when a
+      rule added one as a packet passed.
+    - 300 transactions on another table, with one change to Pamir's set
+      among them: 602 messages read and one `nft` run where only
+      transactions naming Pamir's table were acted on, against 301 runs
+      and about 1.2 s of CPU acting on each.
+
+    Not run: a lost event (`ENOBUFS`) on that socket, a pod-wide quota
+    that leaves netshim out, or ext4's quota with several containers.
+
+37. **A container's output through a FIFO the relay reads.** The spike's
+    relay as `pamir-relay` with `CAP_SYS_RESOURCE` alone, copying each
+    container's FIFO to its file, on gVisor 20261123.2 and runc 1.5.2:
+
+    | Also copying | Round trips, a thread of its own | On the relay's one thread |
+    |---|---|---|
+    | Nothing | 496 µs | 526 µs |
+    | One printer at full speed | 497 µs | 1,724 µs |
+    | A hundred printers at a line a second | 519 µs | 520 µs |
+    | A log on a slow disk | 512 µs | about 1 s |
+    | A log on a full disk | 454 µs | 833 µs |
+
+    The figures are the median of 2,000 16-byte round trips through the
+    relay and a broker. The 99th percentile with a thread of its own was
+    1.9 to 2.7 ms throughout.
+    - both shims open each FIFO for reading as well as writing and never
+      read it. With the relay killed, a printer got no error: it blocked
+      once the FIFO was full and went on when the relay read again.
+    - the relay killed and started again 5 s later, under a pod of each
+      runtime with a nonstop printer and one at a line a second: no gap
+      and no repeat in any of the four logs, at 64 KiB and at 1 MiB.
+      The nonstop printers blocked 0.1 and 0.3 s after the kill at 64
+      KiB, and 1.7 and 4.4 s at 1 MiB.
+    - a FIFO's buffer counts against the user who opened it first, the
+      relay here. A thousand grown to 1 MiB left no other user with
+      small pipes, the relay being exempt.
+    - the relay's open for reading and writing was refused with the
+      FIFO's mode at `0640`, and taken at `0660`.
+    - a printer at full speed cost the copying thread a core, writing
+      1.1 GB/s or dropping 3.6. Dropping what passed 1 MiB/s cost the
+      same core; not reading past it cost 0.08 s of CPU in 15 s, the
+      printer blocked.
+    - the cap as two files of half its size each, numbered: a follower
+      woken by a watch on the directory read 1,139,000 lines under runc
+      and 537,000 under gVisor with no gap, across 15 and 6 switches. A
+      follower three seconds a file behind missed whole files.
+    - a pod removed while it printed: the relay read what was queued,
+      closed the FIFO and left the files.
+    - output and errors written turn about came out of order about one
+      line in ten, through the FIFO as into a file.
+    - containerd restarted under a printing pod left no gap, and an
+      exec's output appeared in no container's log.
+
+    Not run: a FIFO each for output and errors, or the shim's own speed
+    of copying.
+38. **The plan's gVisor pod on a newer gVisor.** gVisor 20261123.2
+    against containerd 2.4.1, after 20261123.1 moved the runsc shim to a
+    newer way of starting that puts every container of a kubelet's pod
+    in one shim whatever the grouping setting.
+    - spike 28's pod, made through containerd's plain API with the
+      sandbox annotations, still had one shim with `grouping = true` and
+      three with it unset, on the new release as on 20261116.0, and one
+      sandbox and a working pod either way.
+    - on the new release, as on the old: exec into each container, each
+      one's output in its own file, an exit event for one killed, that
+      one started again alone, the memory limit from netshim's spec,
+      host sockets held to netshim alone, and a root size on each
+      container.
+    - the fastest start order took 220 ms at the median against 209 on
+      the old release the same day, within the run's spread, and the
+      first dial got through 15 times of 15.
+    - containerd restarted under a running pod found its containers,
+      and a restarted node program took the pod up again.
+    - a pod started under 20261116.0 went on working with the binaries
+      replaced under it: its old shim drove the new `runsc`, exec
+      worked, and a container was killed and started again into the old
+      sentry.
+    - a pod of four containers, three of them from an image of 70
+      layers, each killed and started again: on 20261116.0 a container
+      that should have been running was stopped in 5 of 12 checks, and
+      on 20261123.2 in none of 135 restarts. gVisor's own fix for it is
+      20261123.2's one change.
+    - runsc already takes a sandbox with no first container
+      (`--no-root-container`), and its shim does not yet ask for one
+      through containerd.
+
+    Not run: 20261123.1 itself, a checkpoint across the upgrade, or
+    netshim's own image with many layers.
+
+39. **Which systemd the relay's units work on.** Spike 27's units,
+    unchanged, in a container booting each distribution's own systemd:
+    239 (AlmaLinux 8), 243 (Fedora 31), 245 (Ubuntu 20.04), 247 (Debian
+    11), 249 (Ubuntu 22.04), 252 (Debian 12 and AlmaLinux 9) and 255
+    (Ubuntu 24.04).
+    - from 243 up, on every one: the socket bound in the floor's
+      namespace and nowhere else, the relay answered a pod's query over
+      UDP and TCP on the sockets it was handed, and the early unit came
+      up ahead of `sockets.target` with no ordering cycle. systemd's
+      notes give socket units a namespace from 242, which was not to
+      hand.
+    - 239 logged `Unknown lvalue 'NetworkNamespacePath'` and bound in
+      the host's namespace. With the resolver's address on the floor's
+      loopback alone the bind failed and the relay never started; with
+      it on the host's loopback too, the socket came up active in the
+      host's namespace.
+    - a unit with a watchdog of 10 seconds whose notify stopped was
+      killed and started again on every one, 239 among them.
+
+    Not run: 242 itself, or a host with no systemd.
+
+40. **What the floor is still to learn of a host.** Spike 11's rig, in
+    network namespaces, with the plan's listing as the floor.
+    - packets with IP options: a record-route ping was dropped by the
+      options rule, and source-routed ones by the kernel ahead of it,
+      or by the rule where the kernel was set to take them. None
+      reached a far end. A pod's throughput was the same with the rule
+      and without, 16 to 17 Gbit/s.
+    - `denied` holding an address and a prefix: both pods were dropped
+      at both, and an opening gave one pod one address and port there
+      and nothing else.
+    - TCP, UDP and ping passed to a public address, with their replies.
+      GRE, IP in IP, protocol 41 and ESP were dropped, five of each,
+      and all twenty reached the far end with the last rule as it had
+      been.
+    - a new namespace had `accept_source_route` off, `accept_redirects`
+      off for `all` and on for `default`, and `send_redirects` on for
+      both. A veth made with only `all` set to 0 still sent redirects
+      by the kernel's rule.
+    - the host's subnet in `nodeaddrs` in place of its address alone:
+      a neighbour and the gateway's own service, both reached before,
+      were dropped; an opening passed one pod to the neighbour; the
+      internet still left by the gateway. A broadcast to the subnet,
+      which only the host's own table had stopped, was dropped at the
+      floor.
+    - a set of every route the host sends out of a device that carries
+      no default route, read from every routing table and followed over
+      netlink: without it both pods reached services behind a tunnel in
+      the main table and one in another table; with it neither did, an
+      opening passed one pod to one of them, and everything public
+      still passed. It stayed in force with its follower stopped. A
+      route added meanwhile got through, and a rule in the host's
+      `forward` chain against what leaves by no uplink caught it.
+    - that follower applying each message as it came took 4 s for 300
+      routes; taking all that was queued first, 57 ms. The kernel's
+      usual buffer overflowed at 300 routes at once, and a read of
+      every table again left the set right each time.
+    - a default route in a tunnel's own table sent the host's replies
+      to the pods into the tunnel, and every pod's connections stopped,
+      until a rule sent the pods' range to the main table first.
+
+    Not run: a real WireGuard or Tailscale device, a network manager's
+    own changes, or a cloud host's public address that is on none of
+    its interfaces.
+41. **How a carried connection ends.** The spike's netshim and relay
+    with three rules for an error in their copying, each run against
+    spike 19's reply in flight and against spike 31's restarts with no
+    ping, under runc and under gVisor:
+
+    | Rule | Replies lost in 1,000 | Calls left hanging |
+    |---|---|---|
+    | A failed write ends its direction, a failed read ends both | 0 and 0 | 0 of 59 and 0 of 59 |
+    | Any error ends both | 31 and 144 | 0 of 59 and 0 of 59 |
+    | An error ends its direction alone | 0 under runc | 12 of 19 and 2 of 28 |
+
+    On a unix stream socket whose far end wrote a reply and closed with
+    bytes unread, the whole reply was read before the reset 4,000 times
+    of 4,000, by `read` and by `splice`, the reply written ahead of
+    those bytes or racing them.
+
+    Not run: the same over TCP.
 
 ## Not planned, for now
 
+- **An exec that brings its own program.** Pamir's exec runs a path in
+  the container. A caller that must run something the image does not hold
+  enters the sandbox itself, as yaac's mountd does today: from a static
+  pod with the host's process namespace and the runtime's own exec. For
+  runsc that is the namespace's state directory
+  (`/run/containerd/runsc/<namespace>`), where each container's state
+  holds its spec, whose annotations name its pod and container.
+- **Changing a running pod's connections.** An API call that adds an
+  import or a broker to a pod already running: the relay would bind the
+  new socket from its file, and netshim would have to notice the change
+  and bind its end, or be added to the sandbox late, which gVisor allows.
+  Until then a pod's connections are what it started with.
+- **Imports by label.** An import that leads only to the pods of a label,
+  narrowing which pod a caller may name on each connection. Choosing
+  among those pods for the caller is a Service, and is refused.
 - **Replacing the relay** without dropping the connections it carries.
-- **How far apart the node program's and the relay's versions may be.**
+- **A user range for each pod**, as Kubernetes gives a pod in a user
+  namespace, in place of one mapping for a namespace. The kernel's limits
+  for one user, the pipe allowance among them, would then be each pod's
+  own, and a pod's workload would run as a host user nothing else is.
+  The files a pod mounts keep one owner only if each host path is mounted
+  id-mapped, which NFS does not support, and a program that binds into a
+  pod after it starts, yaac's mountd, would have to map its binds the
+  same way.
+- **How far apart pamird's and the relay's versions may be.**
   The relay's files carry their format's version, and that is all the
   two share.
 - **A broker handing a connection back.** Once it has decided, a broker
@@ -1140,11 +3731,12 @@ what the `pamir` driver needs for a single-machine install.
   move the bytes inside the kernel and leave the broker out of them. It
   needs a second protocol between broker and relay, cannot work for a
   broker under gVisor, and waits for a measurement that shows the need.
-- **The registry as a program of its own**, under a user of its own,
-  speaking the protocol and asking the node program to read and write the
+- **A registry kept from containerd's socket**, under a user of its own,
+  speaking the protocol and asking pamird to read and write the
   store. It would keep a parser's fault from being root's, at the price
-  of a third program and a second interface between them, and would not
-  contain a wrong decision about a token.
+  of every pushed byte passing through pamird, and so of a
+  slower push and the API's callers waiting on it again (spike 22), and
+  would not contain a wrong decision about a token.
 - **Carrying UDP for a `none` pod.** The header has a datagram kind, so a
   flow, the datagrams between one port in the pod and one destination,
   could ride a stream of its own with each datagram behind a two-byte
@@ -1164,6 +3756,11 @@ what the `pamir` driver needs for a single-machine install.
   yaac's pods do not need it, since its `egress` pods reach any public
   address and its sandboxes go through a broker.
 - **Roles, read-only access or quotas** within a namespace.
+- **Imports for a program on the host.** A pod's socket is reached by a
+  pod, or from the host through a port Pamir's config publishes. A
+  namespace's manager that runs on the host, a test's runner say, reaches
+  its pods by exec and their logs, and anything more through a pod it
+  starts.
 - **Management from another machine.** Every socket is local, so install
   and anything else that uses one runs on the control node. If that is ever
   not enough, the standard addition is forwarding the sockets over ssh, as
@@ -1171,9 +3768,9 @@ what the `pamir` driver needs for a single-machine install.
   of Pamir's own since ssh is it; an HTTPS listener with client
   certificates or pinned keys, as Incus and Kubernetes have, is the
   heavier one.
-- **The host's table owned by the node program**, which a newer kernel
-  offers, so that another program's flush skips it. It would close what
-  is left of the gap on the host.
+- **The host's table owned by pamird**, which a newer kernel
+  offers, so that another program's flush skips it. It would spare
+  `egress` pods the loss of the internet between a flush and the reload.
 - **A token helper for operators.** `sudo pamir token --namespace <name>
   --scope <repo>:pull,push --ttl 1h`, with Pamir generating and keeping a
   namespace's private key root-only and minting tokens for whatever scopes
@@ -1191,5 +3788,5 @@ what the `pamir` driver needs for a single-machine install.
 - The `pamir` driver is built on this plan, and its stage 7 on
   docs/plans/pamir-multi-node.md (docs/plans/off-kubernetes.md).
 - Under the `pamir` driver the proxy is the broker its sandboxes name and
-  the server opens their stream sockets through Pamir, where under `k8s`
-  both go through netd. netshim and the relay move into Pamir.
+  the server reaches their `stream` sockets through an import, where
+  under `k8s` both go through netd. netshim and the relay move into Pamir.

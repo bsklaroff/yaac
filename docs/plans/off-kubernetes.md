@@ -85,13 +85,16 @@ of the same Pamir.
 
 ## Decisions
 
-**The sandbox keeps the generic shape, and mountd keeps its job, less
-one step.** The driver asks for the same sandbox a generic pod is, and
-mountd builds its trees, mounts them on the node and releases it as it
-does under k8s. The one step it gives up is entering the sandbox to bind
-those mounts onto their paths: the server asks Pamir's exec to run the
-same helper there, so mountd needs neither `runsc` nor the host's process
-namespace (spike 5). Trees,
+**The sandbox keeps the generic shape, and mountd keeps its job.** The
+driver asks for the same sandbox a generic pod is, and mountd builds its
+trees, mounts them on the node, enters the sandbox to bind them onto
+their paths and releases it, as it does under k8s. It enters as it does
+today, with `runsc exec` and `sandbox-bind` handed in by descriptor, so it
+is a static pod with `runsc` and the host's process namespace. It finds
+the workspace container in runsc's state directory for the install's
+Pamir namespace, by the pod and container its spec's annotations name
+(docs/plans/pamir.md "Not planned, for now"); Pamir has no part in it
+(spike 5). Trees,
 checkpoints, restores and the three tiers therefore work as
 docs/node-local-workspaces.md describes, on one machine as on kind, and
 the two drivers share that code while both exist.
@@ -102,8 +105,10 @@ and what catches a fleet's bugs on a laptop. It means Pamir's first
 milestone comes before this driver has anything to run on. How Pamir calls
 containerd is its own question (docs/plans/pamir.md, spike 1). containerd
 is the integration gVisor documents and GKE Sandbox runs, and the one
-every workspace pod goes through today, so the runtime entry, the runsc
-flags and the `dev.gvisor.*` annotations carry over as they are.
+every workspace pod goes through today, so the runtime entry and the
+runsc flags carry over as they are. The `dev.gvisor.*` annotations do
+not: a Pamir pod carries none, and asks for scratch instead
+(docs/plans/pamir.md "A pod may also ask for scratch").
 
 **One backend to start: gVisor on Linux.** On macOS the same install runs
 inside a Linux VM, which is how a Mac runs workspaces today, with kind
@@ -113,20 +118,26 @@ an Apple `container` backend"), because it cannot keep the generic shape.
 **Pamir carries the sockets, and the proxy is the broker.** A sandbox asks
 Pamir for transparent egress with the proxy as its broker
 (docs/plans/pamir.md "A pod can ask for transparent egress"). Pamir
-injects its shim, which is netshim leaving yaac, and delivers each
+injects netshim, which is yaac's netshim leaving yaac, and delivers each
 connection to the proxy stamped with the pod's id, destination and name,
-and it opens the sandbox's stream socket for the server alone, through
-the namespace's streams socket, which Pamir's relay serves, so a terminal
-outlives a restart of Pamir's node program. That is
+and it carries the server to the sandbox's `stream` socket, which lists
+the server as its one caller, through the server's import of every such
+socket (docs/plans/pamir.md "An import leads to one socket, or to every
+socket of a name"). Pamir's relay carries it, so a terminal outlives a
+restart of pamird. That is
 netd's relay and netshim, which this driver does not ship. The proxy
 stays yaac's, an `egress` pod the server feeds registrations and
 credentials directly, with no Kubernetes objects to watch and no shared
-secret on any network. Every socket one of yaac's own programs serves is
-a path in its pod: the proxy's broker socket and the one the server feeds,
-the server's own, its `api` among them, and mountd's. The server's
+secret on any network. Every sandbox's connections arrive at it, so its
+declaration asks for a descriptor limit of 1,048,576, soft and hard
+(docs/plans/pamir.md "The relay caps what it carries"). Every socket one
+of yaac's own programs serves is a path in its pod: the proxy's broker
+socket and the one the server feeds,
+the server's own, its `api` among them, mountd's, and streamd's in a
+sandbox. The server's
 imports are paths too, as every import is, Pamir's management API and
-streams socket
-included (docs/plans/pamir.md "Inside a pod, a socket is a file"). So no
+each workspace's `stream` socket included (docs/plans/pamir.md "Inside a
+pod, a socket is a file"). So no
 dial the proxy or the server makes for someone else, to a workspace's
 destination or a URL a user supplied, reaches one, and the server knows
 its owner by the stamp of its published port, not by a loopback address
@@ -135,7 +146,15 @@ also refuses loopback and its own addresses whatever an allowlist names,
 where today an exact entry admits them. It goes on routing by the
 request's own name, the TLS server name or the `Host`, and refuses a
 connection whose stamp names another (docs/plans/pamir.md "A stamp's name
-is what the pod looked up"). The stamp's name is all it has for a client
+is what the pod looked up"). What Pamir's config names for the floor to drop beside its own list,
+install gives the proxy as well, so that the two refuse the same
+destinations (docs/plans/pamir.md "The floor has a network namespace of
+its own"). A sandbox's names are capped,
+at 131,072 unless Pamir's config raises it: past that a name it has
+never looked up fails to resolve until the workspace is restarted, and
+the names it already has go on working. docs/workspace-egress.md says so
+under "What a sandbox sees" when this driver ships, and the server
+reports a workspace at its cap from the relay's count. The stamp's name is all it has for a client
 that waits for the server to speak first, which hangs today. Refusing a
 stamp that disagrees also refuses a client told to connect to one host
 while asking for another (`curl --connect-to`), which works today.
@@ -144,9 +163,15 @@ as a pod on every node.
 
 **Images are built by BuildKit on containerd, and podman is not a
 dependency.** The images `install` builds from the bundle today with
-`podman build` are built by a BuildKit daemon using its containerd worker,
-so a result lands in containerd's store with no export or import, and a
-layer can name its parent there. Install runs the daemon itself, as a
+`podman build` are built by a BuildKit daemon using its containerd
+worker, so a result lands in containerd's store with no export or import,
+and a layer can name its parent there. Install has BuildKit unpack what
+it builds (`unpack=true`), so each image can start a pod as built and no
+pod's first start waits for that (docs/plans/pamir.md "An image may be
+put straight into the store"). What the daemon keeps in the
+namespace between installs, its cache for the next build, is in the store
+and outside Pamir's records, so only pruning it gives that room back
+(docs/plans/pamir.md, spike 18). Install runs the daemon itself, as a
 process of its own for as long as the build takes, and it is no pod: to
 share containerd's socket and storage a pod would have to be the host in
 all but name, and install is root already. The daemon's programs are
@@ -154,9 +179,13 @@ static, so install takes them from the digest-pinned `moby/buildkit`
 image that builder sandboxes already use, pulled through containerd and
 copied out, and nothing is installed on the host. The daemon writes into
 one containerd namespace, so install runs it once for yaac's and once for
-`system`'s. The Dockerfiles are yaac's own, so there is nothing in them
-to contain. Upstream images yaac mirrors today are pulled by containerd
-by digest.
+`system`'s, asking Pamir's admin socket for each one's name
+(docs/plans/pamir.md "An image may be put straight into the store"). The
+Dockerfiles are yaac's own, so there is nothing in them to contain.
+Upstream images yaac mirrors today are pulled by digest by install,
+through Pamir's admin socket, the only one that pulls from an outside
+registry (docs/plans/pamir.md "Only the admin socket pulls from an
+outside registry"). The server pulls none.
 
 On Linux that removes podman outright. On a Mac podman has a second job,
 the VM, which the next decision covers.
@@ -178,12 +207,12 @@ Pamir in one privileged container inside it, and podman remains a
 dependency on macOS only. Keeping the data dir on the VM's own disk would
 sidestep the question and is not taken, for the reason above.
 
-**The server, the proxy and yaac's node programs are declared Pamir
+**The server, the proxy and yaac's node programs are static Pamir
 pods**, as they are pods of the cluster today (docs/server-in-cluster.md),
 which install declares through Pamir's admin socket (docs/plans/pamir.md
-"Pods are of two kinds"). The server starts only namespace pods, held to
+"Pods are of two kinds"). The server starts only dynamic pods, held to
 the limits install sets (`gvisor-nonet` alone, the data dir's tiers, no
-privilege, no `egress`, and no annotation but gVisor's mount hints), so it
+privilege, no `egress`, and no annotations), so it
 is no longer root on the machine as its
 service account is under k8s. One
 install shape serves Linux and the Mac's VM, the images and their
@@ -194,7 +223,13 @@ modes"), and Pamir's relay listens on the host's loopback port and
 carries each connection to the server's API socket. On a Mac the VM's port
 forwarding publishes that port, as kind's port mapping does today. mountd
 and the memory pod are declared on every node, the memory pod in Pamir's
-`system` namespace since it serves the whole machine.
+`system` namespace since it serves the whole machine. The server, the
+proxy and the tunnels run under runc and the router under gVisor, all
+four in the namespace's user mapping, so that root in one of them is no
+root on the host (docs/plans/pamir.md "A user-mapped runc pod's network
+namespace is its user namespace's"). mountd and the memory pod run
+unmapped: mountd's mounts have to appear on the host, and the memory pod
+writes other pods' cgroups, which only the host's root may.
 
 **The registry is Pamir's, over containerd's store.** containerd's image
 store holds every image once, and Pamir serves it as a registry
@@ -206,11 +241,16 @@ a token with the scopes its grant carries today (the layer's repo, its
 project's cache repo, and a protected parent) and its lifetime, until the
 build's deadline plus a minute, from a signing key kept
 with its secrets in the server-local tier, and the proxy only forwards
-them. Nothing else needs one: install builds yaac's images straight into
+them. What a build uploads and never names in a manifest lapses with its
+token. Install sets no size cap and no quota on the registry for now
+(docs/plans/pamir.md "A namespace's config may cap what its registry
+holds"). Nothing else needs one: install builds yaac's images straight into
 containerd's store, and the server checks whether an image is there
 through Pamir's image API, never the registry. A
-build reports its result's digest, which the server records and starts
-pods by, and since a tag never moves there, an escaped build step cannot
+build reports its result's digest, which the server has Pamir unpack
+(docs/plans/pamir.md "An image is unpacked when its caller asks") and
+then records and starts pods by, so a build is done only once its image
+can start a pod at once. Since a tag never moves there, an escaped build step cannot
 swap a project's image under an existing tag. A rebuild without cache,
 whose output differs from what the tag already names, has the server
 remove the tag before its push.
@@ -233,11 +273,12 @@ are folders of the data dir, as they already are on kind
 
 | Kubernetes | The `pamir` driver |
 |---|---|
-| The apiserver, client-node and `ObjectClient` | Pamir's HTTP API and a client for it |
-| Job and generic pod per workspace | a pod of the same shape, started under the workspace's id |
+| The apiserver, client-node and `ObjectClient` | Pamir's gRPC API and the client generated from its schema, Connect's (`@connectrpc/connect-node`, speaking gRPC) |
+| Job and generic pod per workspace | a pod of the same shape, started under the workspace's id, and removed before a restart starts another under it |
 | A claim's conditional label patch | a conditional update of the spare's row |
 | Informers and watches | Pamir's watch stream, plus a listing on resync |
-| netd's relay, its pod watch, and netshim | Pamir's relay and its injected shim, delivering to the proxy as each sandbox's broker |
+| The kubelet's Summary API, for what each workspace uses (docs/server-health.md) | Pamir's call for what a namespace's pods use, read once a minute as now, with its history the server's own |
+| netd's relay, its pod watch, and netshim | Pamir's relay and its netshim, delivering to the proxy as each sandbox's broker |
 | The proxy's object watches (registration ConfigMaps, credential Secrets) and its auth secret on the relay's connections | the server feeding the proxy directly, and a broker socket that is a path in the proxy's pod, where only Pamir's relay delivers |
 | NetworkPolicy around yaac's own pods, and the CNI that enforces it | Pamir's two network modes: pods have no interface but loopback, the proxy, server and tunnels reach only public addresses through Pamir's floor, and yaac's parts reach each other through sockets Pamir carries |
 | PVCs and static PVs | directories of the data dir |
@@ -246,10 +287,10 @@ are folders of the data dir, as they already are on kind
 | The netd and mountd DaemonSets | pods declared on every node |
 | gVisor installer DaemonSet, node tuning | `yaac engine install`, once per machine |
 | PriorityClasses | cgroup weights and OOM scores in a pod's spec |
-| Server Deployment, rollout | a declared pod, replaced when install changes its declaration |
-| `kubectl exec`, and mountd's `runsc exec` | Pamir's exec, used as rarely (streamd carries the rest), and for the bind helper, handed in by descriptor |
+| Server Deployment, rollout | a static pod, replaced when install changes its declaration |
+| `kubectl exec`, and mountd's `runsc exec` | Pamir's exec, used as rarely (streamd carries the rest); mountd keeps its own `runsc exec` |
 | One-shot pods (the root remover, sweeps, the disk probe) | one-shot pods |
-| Site router, tunnels and per-site Services and EndpointSlices | the same programs as declared pods: one import of the router's leads to every release's `site` socket, and routes and credentials come from the server as files |
+| Site router, tunnels and per-site Services and EndpointSlices | the same programs as static pods: one import of the router's leads to every release's `site` socket, routes come from the server over a socket the router declares, and a tunnel's credentials as files |
 | Tailscale operator Ingress | `tailscale serve` on the host, the form `--tailnet <host>` uses today |
 | The token endpoint's Service, ingress policy and kind forwarder (docs/server-in-cluster.md "The token endpoint") | a port Pamir publishes on that address to the server's token socket, which may be published off loopback because it authenticates every request (docs/plans/pamir.md "On the host, a socket is a published port"); `yaac engine install` takes `--token-listen <addr>:<port>` and declares it, the server ends TLS itself with the certificate that stays a pair of files in the data dir, and it reads the client's address from the relay's stamp |
 | The scheduler, node pools and taints | Pamir's placement function over node labels (stage 7) |
@@ -277,20 +318,24 @@ requirement on Pamir:
 
 - the node-mounts directory bound read-only, with mounts made on the host
   afterwards appearing inside (`HostToContainer` in a pod spec);
-- the scratch volume and the tmux dir as disk-backed sentry tmpfs, through
-  the same `dev.gvisor.spec.mount.*` annotations the pod spec sets;
-- transparent egress with the proxy as its broker, a stream socket on
-  streamd's port that the server opens through the namespace's streams
-  socket, and for a release a
-  `site` socket on its site's port that only the router may open;
-- an exec that runs yaac's bind helper inside the workspace container,
-  handed in by descriptor with its process given whole (docs/plans/pamir.md
-  "An exec may bring its own program"), so that nothing outside Pamir
-  enters the sandbox (spike 5); or, if that does not hold, the runtime's
-  state directory and the container's id as fields of the pod's status,
-  for mountd to enter with as it does today;
+- the scratch volume and the tmux dir as Pamir scratch mounts (a size,
+  no host path), which are disk-backed sentry tmpfs as they are today;
+- a root filesystem of 16 GiB for the workspace's container, the bound
+  today's ephemeral-storage limit puts on a pod's writable layers and
+  logs together, and 1 GiB for the tree's, which writes nothing there.
+  The size is each container's, not the pod's. Under Pamir a write past
+  it fails, where the kubelet evicts the pod (docs/plans/pamir.md "A
+  pod's root filesystem has a size");
+- transparent egress with the proxy as its broker, a `stream` socket
+  that only the server may open, and for a release a `site` socket on
+  its site's port that only the router may open. `stream` is a path:
+  streamd binds `/run/pod/stream.sock`, and its binding is how the
+  server learns the sandbox is ready, since the server's file for it
+  appears then (docs/plans/pamir.md "A path socket is ready when it is
+  bound"). It stands in for the pod's Ready that the start hook gives
+  under k8s. streamd reads the relay's stamp ahead of each stream;
 - the tree container beside the workspace container, in one sandbox as in
-  a pod. Pamir's shim has to share that sandbox in any case
+  a pod. Pamir's netshim has to share that sandbox in any case
   (docs/plans/pamir.md, spike 1), so there is no form of this plan with a
   sandbox for each container.
 
@@ -299,15 +344,27 @@ change: only named directories are mounted, read-only holds against root
 inside, and every path is opened by descriptor. Two more apply here:
 
 - **No host socket in a mounted dir except the workspace's own**
-  (docs/workspace-egress.md "The contract": only the shim's container
-  mounts the socket directory). A sandbox imports nothing and serves its
-  sockets as ports, so it has no socket directory of the pod's own
-  (docs/plans/pamir.md "Inside a pod, a socket is a file") to mount.
-- **What an agent writes through `sudo` is root's on the host**, as it is
-  on the claim today, and is removed the same way: by a one-shot root pod
-  that mounts that one directory (`root-pod.ts`). It is no way to root
-  there: the data dir's mount is `nosuid` and `nodev`, and so is every
-  bind mountd makes beneath it.
+  (docs/workspace-egress.md "The contract": only netshim's container
+  mounts the socket directory). A sandbox imports nothing, and the one
+  socket directory its workspace container mounts is the pod's own
+  (docs/plans/pamir.md "Inside a pod, a socket is a file"), which holds
+  streamd's `stream.sock` alone and is in the sandbox's memory, not on
+  the host. What runs in the workspace could already reach streamd on
+  its port, with the stream token its own environment holds
+  (docs/stream-relay.md), so the mount adds no reach: a program there
+  can open `stream.sock` and write a stamp of its own, and gets what
+  streamd gives the server, all of it inside that sandbox
+  (docs/plans/pamir.md "A stamp holds between pods, not within one").
+- **What an agent writes through `sudo` is not root's on the host.** A
+  sandbox's root is an unprivileged host user under its namespace's
+  mapping (docs/plans/pamir.md "A namespace's pods are held to its
+  limits"), so such a file is that user's, where on the claim today it
+  is root's. The install's own user cannot remove it, and it is removed
+  as today, by a one-shot pod that mounts that one directory
+  (`root-pod.ts`), whose root is the same mapped user. It is no way to
+  root there: the mapping is the first wall, and the second is that the
+  data dir's mount is `nosuid` and `nodev`, as is every bind mountd
+  makes beneath it.
 
 ## Stages
 
@@ -355,8 +412,7 @@ with no behavior change:
 - the image chain (`resolveImageChain`, the hash helpers, build rows);
 - the generic sandbox's shape and mountd's client;
 - the egress encoding (registrations, credential files, the CA trust env,
-  `GIT_SSH_COMMAND`);
-- the gVisor mount annotations.
+  `GIT_SSH_COMMAND`).
 
 ### 3. One Linux machine
 
@@ -369,16 +425,21 @@ with no behavior change:
   runs as root for the same reason. Install still only checks the machine's
   one-time setup, and prints the steps for what is missing without taking
   them, since they change the machine and not yaac: containerd, the pinned
-  runsc and its shim with a runtime entry carrying `host-uds=all`,
-  `network=none` and the overlay settings pods use, a pinned Pamir as two
-  system services (docs/plans/pamir.md "Two programs"), and the data dir as
+  runsc, 20261123.2 or later so that a pod's containers share a shim
+  (docs/plans/pamir.md "A pod is tens of host threads, and one
+  containerd shim"), and its shim with a runtime entry carrying
+  `network=none` and the
+  overlay settings pods use, and no `host-uds` (Pamir grants netshim's
+  container its own, docs/plans/pamir.md "A pod can ask for transparent
+  egress"), a pinned Pamir as three
+  system services (docs/plans/pamir.md "Three programs"), and the data dir as
   a mount of its own with `nosuid` and `nodev`, made at every boot: a bind
   of the folder onto itself where it is not already a filesystem of its
   own. Pamir requires both flags of every path a namespace's pods mount
   (docs/plans/pamir.md "A namespace's pods are held to its limits"). It
   then runs the BuildKit daemon as a process of its own, builds the trusted
   layers and yaac's own images with it, stops it, and declares through the
-  admin socket yaac's namespace with its limits and yaac's declared pods
+  admin socket yaac's namespace with its limits and yaac's static pods
   (mountd, the server, the proxy, the site router and the tunnels, and the
   memory pod in Pamir's `system` namespace). A memory pod already declared
   differently is left as it is and reported, unless the operator passes the
@@ -396,17 +457,31 @@ with no behavior change:
   before the server that issues them exists. With several machines it runs
   on the control node, and workers pull from its registry. - **The other
   commands.** `yaac engine start|stop|restart|logs|status|check|uninstall`.
-  `restart`, `logs` and `status` need no root: the namespace's management
-  socket restarts yaac's declared pods and reads their logs. `start` and
+  `restart`, `logs` and `status` need no root: install names the install
+  user's group for the namespace's host socket (docs/plans/pamir.md "A
+  host socket exists only where an operator asks for one"), which
+  restarts yaac's static pods and reads their logs. `start` and
   `stop` change whether those pods are declared to run, and `uninstall`
   removes them, so they are root's, as install is. `check` runs mountd's
   gate (bind into a probe sandbox and enter it) and the socket plan's
   acceptance test.
 - **Starts.** A start asks Pamir for a generic sandbox and binds it, the
   path a start with no spare takes under k8s.
+- **The client's loop.** Connect's client waits for nothing and backs
+  off by nothing itself, so the driver's own loop subscribes again when
+  a call ends, with a backoff, on "cancelled" that it did not ask for
+  as on "unavailable" (docs/plans/pamir.md "What the connection costs,
+  and what a caller sets"). It sets no ping.
 - **Observation.** Pamir's watch stream, plus a listing on resync. Death
   cause comes from the exit status and OOM events it reports. The
-  `pod-stopped` death cause keeps its name.
+  `pod-stopped` death cause keeps its name. A sandbox's spec does not
+  ask to be removed when it ends (docs/plans/pamir.md "An id names one
+  run of a pod"): its record waits for the server, which may have been
+  down when it died, as the pod's object waits today. The server
+  records the death cause from it and then removes the pod, which frees
+  the workspace's id for a restart. What its containers printed is not
+  saved, as today. A one-shot pod's output is read before it is
+  removed, as today.
 - **Refused for now.** Untrusted image layers, sites and volumes answer
   `NOT_SUPPORTED` until stage 5.
 
@@ -426,7 +501,8 @@ Each item removes a `NOT_SUPPORTED` or a difference from k8s:
   (`sparePool: true`; docs/generic-workspace-pods.md "Pool policy"): one
   pool per image and scratch size, and ready trees on the nodes that hold
   a spare. A spare is a generic sandbox with no egress registration and
-  nothing bound, idling on a small CPU share that the take raises. The
+  nothing bound, started with the CPU its workspace will have: no
+  scheduler counts what it asks for, and an idle one uses none. The
   take, a conditional label removal under k8s, becomes a conditional
   update of the spare's row. Spike 1's numbers size the pool.
 - **Untrusted layers.** The trust split holds
@@ -439,7 +515,7 @@ Each item removes a `NOT_SUPPORTED` or a difference from k8s:
   through Pamir's image API.
 - **Volumes.** A directory of the data dir, as on kind
   (docs/workspace-volumes.md), bound by mountd.
-- **Sites.** The router and the tunnels are declared pods, which the
+- **Sites.** The router and the tunnels are static pods, which the
   server neither creates nor changes, so publishing a site needs no root.
   - **A release's socket.** A release never takes a spare, so its spec
     declares a `site` socket on the port its site names, with the router
@@ -450,17 +526,31 @@ Each item removes a `NOT_SUPPORTED` or a difference from k8s:
     else.
   - **The router's import.** One import leads to the `site` socket of
     every release (docs/plans/pamir.md "An import leads to one socket, or
-    to every socket of a name"). Each release has a cluster in the
-    router's CDS file whose one endpoint is that import's path, and whose
-    upstream PROXY protocol header carries the release's pod id in the
-    TLV that carries the site's id today. A site's virtual host routes to
-    its live release's cluster.
-  - **A deploy's flip** is two writes to the files the router watches,
+    to every socket of a name"), as one socket file per release in
+    `/run/pod/site/`. Each release has a cluster in the router's CDS file
+    whose one endpoint is its file, `/run/pod/site/<pod>.sock`, so Envoy
+    writes nothing of Pamir's. A site's virtual host routes to its live
+    release's cluster.
+  - **The router's routes.** The router runs under gVisor, where the
+    program that reads requests from the internet belongs, and where a
+    watch never sees a file the server writes (docs/plans/pamir.md "A
+    static pod takes what changes as data"). So it declares a `routes`
+    socket, a path that only the server may open, served by a small
+    program of yaac's beside Envoy in its pod. The server reaches it by
+    an import of every `routes` socket, so its file for the router
+    appears when that program has bound (docs/plans/pamir.md "A path
+    socket is ready when it is bound"). It then sends every route file
+    whole, and each change after, and the program writes each into a
+    directory of the pod's own, under another name and renamed, where
+    Envoy's watch sees it. A router that restarts binds again: the
+    server's file goes and comes back, and the server sends everything
+    again.
+  - **A deploy's flip** is two files sent that way,
     each swapped in whole as a ConfigMap's update is: the new release's
     cluster is added, then the site's route is pointed at it. The old
     release's cluster goes when that release stops, so its open
-    connections finish. Pamir closes a connection that names a release
-    which is gone, and the router answers 503, as it does for a site with
+    connections finish. A release that is gone has no file, and the
+    router answers 503, as it does for a site with
     no live release. Nothing follows a release's node or the relay's
     address, which the Service and its EndpointSlice do today.
   - **The tunnels.** cloudflared imports the router's `public` socket,
@@ -468,11 +558,11 @@ Each item removes a `NOT_SUPPORTED` or a difference from k8s:
     origin: `unix:/run/pod/public.sock`, which `yaac site publish` prints
     where it prints the router's Service today. tailgate imports the
     router's `tailnet` socket and the server's `api`. A tunnel idles
-    until the server writes its credentials.
-  - **The router's own listeners** are paths if Envoy both reads the
-    relay's stamp on one and still writes a release's pod id to the
-    import from it (docs/plans/pamir.md, spike 2), and ports otherwise,
-    which its pod allows, since Envoy dials nothing but its import.
+    until the server writes its credentials and restarts it through the
+    management socket.
+  - **The router's own listeners** are paths: Envoy reads the relay's
+    stamp on one (docs/plans/pamir.md, spike 2) and reaches a release by
+    its file, writing nothing of Pamir's (spike 8).
 - **npm cache.** Packages come through the proxy. A shared cache is added
   only if installs measure slower than under k8s.
 
@@ -518,7 +608,7 @@ and removes machines. What the driver adds on top:
   (docs/plans/pamir-multi-node.md "A pod id runs in at most one place"),
   so two copies of a workspace never write the shared tier at once.
 - **`infra/hetzner-k3s`** becomes a stack that installs containerd, runsc
-  and Pamir's node program, with its autoscaler replaced by Pamir's
+  and pamird, with its autoscaler replaced by Pamir's
   Hetzner provider.
 
 Until this stage ships, a multi-machine install stays on the `k8s` driver
@@ -539,7 +629,9 @@ docs/event-driven-reconcile.md. `yaac cluster` goes with them.
 - **Unit (`unit:server`).** `test/drivers/pamir/` mirrors the folder. The
   driver's Pamir client is faked at its transport by a `fakePamir` in
   `packages/test-utils` that a test seeds and asserts on, as `k8s-stub.ts`
-  fakes the cluster today. One `describe` per barrel function defined in
+  fakes the cluster today. It implements the service Pamir's schema
+  generates and is served over Connect's in-memory transport, so the
+  compiler holds it to the schema and no test opens a socket. One `describe` per barrel function defined in
   each module.
 - **Route matrix.** A third column, `pamir`, on every row, with a `why`
   wherever it differs. A new project, `api-pamir`, runs the real driver
@@ -584,16 +676,14 @@ docs/plans/pamir.md. These are the driver's own:
 4. **Checkpoint and restore.** `runsc checkpoint` and `restore` of an idle
    spare, since no kubelet stands between yaac's programs and runsc any
    more.
-5. **Binding with no entry from outside.** mountd makes a start's mounts
-   on the node and returns; the server then has Pamir's exec run
-   `sandbox-bind` in the workspace container, handed in by descriptor from
-   the helpers folder, with the capabilities it has today and nothing of
-   the image's. Check that the binds land as they do now and that a bind
-   asked twice is answered the same; that a restart of Pamir's node
-   program in the middle is met by asking again; and what the step adds
-   to a start's time, against mountd's own `runsc exec`. If it holds,
-   mountd drops `runsc` and the host's process namespace. If not, mountd
-   enters as today, from the pod's status.
+5. **mountd entering a Pamir sandbox.** mountd, declared with the host's
+   process namespace, finds a workspace's container in runsc's state
+   directory for the install's namespace from the annotations Pamir
+   writes, and binds with `runsc exec` and `sandbox-bind` handed in by
+   descriptor, as today. Check that the binds land as they do now, that a
+   bind asked twice is answered the same, and that it carries on across a
+   restart of pamird. runsc's exec by descriptor already ran
+   a static Go helper in docs/plans/pamir.md's spike 1.
 
 ## Risks and open questions
 
@@ -606,9 +696,13 @@ docs/plans/pamir.md. These are the driver's own:
   sandboxes over the data dir, whose mount lets nothing written there run
   as root (docs/plans/pamir.md "A namespace's pods are held to its
   limits").
-- **containerd replaces podman as the one thing a Linux host must have.**
-  It is in every distribution's repositories, and `infra/hetzner-k3s`
-  installs it from apt today.
+- **containerd replaces podman as the one thing a Linux host must have
+  installed.** It is in every distribution's repositories, and
+  `infra/hetzner-k3s` installs it from apt today. Pamir asks more of the
+  host itself: systemd, a recent kernel, cgroup v2 and a containerd
+  newer than some distributions package (docs/plans/pamir.md "What a
+  host must have"). `yaac engine install` checks each and says which is
+  missing.
 - **Lima would be a new dependency on a Mac in podman's place**, and the
   plan needs its krunkit VM type, which is experimental. Spike 2 decides,
   and the podman machine is the fallback.
@@ -681,8 +775,8 @@ How the mounts would map:
   and nowhere else.
 
 The socket contract was chosen to hold on a micro-VM too, so the proxy,
-Pamir's shim and streamd would be reused unchanged. Only how the two sockets
-cross the boundary differs:
+Pamir's netshim and streamd would be reused unchanged. Only how the two
+sockets cross the boundary differs:
 
 | | gVisor | Apple `container` |
 |---|---|---|
@@ -692,7 +786,7 @@ cross the boundary differs:
 
 The two sockets are mounted and published one by one, under a short path,
 because `sun_path` is about 104 bytes on macOS. The guest is a real Linux
-kernel, so the shim's loopback route and NAT rule are ordinary `ip` and
+kernel, so netshim's loopback route and NAT rule are ordinary `ip` and
 `iptables` commands.
 
 Spikes that decide whether to build it:
