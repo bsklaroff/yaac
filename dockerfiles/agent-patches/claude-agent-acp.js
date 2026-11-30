@@ -8,7 +8,7 @@
  * longer fit fails the install (`applyEdits`). Bump the patch's `revision`
  * in `@yaac/shared/tool-install` whenever its edits change.
  *
- * Three files of it are edited.
+ * Four files of it are edited.
  *
  * `idle-compaction.js`: the adapter compacts a session shortly before its
  * one-hour prompt cache expires (`IdleCompaction`). It reads whether to from
@@ -44,6 +44,14 @@
  * session's posture (docs/permission-modes.md).
  *
  * Goes once `session/new` takes a starting mode.
+ *
+ * `diff.js`: once an Edit or Write lands, the adapter replaces its diff with
+ * one per hunk of claude's patch, each side the hunk's lines joined by `\n`.
+ * A pane ignores one final `\n`, since a file's text and the other tools'
+ * hunks end their last line with one, so a joined hunk whose last line is
+ * blank loses that line. The patch ends each line of these hunks with `\n`.
+ *
+ * Goes once the adapter ends a hunk's lines as a file's text does.
  */
 
 import { applyEdits, patchFileFromArgv } from './apply-edits.js'
@@ -100,6 +108,18 @@ function yaacIdleCompaction() {
       insert: 'after',
       text: `            permissionMode: params._meta?.claudeCode?.options?.permissionMode,
 `,
+    },
+  ],
+  'diff.js': [
+    {
+      name: 'end each line of a hunk\'s old side',
+      anchor: 'oldText: oldText.join("\\n") || null,',
+      text: 'oldText: oldText.length > 0 ? oldText.map((line) => `${line}\\n`).join("") : null,',
+    },
+    {
+      name: 'end each line of a hunk\'s new side',
+      anchor: 'newText: newText.join("\\n"),',
+      text: 'newText: newText.map((line) => `${line}\\n`).join(""),',
     },
   ],
 }

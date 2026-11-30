@@ -55,6 +55,12 @@ that mapping cannot bring back.
   Restored, the turn does not show at all: the marker chains, through the
   prompt's attachments, to the end of the turn before, so the replay drops it
   rather than show that finished turn as stopped.
+- **Edits.** Live, a landed Edit or Write shows each changed hunk with three
+  lines of context, which the adapter builds from claude's PostToolUse hook.
+  The replay runs no hooks, so a restored Edit shows only the `old_string` it
+  replaced and its `new_string`, and a restored Write the whole new file. A
+  blank line that ends `new_string` does not show restored, since the pane
+  reads its final `\n` as ending the line before.
 - **Mid-turn messages.** claude keeps a message steered into a running turn as
   an ordinary user message, so it shows where claude took it, without the
   "Sent mid-turn" marker, and it ends the turn before it in the view.

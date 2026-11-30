@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { diffTextPair, parseDiffPart, splitDiff } from '#lib/diff'
+import { MAX_WORD_DIFF_LEN, WORD_DIFF_BUDGET, diffTextPair, parseDiffPart, splitDiff, wordChanges, type DiffLine } from '#lib/diff'
 
 const DIFF = [
   'diff --git a/src/app.ts b/src/app.ts',
@@ -147,5 +147,52 @@ describe('diffTextPair', () => {
     const lines = diffTextPair(big('a'), big('b'))
     expect(lines.filter((l) => l.kind === 'del').map((l) => l.text)).toEqual(big('a').split('\n'))
     expect(lines.filter((l) => l.kind === 'add').map((l) => l.text)).toEqual(big('b').split('\n'))
+  })
+})
+
+describe('wordChanges', () => {
+  const line = (kind: DiffLine['kind'], text: string): DiffLine => ({ kind, text, oldNo: null, newNo: null })
+  /** Each marked line's changed text, by index. */
+  const marked = (lines: DiffLine[]): Record<number, string[]> =>
+    Object.fromEntries([...wordChanges(lines)].map(([i, ranges]) => [i, ranges.map((r) => lines[i].text.slice(r.from, r.to))]))
+
+  it('marks the changed words of a removed line and its replacement, run against run in order', () => {
+    // The removed run is longer than the added one: the last removed line
+    // has no partner, and context lines are never marked.
+    const lines = [
+      line('context', '| api.sock | the management socket |'),
+      line('del', '| streams.sock | as the management socket: a host program |'),
+      line('del', 'let total = count + 1'),
+      line('del', 'an orphan line'),
+      line('add', '| streams.sock | as the management API: a host program |'),
+      line('add', 'let total = count + offset'),
+      line('context', 'unchanged'),
+      line('add', 'a pure insertion'),
+    ]
+    expect(marked(lines)).toEqual({ 1: ['socket'], 2: ['1'], 4: ['API'], 5: ['offset'] })
+  })
+
+  it('marks only the inserting side of a line that only grew', () => {
+    expect(marked([line('del', 'call(a)'), line('add', 'call(a, b)')])).toEqual({ 1: [', b'] })
+  })
+
+  it('leaves a rewrite unmarked, and lines too long to diff cheaply', () => {
+    expect(marked([line('del', 'const value = compute()'), line('add', 'return cached ?? fallback')])).toEqual({})
+    const long = 'x'.repeat(MAX_WORD_DIFF_LEN)
+    expect(marked([line('del', `${long}a`), line('add', `${long}b`)])).toEqual({})
+  })
+
+  it('stops marking once a call has diffed its budget of characters', () => {
+    const stem = 'word '.repeat(Math.floor((MAX_WORD_DIFF_LEN - 3) / 5))
+    const fit = Math.floor(WORD_DIFF_BUDGET / (2 * (stem.length + 3)))
+    const lines = [
+      ...Array.from({ length: fit + 1 }, () => line('del', `${stem}old`)),
+      ...Array.from({ length: fit + 1 }, () => line('add', `${stem}new`)),
+    ]
+    const marks = wordChanges(lines)
+    // Every pair within the budget is marked on both sides, and the next is not.
+    expect(marks.size).toBe(2 * fit)
+    expect(marks.has(fit)).toBe(false)
+    expect(marks.has(2 * fit + 1)).toBe(false)
   })
 })

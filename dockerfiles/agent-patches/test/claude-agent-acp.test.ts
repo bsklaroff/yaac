@@ -168,4 +168,34 @@ describe('patchClaudeAgentAcp', () => {
     expect(await modeAsked(path.join(dist, 'v1', 'acp-agent.js'))).toBeUndefined()
     expect(await modeAsked(path.join(dir, 'patched.mjs'))).toBe('bypassPermissions')
   })
+
+  it('ends every line of a landed edit\'s hunks, so a blank last line survives', async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yaac-claude-acp-patch-'))
+    const dist = path.join(fs.realpathSync(ADAPTER), 'dist')
+    fs.symlinkSync(path.resolve(dist, '../../..'), path.join(dir, 'node_modules'))
+    const source = fs.readFileSync(path.join(dist, 'diff.js'), 'utf8')
+    const patched = patchClaudeAgentAcp(source, 'diff.js')
+    expect(patchClaudeAgentAcp(patched, 'diff.js')).toBe(patched)
+    fs.writeFileSync(path.join(dir, 'patched.mjs'), patched.replaceAll('from "./', `from "${pathToFileURL(dist).href}/`))
+
+    // Two hunks of one PostToolUse response: the first ends in a blank
+    // context line, the second adds a blank line last and replaces a lone
+    // blank line, which the release drops to a "new file".
+    const response = {
+      filePath: '/w/a.md',
+      structuredPatch: [
+        { oldStart: 1, oldLines: 3, newStart: 1, newLines: 3, lines: ['-old', '+new', ' ctx', ' '] },
+        { oldStart: 9, oldLines: 1, newStart: 9, newLines: 2, lines: ['-', '+x', '+'] },
+      ],
+    }
+    const diffs = async (file: string): Promise<unknown> => {
+      const { toolUpdateFromDiffToolResponse } = await import(pathToFileURL(file).href) as {
+        toolUpdateFromDiffToolResponse: (response: object) => { content: unknown }
+      }
+      return toolUpdateFromDiffToolResponse(response).content
+    }
+    const diff = (oldText: string | null, newText: string): object => ({ type: 'diff', path: '/w/a.md', oldText, newText })
+    expect(await diffs(path.join(dist, 'diff.js'))).toEqual([diff('old\nctx\n', 'new\nctx\n'), diff(null, 'x\n')])
+    expect(await diffs(path.join(dir, 'patched.mjs'))).toEqual([diff('old\nctx\n\n', 'new\nctx\n\n'), diff('\n', 'x\n\n')])
+  })
 })

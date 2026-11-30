@@ -336,6 +336,32 @@ describe('WorkspaceFiles changes, at scale', () => {
     expect(screen.queryByText('needle1')).toBeNull()
   })
 
+  // A diff mounts in 200-line chunks, but its words are paired over the
+  // whole file: here the removed run starts on chunk 0's last line, and each
+  // added line is still marked against its own removed line.
+  it('marks the changed words of a run that a chunk edge cuts', async () => {
+    const lines = [
+      ...Array.from({ length: 198 }, (_, i) => ` line ${String(i)}`),
+      '-import { alpha } from "./alpha"',
+      '-import { beta } from "./beta"',
+      '+import { alpha } from "./alpha-v2"',
+      '+import { beta } from "./beta-v2"',
+    ]
+    server.route(CHANGES, reply({
+      ...PAYLOAD,
+      files: [{
+        path: 'imports.ts', status: 'modified', additions: 2, deletions: 2, binary: false,
+        stages: { modified: { additions: 2, deletions: 2 } },
+      }],
+      diff: `diff --git a/imports.ts b/imports.ts\n--- a/imports.ts\n+++ b/imports.ts\n@@ -1,200 +1,200 @@\n${lines.join('\n')}`,
+    }))
+    useUiStore.getState().setPaneView(CHANGES_VIEW, { openDiffs: ['imports.ts'] })
+    renderChanges()
+    // The word tints are the only 0.4-alpha backgrounds.
+    const marked = (): string[] => [...document.querySelectorAll('[class*="/0.4)]"]')].map((e) => e.textContent ?? '')
+    await waitFor(() => expect(marked()).toEqual(['-v2', '-v2']))
+  })
+
   // Past the poll's cap, a file the body left out loads its part once its
   // diff comes near the screen, in one batch with the others, and the end
   // of a part the cap cut loads the rest; both name the reading they
