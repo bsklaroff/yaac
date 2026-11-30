@@ -1,0 +1,19 @@
+[package]
+name = "pamir-node-spike"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+containerd-client = "*"
+tokio = { version = "1", features = ["full"] }
+prost = "*"
+prost-types = "*"
+serde_json = "1"
+anyhow = "1"
+sha2 = "0.10"
+libc = "0.2"
+tonic = "0.14"
+tokio-stream = "0.1"
+
+[profile.release]
+strip = true

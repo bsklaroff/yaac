@@ -1,0 +1,16 @@
+[Unit]
+Description=Pamir floor namespace (stand-in for pamird floor-init)
+# Early, like a socket: the relay's socket unit is ordered after it and
+# before sockets.target, so this must not wait for basic.target.
+DefaultDependencies=no
+After=local-fs.target
+Before=sockets.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/pamir-floor-init
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,16 @@
+#!/bin/sh
+# Spike 27's stand-in for `pamird floor-init`: make and pin the floor's
+# network namespace at /run/pamir/floor (once), bring up its loopback and
+# give it the resolver's address there.
+set -e
+mkdir -p /run/pamir
+# a private mount for the pin, as `ip netns` keeps /run/netns
+mountpoint -q /run/pamir || { mount --bind /run/pamir /run/pamir; mount --make-private /run/pamir; }
+if ! nsenter --net=/run/pamir/floor true 2>/dev/null; then
+  touch /run/pamir/floor
+  unshare --net=/run/pamir/floor true
+  echo "floor-init: made the floor's namespace"
+fi
+nsenter --net=/run/pamir/floor ip link set lo up
+nsenter --net=/run/pamir/floor ip addr replace 10.250.0.1/32 dev lo
+echo "floor-init: resolver address 10.250.0.1/32 on the floor's lo"

@@ -155,8 +155,9 @@ function frontendSyntax(files, { ignores = [], autoSelect = true, raw = true } =
 
 export default tseslint.config(
   // The agent patches are plain JS outside the tsconfig projects; their
-  // vitest project (unit:agent-patches) checks them instead.
-  { ignores: ['dist', '.yaac-dev*', 'dist-test', 'packages/*/dist', 'packages/desktop/dist-app', 'packages/desktop/staging', 'dockerfiles/agent-patches'] },
+  // vitest project (unit:agent-patches) checks them instead. Pamir's
+  // spikes are kept to read, and belong to no project.
+  { ignores: ['dist', '.yaac-dev*', 'dist-test', 'packages/*/dist', 'packages/desktop/dist-app', 'packages/desktop/staging', 'dockerfiles/agent-patches', 'docs/plans/pamir-spikes'] },
   {
     extends: [
       ...tseslint.configs.recommendedTypeChecked,

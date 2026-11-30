@@ -1,0 +1,70 @@
+// Spike 31: a stand-in for Pamir's API, enough of it to carry a unary call,
+// a watch, an exec, a large listing and an echo for measurements.
+syntax = "proto3";
+package pamir.v1;
+
+service Pamir {
+  // Who the stand-in thinks is calling (the stamp's pod, or SO_PEERCRED).
+  rpc WhoAmI(WhoAmIRequest) returns (WhoAmIResponse);
+  // Every pod of a namespace.
+  rpc ListPods(ListPodsRequest) returns (ListPodsResponse);
+  // The same, one pod to a message, ending with the listing's version.
+  rpc ListPodsStream(ListPodsRequest) returns (stream PodListItem);
+  // Events as they happen; the stand-in makes one every interval_ms (0: none).
+  rpc Watch(WatchRequest) returns (stream Event);
+  // A command in a pod's container: the first message starts it.
+  rpc Exec(stream ExecInput) returns (stream ExecOutput);
+  // Bytes back as they come, for measuring gRPC's own cost.
+  rpc Echo(stream Chunk) returns (stream Chunk);
+}
+
+message WhoAmIRequest {}
+message WhoAmIResponse { string caller = 1; string connection = 2; }
+
+message ListPodsRequest { string namespace = 1; int32 count = 2; }
+message ListPodsResponse { repeated Pod pods = 1; }
+message PodListItem { oneof item { Pod pod = 1; string version = 2; } }
+message Pod {
+  string namespace = 1;
+  string id = 2;
+  map<string, string> labels = 3;
+  repeated Container containers = 4;
+  string phase = 5;
+  int64 started_unix = 6;
+  repeated Socket sockets = 7;
+  repeated Import imports = 8;
+}
+message Container {
+  string name = 1;
+  string image = 2;
+  repeated string args = 3;
+  repeated string env = 4;
+  repeated Mount mounts = 5;
+  int64 memory_bytes = 6;
+}
+message Mount { string source = 1; string destination = 2; bool readonly = 3; }
+message Socket { string name = 1; repeated string callers = 2; }
+message Import { string name = 1; string pod = 2; string socket = 3; }
+
+message WatchRequest { string namespace = 1; int32 interval_ms = 2; }
+message Event { int64 seq = 1; int64 sent_unix_nanos = 2; string kind = 3; string pod = 4; }
+
+message ExecInput {
+  oneof msg {
+    ExecStart start = 1;
+    bytes input = 2;
+    TerminalSize resize = 3;
+    bool end_of_input = 4;
+  }
+}
+message ExecStart { string pod = 1; string container = 2; repeated string argv = 3; bool tty = 4; TerminalSize size = 5; }
+message TerminalSize { uint32 rows = 1; uint32 cols = 2; }
+message ExecOutput {
+  oneof msg {
+    bytes stdout = 1;
+    bytes stderr = 2;
+    int32 exit_status = 3;
+  }
+}
+
+message Chunk { bytes data = 1; }
