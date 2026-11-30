@@ -5,8 +5,8 @@ docs/plans/pamir-multi-node.md record: each spike's report, the code
 the spikes shared, and a few of their files that the plan describes and
 does not hold. It is for whoever builds Pamir, to read and to test
 against. It is evidence and not a start on the code: the spikes take
-shortcuts the plan replaces, such as running `ip` and `nft` where pamird
-is to speak netlink.
+shortcuts the plan replaces, such as running `ip`, and `nft` for a pod's
+own rule, where pamird is to speak netlink.
 
 Everything ran on one machine (x86-64, Linux 7.0), most of it in a
 privileged container with a containerd of its own. The scripts name
@@ -29,6 +29,10 @@ the plan's numbering:
 | 23, 24, 25, 26 | `r14`, `r16`, `r13`, `r17` |
 | 27 to 38 | the report of the same number; 31 also has `r31b` and `r31c`, and 32 and 33 share theirs |
 | 39, 40, 41 | `r40`, `r41`, `r39` |
+| 42 | `r42` |
+| 43 | `r43` |
+| 44 | `r44` |
+| 45 | `r45` |
 | Several machines, spike 1 | `r15` |
 
 ## Code
@@ -53,6 +57,10 @@ the plan's numbering:
 | `r32/full.sh` | a container that hangs when its output cannot be written |
 | `r38/many.sh` | a running container stopped by another's many-layered image, on an older gVisor |
 | `r40/run.sh`, `r40/inside.sh` | an old systemd binding the relay's sockets in the host's namespace |
+| `r42/ipv6.sh` | IPv6 crossing the floor's table once forwarding for it is on |
+| `r43/run.sh` with `parts345.sh` | a gVisor pod's whole sandbox killed when it crosses a host process limit, and `fork` refused inside by `RLIMIT_NPROC` |
+| `r45/race.sh` with an `ORDER=` knob | a control connection missed when either end dials or looks before it is in place |
+| `r45/flood2.sh` | a pod saturating the relay by connecting to its `control.sock` in a loop |
 | `r33/send3.py` with `envoy.yaml`, `haproxy.cfg` | what a stock proxy reads of a stamp |
 | `r36/mon.py`, `r37/follow.py` | nftables' events as they arrive, and a log followed across its files |
 

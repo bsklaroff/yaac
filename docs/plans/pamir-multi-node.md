@@ -22,8 +22,38 @@ reaches a pod.
 **One control node, and no consensus.** yaac already has one server, one
 database and one proxy on one machine. Pamir's control half sits there,
 in the pamird that also runs that machine's pods, and may be a single
-point too, as long as losing it stops no pod and it can rebuild
-what it knows from the nodes, which keep their pods' specs.
+point too, as long as its being down stops no pod. A node keeps its
+own pods' records and runs them with the control node out of reach (docs/plans/pamir.md "A node is the record of its
+pods, and the control half of what was asked").
+
+**The control half's database is what several machines add most to.**
+On one machine it holds Pamir's config and each dynamic pod's spec and
+placement. Here it also holds the node list and every join token, spent
+or not, and a placement names a node.
+
+- **A placement is committed before its node is asked to start the
+  pod.** A pod id runs in at most one place, and a node that cannot be
+  reached cannot be asked what it runs. A control half that restarted
+  while a node was cut off, and knew its pods only from the nodes, would
+  let one of that node's ids start elsewhere. With the placement in its
+  own database it holds the id until the node is fenced or declared
+  dead ("A pod id runs in at most one place").
+- **A node's connection made again is a comparison**, the one a single
+  machine makes when pamird starts (docs/plans/pamir.md "The two halves
+  agree by comparing, whenever they meet"), with one row more: a pod the
+  node has, which the control half has since placed elsewhere, is
+  stopped there before anything of it is carried.
+- **The keys are not in it.** The control half's private keys are files
+  of root's, so a copy of the database is not a copy of them. The
+  database still holds every pod's spec, and a copy of it is kept as
+  one of a secret.
+- **It is the one thing here to keep a copy of.** Nothing in it is taken
+  again from the nodes: a pod the control half has no record of is
+  stopped (docs/plans/pamir.md "An empty control database is nothing
+  asked for"). So a control node that starts on an empty database
+  stops every pod on every node that reaches it, and one put back from
+  an older copy stops every pod started since that copy. Without the
+  node list every worker also joins again.
 
 **The same programs, and pamird's two halves.** Every machine runs the
 same pamird and relay (docs/plans/pamir.md "Three programs"), and its
@@ -71,7 +101,7 @@ its root secret, its expiry dates or its dependence on clocks:
 | Join material | the control half's address, a join token (a random secret good for one join), and the fingerprint of the certificate its join listener shows | the first-boot user data of the one machine the token was made for | becoming that worker node, nothing else |
 | A node's key | a WireGuard key pair made on the node, whose private key never leaves it | each node, root only | being that node's end of the tunnel, its address there, and so speaking for the pods placed on it |
 | The control half's keys | its WireGuard key pair, and the key of its join listener | the control node, root only | being the control half to every node |
-| The node list | each node's name, public key and tunnel address | the control half | the one record of which nodes may connect |
+| The node list | each node's name, public key and tunnel address | the control half, in its database | the one record of which nodes may connect |
 | The cloud's token | what the cloud's API takes to create and delete servers and disks | the provider, a program of its own ("Providers"), and nothing else | growing, shrinking and fencing the fleet |
 
 At join the node makes its key pair and sends the token and its public
@@ -79,7 +109,9 @@ key in one request to the control half's join listener, over HTTPS whose
 certificate it checks against the fingerprint, so no impostor can enroll
 it. The control half adds the key to the node list with a tunnel address
 of its own, and answers with that address and its own tunnel key. That
-request is the only thing ever sent outside the tunnel.
+request is the only thing Pamir ever sends outside the tunnel. The
+shared filesystem's own traffic is another matter, and not settled
+("Not planned, for now").
 
 - **Removing a node** removes its key, and the kernel then takes nothing
   from it, so it can open nothing more. The kernel ends nothing that was
@@ -199,7 +231,9 @@ through the control node costs yaac little, since its proxy, server and
 site router are there already.
 
 Each node renders its own floor from Pamir's config and its own
-settings. Its `nodeaddrs` set, which on one machine holds the host's own
+settings. It keeps the last of that config it was sent in its
+`worker.db`, so a node that boots with the control node out of reach still
+has its floor and starts its static pods. Its `nodeaddrs` set, which on one machine holds the host's own
 addresses (docs/plans/pamir.md "The floor has a network namespace of its
 own"), gains every other node's, public ones included, which no host's
 `input` rule covers. The control half sends them to each node and
@@ -454,6 +488,33 @@ there.
   for each carried one, between keys pinned the same way, encrypted in
   the kernel so that it can still be spliced. It would also serve a
   network that passes no UDP.
+- **A second control node.** One control node with one database is the
+  plan. A standby that takes over needs that database copied as it
+  changes, which SQLite's own tools do with nothing changed in pamird,
+  and a rule that two control halves never act at once. Several that
+  act at once need the database behind a consensus protocol (rqlite and
+  dqlite put one under SQLite). Neither is designed. It is worth less
+  than it looks while yaac's server, database and proxy are one each on
+  that same machine.
+- **What carries the shared filesystem.** A worker mounts the control
+  node's export, and the tunnel's namespace is one only pamird and the
+  relay open sockets in. Whether that mount is made inside the tunnel's
+  namespace, crosses the private network under `AUTH_SYS` as it does
+  today, or is encrypted itself (RPC with TLS) is to be decided here,
+  and with it whether a worker's root is trusted with the export by
+  where it sits or by a key.
+- **What tells one pamird that the other is gone.** On one machine a
+  caller sets no ping, since every end of a connection is a process on
+  one kernel and a process that dies closes its sockets
+  (docs/plans/pamir.md "What the connection costs, and what a caller
+  sets"). Between machines a far end can go without a word, as a
+  removed node's connections showed (spike 1). The link between pamirds
+  needs a keepalive of its own, and its interval is how soon a node is
+  reported as unknown. Neither is set.
+- **What drives the two things this plan does "periodically".** A node
+  replaces its own key, and a worker's store is pruned of images "long
+  unused". Neither says how often, or whether a timer or an event
+  starts it.
 - **How far apart the control half's and a node's versions may be.**
 - **How long a start waits for a provider that is down.** It is answered
   as still waiting ("Providers"), with no limit set.

@@ -291,54 +291,186 @@ fn name_imports(pod: &Value) -> Vec<(String, String)> {
         .map(|i| (i["name"].as_str().unwrap().to_string(), i["socket"].as_str().unwrap().to_string())).collect()
 }
 
+fn ctrl_mode() -> &'static str {
+    static M: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    M.get_or_init(|| std::env::var("CTRL").unwrap_or_else(|_| "retry".into()))
+}
+fn ts() -> u128 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() }
+
+/// control.sock (CTRL=retry and a): netshim's dial of the relay.
 fn serve_control(key: String, pod: Value, pods: Pods, controls: Controls) -> std::io::Result<JoinHandle<()>> {
     let l = bind(&Path::new(pod["sockdir"].as_str().unwrap()).join("control.sock"))?;
     Ok(tokio::task::spawn_local(async move {
         loop {
-            let Ok((mut c, _)) = l.accept().await else { continue };
-            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-            // A netshim that connects is sent each import's whole list once.
-            for (name, sock) in name_imports(&pod) {
-                let line = serde_json::json!({"import": name, "pods": targets(&pod, &sock, &pods.borrow())}).to_string() + "\n";
-                let _ = tx.send(line);
-            }
-            controls.borrow_mut().entry(key.clone()).or_default().push(tx);
-            let (r, mut w) = c.into_split();
-            tokio::task::spawn_local(async move {
-                while let Some(line) = rx.recv().await {
-                    if w.write_all(line.as_bytes()).await.is_err() {
-                        break;
-                    }
-                }
-            });
-            // netshim's reports of its pod's path sockets
-            let k = key.clone();
-            tokio::task::spawn_local(async move {
-                use tokio::io::AsyncBufReadExt;
-                let mut lines = tokio::io::BufReader::new(r).lines();
-                while let Ok(Some(l)) = lines.next_line().await {
-                    let Ok(v) = serde_json::from_str::<Value>(&l) else { continue };
-                    if v["names_full"].is_number() {
-                        let n = NAMES_FULL.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                        eprintln!("relay: {k}: netshim gave a name no address (names full); {n} so far");
-                        continue;
-                    }
-                    let (name, on) = match (v["bound"].as_str(), v["unbound"].as_str()) {
-                        (Some(n), _) => (n.to_string(), true),
-                        (_, Some(n)) => (n.to_string(), false),
-                        _ => continue,
-                    };
-                    let changed = BOUND.with(|b| { let mut b = b.borrow_mut(); let set = b.entry(k.clone()).or_default(); if on { set.insert(name) } else { set.remove(&name) } });
-                    if changed {
-                        CHANGED.with(|c| c.borrow_mut().insert(k.clone()));
-                        WAKE.with(|w| w.notify_one());
-                    }
-                }
-                // The connection dropped (netshim restarting, or gone): its
-                // last report stands until it reconnects and reports again.
-            });
+            let Ok((c, _)) = l.accept().await else { continue };
+            attach_control(key.clone(), pod.clone(), pods.clone(), controls.clone(), c, "accept");
         }
     }))
+}
+
+thread_local! {
+    /// Pods with a dial of their ingress.sock in flight (CTRL=a and b).
+    static DIALING: RefCell<std::collections::HashSet<String>> = RefCell::new(Default::default());
+    /// SETTLE=1 (CTRL=a and b): after the relay's start, the pods whose
+    /// dial is in flight or whose netshim has not yet reported; importers are
+    /// sent their lists only once it is empty or SETTLE_MS (500) has passed,
+    /// so a restart does not first send each importer an empty list.
+    static SETTLING: RefCell<Option<std::collections::HashSet<String>>> = RefCell::new(None);
+}
+fn settling() -> bool { SETTLING.with(|s| s.borrow().is_some()) }
+fn settled_one(key: &str) {
+    let empty = SETTLING.with(|s| { let mut s = s.borrow_mut(); s.as_mut().map(|p| { p.remove(key); p.is_empty() }).unwrap_or(false) });
+    if empty { WAKE.with(|w| w.notify_one()); }
+}
+
+/// CTRL=a and b: the relay's dial of a pod's ingress.sock, with a header
+/// saying "control". Done on its own task: a netshim that is hung or never
+/// accepts holds only that task. CTRL=b then writes "netshim ready" into the
+/// pod's status file.
+fn dial_control(key: String, pod: Value, pods: Pods, controls: Controls, why: &'static str) {
+    if DIALING.with(|d| !d.borrow_mut().insert(key.clone())) { return; }
+    tokio::task::spawn_local(async move {
+        let path = Path::new(pod["sockdir"].as_str().unwrap()).join("ingress.sock");
+        let r = async {
+            let mut c = connect_nofollow(&path).await?;
+            let h = Header { src: None, dst: None, tlvs: vec![(TLV_KIND, b"control".to_vec())] };
+            c.write_all(&h.encode()).await?;
+            Ok::<UnixStream, std::io::Error>(c)
+        }.await;
+        DIALING.with(|d| d.borrow_mut().remove(&key));
+        match r {
+            Ok(c) => {
+                // the pod may have gone while the dial was in flight
+                if !pods.borrow().contains_key(&key) { return; }
+                attach_control(key.clone(), pod.clone(), pods, controls, c, why);
+                if ctrl_mode() == "b" { status(&pod, "applied", None, true); }
+            }
+            Err(e) => { eprintln!("relay: {key}: no control dial ({why}): {e} {}", ts()); settled_one(&key); }
+        }
+    });
+}
+
+/// A control connection from either end: push each import's whole list,
+/// then deltas; read netshim's reports of its path sockets.
+fn attach_control(key: String, pod: Value, pods: Pods, controls: Controls, c: UnixStream, via: &str) {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    if let Ok(t) = std::env::var("TRIAL") { let _ = tx.send(serde_json::json!({"trial": t}).to_string() + "\n"); }
+    if !settling() {
+        for (name, sock) in name_imports(&pod) {
+            let line = serde_json::json!({"import": name, "pods": targets(&pod, &sock, &pods.borrow())}).to_string() + "\n";
+            let _ = tx.send(line);
+        }
+    }
+    controls.borrow_mut().entry(key.clone()).or_default().push(tx);
+    eprintln!("relay: ctl {key} up via {via} {}", ts());
+    let (r, mut w) = c.into_split();
+    tokio::task::spawn_local(async move {
+        while let Some(line) = rx.recv().await {
+            if w.write_all(line.as_bytes()).await.is_err() {
+                break;
+            }
+        }
+    });
+    // netshim's reports of its pod's path sockets
+    let k = key.clone();
+    tokio::task::spawn_local(async move {
+        use tokio::io::AsyncBufReadExt;
+        let mut lines = tokio::io::BufReader::new(r).lines();
+        while let Ok(Some(l)) = lines.next_line().await {
+            let Ok(v) = serde_json::from_str::<Value>(&l) else { continue };
+            if v["names_full"].is_number() {
+                let n = NAMES_FULL.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                eprintln!("relay: {k}: netshim gave a name no address (names full); {n} so far");
+                continue;
+            }
+            let changed = if let Some(all) = v["bound_all"].as_array() {
+                // a new connection's whole set replaces what was reported before
+                let set: std::collections::BTreeSet<String> = all.iter().filter_map(|x| x.as_str().map(String::from)).collect();
+                if std::env::var("TRIAL").is_ok() || std::env::var("LOGBOUND").is_ok() { eprintln!("relay: bound {k} {:?} {}", set, ts()); }
+                let ch = BOUND.with(|b| { let mut b = b.borrow_mut(); let old = b.insert(k.clone(), set.clone()); old.as_ref() != Some(&set) });
+                settled_one(&k);
+                ch
+            } else {
+                let (name, on) = match (v["bound"].as_str(), v["unbound"].as_str()) {
+                    (Some(n), _) => (n.to_string(), true),
+                    (_, Some(n)) => (n.to_string(), false),
+                    _ => continue,
+                };
+                BOUND.with(|b| { let mut b = b.borrow_mut(); let set = b.entry(k.clone()).or_default(); if on { set.insert(name) } else { set.remove(&name) } })
+            };
+            if changed {
+                CHANGED.with(|c| c.borrow_mut().insert(k.clone()));
+                WAKE.with(|w| w.notify_one());
+            }
+        }
+        // The connection dropped (netshim restarting, or gone): its
+        // last report stands until it connects again and reports again.
+        eprintln!("relay: ctl {k} down {}", ts());
+    });
+}
+
+/// The addition to spike 45: STATUS=<dir> makes the relay write one status
+/// file per pod, `<dir>/<ns>-<id>`, written under another name and renamed:
+/// the start token from the pod's file, "applied" or "failed" with why, and
+/// under CTRL=b whether netshim is ready (its control connection made).
+fn status(pod: &Value, state: &str, why: Option<&str>, netshim: bool) {
+    let Ok(dir) = std::env::var("STATUS") else { return };
+    let name = format!("{}-{}", pod["ns"].as_str().unwrap_or(""), pod["id"].as_str().unwrap_or(""));
+    let mut v = serde_json::json!({"start": pod["start"], "state": state});
+    if let Some(w) = why { v["why"] = w.into(); }
+    if netshim { v["netshim"] = "ready".into(); }
+    let tmp = format!("{dir}/.{name}.tmp");
+    if std::fs::write(&tmp, v.to_string()).is_ok() { let _ = std::fs::rename(&tmp, format!("{dir}/{name}")); }
+}
+fn status_gone(key: &str) {
+    let Ok(dir) = std::env::var("STATUS") else { return };
+    let _ = std::fs::remove_file(format!("{dir}/{}", key.replacen('/', "-", 1)));
+}
+
+/// CTRL=b: one inotify instance, apart from the pod files' own, with a watch
+/// on each pod's socket directory for ingress.sock renamed into place.
+struct IngressWatch { fd: tokio::io::unix::AsyncFd<OwnedFd>, by_wd: HashMap<i32, String>, wd_of: HashMap<String, i32> }
+impl IngressWatch {
+    fn new() -> IngressWatch {
+        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        IngressWatch { fd: tokio::io::unix::AsyncFd::new(unsafe { OwnedFd::from_raw_fd(fd) }).unwrap(), by_wd: HashMap::new(), wd_of: HashMap::new() }
+    }
+    fn add(&mut self, key: &str, dir: &str) {
+        let c = std::ffi::CString::new(dir).unwrap();
+        let wd = unsafe { libc::inotify_add_watch(self.fd.as_raw_fd(), c.as_ptr(), libc::IN_MOVED_TO | libc::IN_CREATE) };
+        if wd < 0 { eprintln!("relay: {key}: watch {dir}: {}", std::io::Error::last_os_error()); return; }
+        self.by_wd.insert(wd, key.to_string());
+        self.wd_of.insert(key.to_string(), wd);
+    }
+    fn remove(&mut self, key: &str) {
+        if let Some(wd) = self.wd_of.remove(key) {
+            self.by_wd.remove(&wd);
+            unsafe { libc::inotify_rm_watch(self.fd.as_raw_fd(), wd) };
+        }
+    }
+    /// The pods whose ingress.sock appeared, each once; None on an overflow.
+    fn drain(&self, events: &mut u64) -> Option<std::collections::BTreeSet<String>> {
+        let mut out = std::collections::BTreeSet::new();
+        let mut over = false;
+        let mut buf = [0u8; 65536];
+        loop {
+            let n = unsafe { libc::read(self.fd.as_raw_fd(), buf.as_mut_ptr() as *mut _, buf.len()) };
+            if n <= 0 { break; }
+            let mut off = 0usize;
+            while off + 16 <= n as usize {
+                let wd = i32::from_ne_bytes(buf[off..off + 4].try_into().unwrap());
+                let mask = u32::from_ne_bytes(buf[off + 4..off + 8].try_into().unwrap());
+                let len = u32::from_ne_bytes(buf[off + 12..off + 16].try_into().unwrap()) as usize;
+                *events += 1;
+                if mask & libc::IN_Q_OVERFLOW != 0 { over = true; }
+                if &buf[off + 16..off + 16 + len.min(12)] == b"ingress.sock" && (len == 12 || buf[off + 16 + 12] == 0) {
+                    if let Some(k) = self.by_wd.get(&wd) { out.insert(k.clone()); }
+                }
+                off += 16 + len;
+            }
+        }
+        if over { None } else { Some(out) }
+    }
 }
 
 fn send(controls: &Controls, key: &str, line: String) {
@@ -351,6 +483,7 @@ fn send(controls: &Controls, key: &str, line: String) {
 /// added or removed. `changed` names the pods whose files changed this wake
 /// (None: everything, after a full read).
 fn push_deltas(pods: &HashMap<String, Value>, controls: &Controls, last: &mut Sets, changed: Option<&std::collections::BTreeSet<String>>) {
+    if settling() { return; }
     let importers: Vec<(String, Value)> = pods.iter().filter(|(_, v)| !name_imports(v).is_empty()).map(|(k, v)| (k.clone(), v.clone())).collect();
     last.retain(|(k, _), _| pods.contains_key(k));
     for (key, pod) in importers {
@@ -559,6 +692,12 @@ async fn main() {
         // file name -> (pod key, raw contents)
         let mut files: HashMap<String, (String, String)> = HashMap::new();
         let watch = watch_dir(&dir);
+        let mut iw = if ctrl_mode() == "b" { Some(IngressWatch::new()) } else { None };
+        let mut iw_events = 0u64;
+        eprintln!("relay: start CTRL={} {}", ctrl_mode(), ts());
+        let settle_on = ctrl_mode() != "retry" && std::env::var("SETTLE").is_ok();
+        if settle_on { SETTLING.with(|s| *s.borrow_mut() = Some(Default::default())); }
+        let settle_until = tokio::time::Instant::now() + Duration::from_millis(std::env::var("SETTLE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(500));
         let named = std::env::var("READ").map(|v| v == "named").unwrap_or(false);
         let timing = std::env::var("TIMING").is_ok();
         let mut full = true;
@@ -622,6 +761,8 @@ async fn main() {
                     pamir_net_spike::logs::stop(&old.into_iter().filter(|f| !new.contains(f)).collect::<Vec<_>>());
                     hs.iter().for_each(|h| h.abort());
                     controls.borrow_mut().remove(&k);
+                    if let Some(w) = iw.as_mut() { w.remove(&k); }
+                    if want.is_none() { status_gone(&k); }
                     last.retain(|(pk, _), _| pk != &k);
                     if !timing { eprintln!("relay: dropped {k}"); }
                 }
@@ -629,18 +770,60 @@ async fn main() {
                 let v = pods.borrow().get(&k).cloned().unwrap();
                 if !here(&v) { tasks.insert(k.clone(), (raw, Vec::new())); continue; }
                 let mut hs = Vec::new();
-                match serve_egress(v.clone(), pods.clone()) { Ok(h) => hs.push(h), Err(e) => { eprintln!("relay: {k}: {e}"); continue; } }
-                for imp in v["imports"].as_array().into_iter().flatten() {
-                    if let Ok(h) = serve_import(v.clone(), imp.clone(), pods.clone()) { hs.push(h); }
+                let applied = (|| -> Result<(), String> {
+                    let sd = v["sockdir"].as_str().unwrap_or("");
+                    hs.push(serve_egress(v.clone(), pods.clone()).map_err(|e| format!("bind {sd}/egress.sock: {e}"))?);
+                    for imp in v["imports"].as_array().into_iter().flatten() {
+                        hs.push(serve_import(v.clone(), imp.clone(), pods.clone()).map_err(|e| format!("bind {sd}/import-{}.sock: {e}", imp["name"].as_str().unwrap_or("")))?);
+                    }
+                    if ctrl_mode() != "b" {
+                        hs.push(serve_control(k.clone(), v.clone(), pods.clone(), controls.clone()).map_err(|e| format!("bind {sd}/control.sock: {e}"))?);
+                    }
+                    Ok(())
+                })();
+                if let Err(why) = applied {
+                    eprintln!("relay: {k}: cannot apply: {why}");
+                    hs.iter().for_each(|h| h.abort());
+                    status(&v, "failed", Some(&why), false);
+                    tasks.insert(k.clone(), (raw, Vec::new()));
+                    continue;
                 }
-                if let Ok(h) = serve_control(k.clone(), v.clone(), pods.clone(), controls.clone()) { hs.push(h); }
                 for (name, fifo, dir, cap) in pamir_net_spike::logs::of_pod(&v) { pamir_net_spike::logs::start(&name, &fifo, &dir, cap); }
+                // CTRL=b: the watch goes on before the look, so a netshim
+                // renaming ingress.sock in between is seen by one or the other.
+                // Spike 45's negative control: ORDER=look-first looks for
+                // ingress.sock, waits RACE_DELAY_US, then adds the watch.
+                let look_first = std::env::var("ORDER").map(|v| v == "look-first").unwrap_or(false);
+                let there = look_first && Path::new(v["sockdir"].as_str().unwrap_or("")).join("ingress.sock").exists();
+                if look_first {
+                    let us: u64 = std::env::var("RACE_DELAY_US").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+                    std::thread::sleep(Duration::from_micros(us));
+                }
+                if let Some(w) = iw.as_mut() { w.add(&k, v["sockdir"].as_str().unwrap_or("")); }
+                status(&v, "applied", None, false);
+                if ctrl_mode() != "retry" && (!look_first || there) {
+                    SETTLING.with(|st| if let Some(p) = st.borrow_mut().as_mut() { p.insert(k.clone()); });
+                    dial_control(k.clone(), v.clone(), pods.clone(), controls.clone(), "take");
+                }
                 if !timing { eprintln!("relay: took {k}"); }
                 tasks.insert(k.clone(), (raw, hs));
             }
             let t_apply = t0.elapsed();
             changed.extend(std::mem::take(&mut bound_changed));
-            push_deltas(&pods.borrow(), &controls, &mut last, if full || !named { None } else { Some(&changed) });
+            let done = settling() && (SETTLING.with(|s| s.borrow().as_ref().unwrap().is_empty()) || tokio::time::Instant::now() >= settle_until);
+            if done {
+                let left = SETTLING.with(|s| s.borrow_mut().take().map(|p| p.len()).unwrap_or(0));
+                // each connected importer gets its whole list, as on a connect
+                for (key, pod) in pods.borrow().iter() {
+                    for (name, sock) in name_imports(pod) {
+                        let want = targets(pod, &sock, &pods.borrow());
+                        send(&controls, key, serde_json::json!({"import": name, "pods": want}).to_string() + "\n");
+                        last.insert((key.clone(), name.clone()), want.into_iter().collect());
+                    }
+                }
+                eprintln!("relay: settled ({left} pods unheard) {}", ts());
+            }
+            push_deltas(&pods.borrow(), &controls, &mut last, if full || !named || done { None } else { Some(&changed) });
             if timing {
                 eprintln!("wake: {} files read, read {} us, apply {} us, push {} us, total {} us{}", nread, t_read.as_micros(), (t_apply - t_read).as_micros(),
                     (t0.elapsed() - t_apply).as_micros(), t0.elapsed().as_micros(), if full { " (full)" } else { "" });
@@ -652,6 +835,27 @@ async fn main() {
             let r = tokio::select! {
                 r = watch.readable() => Some(r),
                 _ = wake.notified() => None,
+                _ = tokio::time::sleep_until(settle_until), if settling() => None,
+                g = async { iw.as_ref().unwrap().fd.readable().await }, if iw.is_some() => {
+                    let t1 = std::time::Instant::now();
+                    let mut g = g.unwrap();
+                    let w = iw.as_ref().unwrap();
+                    let before = iw_events;
+                    let got = w.drain(&mut iw_events);
+                    g.clear_ready();
+                    // an overflow: every pod with no control connection is looked at
+                    let keys: Vec<String> = match got {
+                        Some(ks) => ks.into_iter().collect(),
+                        None => { eprintln!("relay: ingress watch overflowed {}", ts()); pods.borrow().keys().filter(|k| !controls.borrow().get(*k).is_some_and(|v| v.iter().any(|t| !t.is_closed()))).cloned().collect() }
+                    };
+                    for k in &keys {
+                        let Some(v) = pods.borrow().get(k).cloned() else { continue };
+                        if !tasks.get(k).is_some_and(|(_, hs)| !hs.is_empty()) { continue; }
+                        dial_control(k.clone(), v, pods.clone(), controls.clone(), "watch");
+                    }
+                    if timing { eprintln!("iwake: {} events, {} dials, {} us", iw_events - before, keys.len(), t1.elapsed().as_micros()); }
+                    continue;
+                }
             };
             let from_netshim: std::collections::BTreeSet<String> = CHANGED.with(|c| std::mem::take(&mut *c.borrow_mut()));
             if r.is_none() {

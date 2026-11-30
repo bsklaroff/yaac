@@ -42,12 +42,20 @@ const SOCK: &str = "/run/containerd/containerd.sock";
 const STATE: &str = "/var/lib/pamir/pods";
 const LOGS: &str = "/var/log/pamir";
 const RUNSC_CONFIG: &str = "/etc/containerd/runsc-nonet.toml";
-const SNAPSHOTTER: &str = "overlayfs";
+/// The snapshotter: overlayfs, or SNAPSHOTTER=<name> (spike 44: erofs).
+fn snap() -> String { std::env::var("SNAPSHOTTER").unwrap_or_else(|_| "overlayfs".into()) }
 const BASE_SPEC: &str = include_str!("base-spec.json");
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    // Spike 45: read one status file as pamird would.
+    if args.get(1).map(String::as_str) == Some("read-status") {
+        let d = open_dir(Path::new(&args[2]))?;
+        match read_status(d, &args[3]) { Ok(v) => println!("read: {v}"), Err(e) => println!("refused: {e:#}") }
+        unsafe { libc::close(d) };
+        return Ok(());
+    }
     // Spike 29: CONTAINERD_SOCK=<path> for a second containerd.
     let sock = std::env::var("CONTAINERD_SOCK").unwrap_or_else(|_| SOCK.into());
     let ch = client::connect(sock).await.context("connect containerd")?;
@@ -98,7 +106,7 @@ async fn pull(ch: &Channel, ns: &str, reference: &str) -> Result<()> {
     let dst = ImageStore {
         name: reference.into(),
         platforms: vec![platform.clone()],
-        unpacks: vec![UnpackConfiguration { platform: Some(platform), snapshotter: SNAPSHOTTER.into() }],
+        unpacks: vec![UnpackConfiguration { platform: Some(platform), snapshotter: snap() }],
         ..Default::default()
     };
     let req = TransferRequest { source: Some(to_any(&src)), destination: Some(to_any(&dst)), options: Some(TransferOptions::default()) };
@@ -472,14 +480,45 @@ async fn run_early(ch: &Channel, pod: &Value) -> Result<()> {
         Ok(())
     });
     let sockdir = PathBuf::from(pod["sockdir"].as_str().unwrap_or("/nonexistent"));
+    // Spike 45: ACK=socket (the relay's egress.sock, then netshim's
+    // ingress.sock, each watched for in the pod's directory), ACK=status
+    // (the relay's status file, then ingress.sock) or ACK=status-b (the
+    // status file for both: the relay writes "netshim ready" in it). Either
+    // way netshim's task starts once the relay has taken the pod's file, and
+    // the callers' once netshim is ready.
+    let ack = std::env::var("ACK").unwrap_or_default();
+    let token = format!("{}-{}", wall, std::process::id());
+    let mut relay_ack: Option<tokio::task::JoinHandle<Result<()>>> = None;
+    let mut status_watch: Option<std::sync::Arc<StatusWatch>> = None;
     if let Some(rf) = pod.get("relayFile") {
         let f = PathBuf::from("/run/pamir/relay").join(format!("{ns}-{id}.json"));
         let t = PathBuf::from("/run/pamir/relay").join(format!(".{ns}-{id}.json"));
-        let w = ReadyWatchFor::new(&sockdir, "egress.sock")?;
-        std::fs::write(&t, rf.to_string())?;
-        std::fs::rename(&t, &f)?;
-        tlog("relay file written");
-        std::thread::spawn(move || { if w.wait_blocking() { tlog("relay bound egress.sock"); } });
+        let mut rf = rf.clone();
+        rf["start"] = token.clone().into();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        if ack.starts_with("status") {
+            let sw = std::sync::Arc::new(StatusWatch::new(&format!("{ns}-{id}"), &token)?);
+            status_watch = Some(sw.clone());
+            std::fs::write(&t, rf.to_string())?;
+            std::fs::rename(&t, &f)?;
+            let t_w = std::time::Instant::now();
+            tlog("relay file written");
+            relay_ack = Some(tokio::task::spawn_blocking(move || -> Result<()> {
+                sw.wait_blocking(&|v| v["state"] == "applied", deadline)?;
+                println!("ACKUS {}", t_w.elapsed().as_micros()); tlog("relay ack (status)"); Ok(())
+            }));
+        } else {
+            let w = ReadyWatchFor::new(&sockdir, "egress.sock")?;
+            std::fs::write(&t, rf.to_string())?;
+            std::fs::rename(&t, &f)?;
+            let t_w = std::time::Instant::now();
+            tlog("relay file written");
+            relay_ack = Some(tokio::task::spawn_blocking(move || -> Result<()> {
+                if !w.wait_blocking() { bail!("watch failed"); }
+                println!("ACKUS {}", t_w.elapsed().as_micros()); tlog("relay ack (egress.sock)"); Ok(())
+            }));
+            if ack.is_empty() { relay_ack = None; } // spike 28's runs: not waited on
+        }
     }
     let (pod_cfg, pod_chain) = image_config(ch, ns, image).await?;
     unpack_if_needed(ch, ns, image).await?;
@@ -509,9 +548,17 @@ async fn run_early(ch: &Channel, pod: &Value) -> Result<()> {
         task_create(ch, ns, &p).await?;
         tlog("netshim task created");
         let _ = created_tx.send(true);
+        if let Some(a) = relay_ack { a.await??; }
         task_start(ch, ns, &p.cid).await?;
         tlog("netshim started");
-        wait_ready(Some(watch), &netlog).await?;
+        if ack == "status-b" {
+            let sw = status_watch.clone().unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            tokio::task::spawn_blocking(move || sw.wait_blocking(&|v| v["netshim"] == "ready", deadline)).await??;
+            drop(watch);
+        } else {
+            wait_ready(Some(watch), &netlog).await?;
+        }
         tlog("netshim ready");
         let _ = ready_tx.send(true);
         Ok::<(), anyhow::Error>(())
@@ -533,10 +580,96 @@ async fn run_early(ch: &Channel, pod: &Value) -> Result<()> {
             Ok::<(), anyhow::Error>(())
         }
     };
-    let (a, b, c) = tokio::join!(net, caller(1), caller(2));
-    a?; b?; c?;
+    // the first failure (the relay's, say) ends the start; the callers would
+    // otherwise wait for a netshim that is never started
+    tokio::try_join!(net, caller(1), caller(2))?;
     tlog("done");
     Ok(())
+}
+
+
+/// Spike 45: the relay's status directory, which pamird reads as root
+/// without trusting any name in it.
+const STATUS_DIR: &str = "/run/pamir/relay-status";
+const STATUS_MAX: i64 = 4096;
+
+fn open_dir(p: &Path) -> Result<i32> {
+    let c = CString::new(p.to_str().unwrap())?;
+    let fd = unsafe { libc::open(c.as_ptr(), libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC) };
+    check(fd as i64, "open status dir")?;
+    Ok(fd)
+}
+
+/// One status file, opened beneath the directory by its descriptor
+/// (openat2 with RESOLVE_BENEATH, no symlink or magic link followed, no
+/// mount crossed), non-blocking so a FIFO planted there cannot hold the
+/// reader, and read only if it is a regular file of one link and at most
+/// 4 KiB. `name` is the one pamird computes, never one taken from an event.
+fn read_status(dirfd: i32, name: &str) -> Result<Value> {
+    if name.contains('/') || name.starts_with('.') { bail!("bad name"); }
+    const RESOLVE_NO_XDEV: u64 = 0x01; const RESOLVE_NO_MAGICLINKS: u64 = 0x02; const RESOLVE_NO_SYMLINKS: u64 = 0x04; const RESOLVE_BENEATH: u64 = 0x08;
+    let how = OpenHow { flags: (libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY | libc::O_CLOEXEC) as u64, mode: 0,
+        resolve: RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV };
+    let c = CString::new(name)?;
+    let fd = unsafe { libc::syscall(libc::SYS_openat2, dirfd, c.as_ptr(), &how as *const OpenHow, std::mem::size_of::<OpenHow>()) } as i32;
+    if fd < 0 { return Err(std::io::Error::last_os_error()).context("openat2"); }
+    let f = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fd) };
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    check(unsafe { libc::fstat(fd, &mut st) } as i64, "fstat")?;
+    if st.st_mode & libc::S_IFMT != libc::S_IFREG { bail!("not a regular file (mode {:o})", st.st_mode); }
+    if st.st_nlink != 1 { bail!("{} links", st.st_nlink); }
+    if st.st_size > STATUS_MAX { bail!("{} bytes, over {STATUS_MAX}", st.st_size); }
+    let mut buf = Vec::with_capacity(STATUS_MAX as usize + 1);
+    use std::io::Read;
+    f.take(STATUS_MAX as u64 + 1).read_to_end(&mut buf)?;
+    if buf.len() as i64 > STATUS_MAX { bail!("grew past {STATUS_MAX} bytes"); }
+    Ok(serde_json::from_slice(&buf)?)
+}
+
+/// Spike 45's addition: one inotify watch on the status directory. `wait`
+/// returns the pod's status once it carries this start's token and `want`
+/// holds; a "failed" status with this token fails the start with the relay's
+/// reason; a status with another token (an earlier start's) is ignored.
+struct StatusWatch { fd: i32, dir: i32, name: String, token: String }
+impl StatusWatch {
+    fn new(name: &str, token: &str) -> Result<StatusWatch> {
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+        check(fd as i64, "inotify_init1")?;
+        let c = CString::new(STATUS_DIR)?;
+        check(unsafe { libc::inotify_add_watch(fd, c.as_ptr(), libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE) } as i64, "inotify_add_watch status")?;
+        Ok(StatusWatch { fd, dir: open_dir(Path::new(STATUS_DIR))?, name: name.into(), token: token.into() })
+    }
+    fn wait_blocking(&self, want: &dyn Fn(&Value) -> bool, deadline: std::time::Instant) -> Result<Value> {
+        let mut look = true;
+        let mut buf = [0u8; 8192];
+        loop {
+            if look {
+                if let Ok(v) = read_status(self.dir, &self.name) {
+                    if v["start"].as_str() == Some(&self.token) {
+                        if v["state"] == "failed" { bail!("the relay could not apply the pod's file: {}", v["why"].as_str().unwrap_or("")); }
+                        if want(&v) { return Ok(v); }
+                    }
+                }
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() { bail!("no status from the relay in 30 s"); }
+            let mut p = libc::pollfd { fd: self.fd, events: libc::POLLIN, revents: 0 };
+            unsafe { libc::poll(&mut p, 1, left.as_millis().min(i32::MAX as u128) as i32) };
+            look = false;
+            loop {
+                let n = unsafe { libc::read(self.fd, buf.as_mut_ptr() as *mut _, buf.len()) };
+                if n <= 0 { break; }
+                let mut off = 0usize;
+                while off + 16 <= n as usize {
+                    let mask = u32::from_ne_bytes(buf[off + 4..off + 8].try_into().unwrap());
+                    let len = u32::from_ne_bytes(buf[off + 12..off + 16].try_into().unwrap()) as usize;
+                    // only an event naming this pod's file (or an overflow) is worth a read
+                    if mask & libc::IN_Q_OVERFLOW != 0 || buf[off + 16..off + 16 + len].split(|b| *b == 0).next() == Some(self.name.as_bytes()) { look = true; }
+                    off += 16 + len;
+                }
+            }
+        }
+    }
 }
 
 /// A blocking inotify watch for one file name appearing in a directory.
@@ -689,13 +822,13 @@ async fn prepare(ch: &Channel, ctx: &Ctx, i: usize, c: &Value) -> Result<Prepare
             }
         }
         let mounts = SnapshotsClient::new(ch.clone())
-            .prepare(leased(PrepareSnapshotRequest { snapshotter: SNAPSHOTTER.into(), key: cid.clone(), parent: chain.clone(), labels }, ns, &lease))
+            .prepare(leased(PrepareSnapshotRequest { snapshotter: snap(), key: cid.clone(), parent: chain.clone(), labels }, ns, &lease))
             .await
             .map(|r| r.into_inner().mounts);
         let mounts = match mounts {
             Ok(m) => m,
             Err(e) if e.code() == tonic::Code::AlreadyExists => SnapshotsClient::new(ch.clone())
-                .mounts(with_namespace!(client::services::v1::snapshots::MountsRequest { snapshotter: SNAPSHOTTER.into(), key: cid.clone() }, ns))
+                .mounts(with_namespace!(client::services::v1::snapshots::MountsRequest { snapshotter: snap(), key: cid.clone() }, ns))
                 .await?
                 .into_inner()
                 .mounts,
@@ -783,6 +916,10 @@ async fn prepare(ch: &Channel, ctx: &Ctx, i: usize, c: &Value) -> Result<Prepare
             }
         }
         spec["linux"]["cgroupsPath"] = json!(format!("/pamir/{ns}/{id}/{name}"));
+        // Spike 43: a container's rlimits, e.g. [{"type": "RLIMIT_NPROC", "hard": 100, "soft": 100}].
+        if let Some(r) = c.get("rlimits") {
+            spec["process"]["rlimits"] = r.clone();
+        }
         // Spike 17: a pod's process limit.
         if let Some(p) = pod.get("pids") {
             spec["linux"]["resources"]["pids"] = json!({"limit": p});
@@ -837,7 +974,7 @@ async fn prepare(ch: &Channel, ctx: &Ctx, i: usize, c: &Value) -> Result<Prepare
                 Runtime { name: "io.containerd.runsc.v1".into(), options: Some(Any { type_url: "runtimeoptions.v1.Options".into(), value: opts.encode_to_vec() }) }
             }),
             spec: Some(Any { type_url: "types.containerd.io/opencontainers/runtime-spec/1/Spec".into(), value: serde_json::to_vec(&spec)? }),
-            snapshotter: SNAPSHOTTER.into(),
+            snapshotter: snap(),
             snapshot_key: cid.clone(),
             ..Default::default()
         };
@@ -889,7 +1026,7 @@ async fn remove(ch: &Channel, ns: &str, id: &str) -> Result<()> {
             bail!("task {} did not exit; container kept", c.id);
         }
         let _ = ContainersClient::new(ch.clone()).delete(with_namespace!(DeleteContainerRequest { id: c.id.clone() }, ns)).await;
-        let _ = SnapshotsClient::new(ch.clone()).remove(with_namespace!(RemoveSnapshotRequest { snapshotter: SNAPSHOTTER.into(), key: c.id.clone() }, ns)).await;
+        let _ = SnapshotsClient::new(ch.clone()).remove(with_namespace!(RemoveSnapshotRequest { snapshotter: snap(), key: c.id.clone() }, ns)).await;
         // Spike 29: the container's project limit cleared after its snapshot goes.
         if let Ok(mnt) = std::env::var("PQUOTA_MNT") {
             let pid = u32::from_str_radix(&c.id[..7], 16).unwrap() | 1;
@@ -931,7 +1068,7 @@ async fn restart(ch: &Channel, ns: &str, id: &str, name: &str) -> Result<()> {
         bail!("task {c} did not exit");
     }
     let _ = ContainersClient::new(ch.clone()).delete(with_namespace!(DeleteContainerRequest { id: c.clone() }, ns)).await;
-    let _ = SnapshotsClient::new(ch.clone()).remove(with_namespace!(RemoveSnapshotRequest { snapshotter: SNAPSHOTTER.into(), key: c.clone() }, ns)).await;
+    let _ = SnapshotsClient::new(ch.clone()).remove(with_namespace!(RemoveSnapshotRequest { snapshotter: snap(), key: c.clone() }, ns)).await;
     run_only(ch, &pod, false, Some(name)).await
 }
 
@@ -1083,7 +1220,7 @@ async fn image_check(ch: &Channel, ns: &str, name: &str) -> Result<()> {
         }
     }
     let (_, chain) = image_config(ch, ns, name).await?;
-    let st = SnapshotsClient::new(ch.clone()).stat(with_namespace!(client::services::v1::snapshots::StatSnapshotRequest { snapshotter: SNAPSHOTTER.into(), key: chain.clone() }, ns)).await;
+    let st = SnapshotsClient::new(ch.clone()).stat(with_namespace!(client::services::v1::snapshots::StatSnapshotRequest { snapshotter: snap(), key: chain.clone() }, ns)).await;
     println!("  unpacked for overlayfs (snapshot {}): {}", &chain[..19], if st.is_ok() { "yes" } else { "no" });
     Ok(())
 }
@@ -1097,7 +1234,7 @@ async fn image_check(ch: &Channel, ns: &str, name: &str) -> Result<()> {
 async fn unpack_if_needed(ch: &Channel, ns: &str, image: &str) -> Result<()> {
     use client::services::v1::{diff_client::DiffClient, snapshots::{CommitSnapshotRequest, StatSnapshotRequest}, ApplyRequest, Info, UpdateRequest};
     let (_, chain) = image_config(ch, ns, image).await?;
-    if SnapshotsClient::new(ch.clone()).stat(with_namespace!(StatSnapshotRequest { snapshotter: SNAPSHOTTER.into(), key: chain.clone() }, ns)).await.is_ok() {
+    if SnapshotsClient::new(ch.clone()).stat(with_namespace!(StatSnapshotRequest { snapshotter: snap(), key: chain.clone() }, ns)).await.is_ok() {
         return Ok(());
     }
     let t = std::time::Instant::now();
@@ -1119,22 +1256,22 @@ async fn unpack_if_needed(ch: &Channel, ns: &str, image: &str) -> Result<()> {
     for (i, l) in man["layers"].as_array().unwrap().iter().enumerate() {
         let diff_id = cfg["rootfs"]["diff_ids"][i].as_str().unwrap();
         let c = if parent.is_empty() { diff_id.to_string() } else { format!("sha256:{}", sha(&format!("{parent} {diff_id}"))) };
-        if SnapshotsClient::new(ch.clone()).stat(with_namespace!(StatSnapshotRequest { snapshotter: SNAPSHOTTER.into(), key: c.clone() }, ns)).await.is_err() {
+        if SnapshotsClient::new(ch.clone()).stat(with_namespace!(StatSnapshotRequest { snapshotter: snap(), key: c.clone() }, ns)).await.is_err() {
             // Spike 30: UNPACK_KEY=unique gives each unpack keys of its own (as
             // containerd's unpacker does); a commit that finds the snapshot
             // already made counts as done.
             let unique = std::env::var("UNPACK_KEY").map(|v| v == "unique").unwrap_or(false);
             let key = if unique { format!("pamir-extract-{}-{}-{}", &c[7..19], std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()) } else { format!("pamir-extract-{}", &c[7..19]) };
-            let mounts = SnapshotsClient::new(ch.clone()).prepare(leased(PrepareSnapshotRequest { snapshotter: SNAPSHOTTER.into(), key: key.clone(), parent: parent.clone(), labels: HashMap::new() }, ns, &lease)).await?.into_inner().mounts;
+            let mounts = SnapshotsClient::new(ch.clone()).prepare(leased(PrepareSnapshotRequest { snapshotter: snap(), key: key.clone(), parent: parent.clone(), labels: HashMap::new() }, ns, &lease)).await?.into_inner().mounts;
             let desc = client::types::Descriptor { media_type: l["mediaType"].as_str().unwrap().into(), digest: l["digest"].as_str().unwrap().into(), size: l["size"].as_i64().unwrap(), annotations: HashMap::new() };
             let tl = std::time::Instant::now();
             DiffClient::new(ch.clone()).apply(leased(ApplyRequest { diff: Some(desc), mounts, payloads: HashMap::new(), sync_fs: false }, ns, &lease)).await?;
             let ta = tl.elapsed();
-            match SnapshotsClient::new(ch.clone()).commit(leased(CommitSnapshotRequest { snapshotter: SNAPSHOTTER.into(), name: c.clone(), key: key.clone(), labels: HashMap::new() }, ns, &lease)).await {
+            match SnapshotsClient::new(ch.clone()).commit(leased(CommitSnapshotRequest { snapshotter: snap(), name: c.clone(), key: key.clone(), labels: HashMap::new() }, ns, &lease)).await {
                 Ok(_) => {}
                 Err(e) if unique && e.code() == tonic::Code::AlreadyExists => {
                     println!("LAYER {i} {} committed by another unpack meanwhile; this one's work discarded", &c[7..19]);
-                    let _ = SnapshotsClient::new(ch.clone()).remove(with_namespace!(RemoveSnapshotRequest { snapshotter: SNAPSHOTTER.into(), key: key.clone() }, ns)).await;
+                    let _ = SnapshotsClient::new(ch.clone()).remove(with_namespace!(RemoveSnapshotRequest { snapshotter: snap(), key: key.clone() }, ns)).await;
                 }
                 Err(e) => return Err(e.into()),
             }
@@ -1148,10 +1285,10 @@ async fn unpack_if_needed(ch: &Channel, ns: &str, image: &str) -> Result<()> {
         parent = c;
     }
     let mut labels = HashMap::new();
-    labels.insert(format!("containerd.io/gc.ref.snapshot.{SNAPSHOTTER}"), chain.clone());
+    labels.insert(format!("containerd.io/gc.ref.snapshot.{}", snap()), chain.clone());
     ContentClient::new(ch.clone()).update(with_namespace!(UpdateRequest {
         info: Some(Info { digest: cfg_d, labels, ..Default::default() }),
-        update_mask: Some(prost_types::FieldMask { paths: vec![format!("labels.containerd.io/gc.ref.snapshot.{SNAPSHOTTER}")] }),
+        update_mask: Some(prost_types::FieldMask { paths: vec![format!("labels.containerd.io/gc.ref.snapshot.{}", snap())] }),
     }, ns)).await?;
     LeasesClient::new(ch.clone()).delete(with_namespace!(LeaseDelete { id: lease, sync: false }, ns)).await?;
     println!("unpacked {image} ({} layers) in {:?}", man["layers"].as_array().unwrap().len(), t.elapsed());

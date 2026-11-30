@@ -323,29 +323,52 @@ fn reconcile(name: &str, want: &[String], relay_dir: &str, pod_dir: &str, bound:
 
 type BoundSet = std::sync::Arc<Mutex<std::collections::BTreeSet<String>>>;
 
-/// Hold a connection to the relay's control.sock: apply each target list it
-/// pushes, and send it the path sockets bound in the pod (all of them on
-/// every connect, then each change). Reconnect with backoff when it drops;
-/// files stay as they were while it is down.
-async fn control(relay_dir: String, pod_dir: String, bound_set: BoundSet, mut changes: tokio::sync::mpsc::UnboundedReceiver<String>) {
+/// Spike 45: how the control connection is made. CTRL=retry (today):
+/// netshim dials control.sock and redials with backoff. CTRL=a: netshim
+/// dials control.sock once, after ingress.sock is in place, and the relay
+/// dials ingress.sock once; neither retries. CTRL=b: only the relay dials,
+/// through ingress.sock.
+fn ctrl_mode() -> &'static str {
+    static M: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    M.get_or_init(|| std::env::var("CTRL").unwrap_or_else(|_| "retry".into()))
+}
+const TLV_KIND: u8 = 0xE5;
+fn ts() -> u128 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() }
+
+/// A control connection handed to the pod's control task, and where it came from.
+type Conn = (UnixStream, &'static str);
+
+/// The pod's one control task: it owns the import files and the pod's bound
+/// set, holds one control connection at a time (a newer one, from either
+/// end's dial, replaces it), applies each target list the relay pushes, and
+/// sends the relay the bound set on each connection, then each change.
+/// Under CTRL=retry it redials control.sock with backoff while it has none;
+/// under a and b it waits for the next connection with no timer.
+async fn control(relay_dir: String, pod_dir: String, bound_set: BoundSet, mut changes: tokio::sync::mpsc::UnboundedReceiver<String>,
+                 mut conns: tokio::sync::mpsc::UnboundedReceiver<Conn>, label: String) {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     let mut bound: Bound = HashMap::new();
+    let retry = ctrl_mode() == "retry";
     let mut backoff = std::time::Duration::from_millis(200);
+    let mut n = 0u64;
+    let mut cur: Option<(tokio::io::Lines<tokio::io::BufReader<tokio::net::unix::OwnedReadHalf>>, tokio::net::unix::OwnedWriteHalf)> = None;
+    if retry {
+        if let Ok(s) = UnixStream::connect(format!("{relay_dir}/control.sock")).await { cur = take(s, "dial", &bound_set, &mut n, &label).await; }
+    }
     loop {
-        if let Ok(s) = UnixStream::connect(format!("{relay_dir}/control.sock")).await {
-            backoff = std::time::Duration::from_millis(200);
-            let (r, mut w) = s.into_split();
-            let snapshot: Vec<String> = bound_set.lock().unwrap().iter().cloned().collect();
-            let mut ok = true;
-            for n in snapshot {
-                if w.write_all(format!("{{\"bound\":\"{n}\"}}\n").as_bytes()).await.is_err() { ok = false; }
+        // Under CTRL=retry, a disconnected netshim's only wake-up is this sleep.
+        let redial = retry && cur.is_none();
+        tokio::select! {
+            c = conns.recv() => {
+                let Some((s, from)) = c else { return };
+                if cur.is_some() { eprintln!("netshim{label}: control: a newer connection ({from}) replaces the one held {}", ts()); }
+                cur = take(s, from, &bound_set, &mut n, &label).await;
             }
-            let mut lines = tokio::io::BufReader::new(r).lines();
-            while ok {
-                tokio::select! {
-                    l = lines.next_line() => {
-                        let Ok(Some(l)) = l else { break };
+            l = async { cur.as_mut().unwrap().0.next_line().await }, if cur.is_some() => {
+                match l {
+                    Ok(Some(l)) => {
                         let Ok(v) = serde_json::from_str::<serde_json::Value>(&l) else { continue };
+                        if let Some(t) = v["trial"].as_str() { eprintln!("netshim{label}: control: trial {t} {}", ts()); continue; }
                         let Some(name) = v["import"].as_str() else { continue };
                         let mut want: Vec<String> = bound.get(name).map(|m| m.keys().cloned().collect()).unwrap_or_default();
                         if let Some(all) = v["pods"].as_array() {
@@ -357,18 +380,46 @@ async fn control(relay_dir: String, pod_dir: String, bound_set: BoundSet, mut ch
                         }
                         reconcile(name, &want, &relay_dir, &pod_dir, &mut bound);
                     }
-                    c = changes.recv() => {
-                        let Some(line) = c else { break };
-                        if w.write_all(line.as_bytes()).await.is_err() { break }
-                    }
+                    _ => { eprintln!("netshim{label}: control connection lost {}", ts()); cur = None; backoff = std::time::Duration::from_millis(200); }
                 }
             }
-            eprintln!("netshim: control connection lost");
+            c = changes.recv() => {
+                let Some(line) = c else { return };
+                if let Some((_, w)) = cur.as_mut() {
+                    if w.write_all(line.as_bytes()).await.is_err() { eprintln!("netshim{label}: control connection lost {}", ts()); cur = None; }
+                }
+                // with none held, the bound set is sent whole on the next connection
+            }
+            _ = tokio::time::sleep(backoff), if redial => {
+                if let Ok(s) = UnixStream::connect(format!("{relay_dir}/control.sock")).await {
+                    backoff = std::time::Duration::from_millis(200);
+                    cur = take(s, "dial", &bound_set, &mut n, &label).await;
+                } else {
+                    backoff = (backoff * 2).min(std::time::Duration::from_secs(5));
+                }
+            }
         }
-        // changes made while disconnected are covered by the snapshot sent on reconnect
-        while changes.try_recv().is_ok() {}
-        tokio::time::sleep(backoff).await;
-        backoff = (backoff * 2).min(std::time::Duration::from_secs(5));
+    }
+}
+
+/// A new control connection: send the whole bound set on it first.
+async fn take(s: UnixStream, from: &str, bound_set: &BoundSet, n: &mut u64, label: &str)
+    -> Option<(tokio::io::Lines<tokio::io::BufReader<tokio::net::unix::OwnedReadHalf>>, tokio::net::unix::OwnedWriteHalf)> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let (r, mut w) = s.into_split();
+    let all: Vec<String> = bound_set.lock().unwrap().iter().cloned().collect();
+    let line = serde_json::json!({"bound_all": all}).to_string() + "\n";
+    if w.write_all(line.as_bytes()).await.is_err() { return None; }
+    *n += 1;
+    eprintln!("netshim{label}: control up via {from} (#{n}) {}", ts());
+    Some((tokio::io::BufReader::new(r).lines(), w))
+}
+
+/// CTRL=a: netshim's one dial of control.sock, made once ingress.sock is in place.
+async fn dial_once(relay_dir: String, tx: tokio::sync::mpsc::UnboundedSender<Conn>, label: String) {
+    match UnixStream::connect(format!("{relay_dir}/control.sock")).await {
+        Ok(s) => { let _ = tx.send((s, "dial")); }
+        Err(e) => eprintln!("netshim{label}: control.sock not there ({e}); the relay will dial {}", ts()),
     }
 }
 
@@ -445,15 +496,21 @@ async fn import_one(name: String, relay_dir: String, pod_dir: String) {
     }
 }
 
-/// ingress.sock: the relay's connections into the pod's path sockets. main
-/// binds it under a temporary name and renames it into place once netshim is
-/// ready, which is the signal the node program watches for (spike 28).
-async fn ingress(l: UnixListener, pod_dir: String) {
+/// ingress.sock: the relay's connections into the pod's path sockets, and
+/// under CTRL=a and b its control connection, which carries TLV 0xE5
+/// "control" and is handed to the control task. main binds it under a
+/// temporary name and renames it into place once netshim is ready, which is
+/// the signal the node program watches for (spike 28).
+async fn ingress(l: UnixListener, pod_dir: String, ctl: tokio::sync::mpsc::UnboundedSender<Conn>) {
     loop {
         let Ok((mut c, _)) = l.accept().await else { continue };
-        let pod_dir = pod_dir.clone();
+        let (pod_dir, ctl) = (pod_dir.clone(), ctl.clone());
         tokio::spawn(async move {
             let Ok(Ok(mut h)) = tokio::time::timeout(std::time::Duration::from_secs(15), read_header(&mut c)).await else { return };
+            if h.tlv(TLV_KIND) == Some(b"control") {
+                if ctrl_mode() != "retry" { let _ = ctl.send((c, "ingress")); }
+                return;
+            }
             let Some(sock) = h.tlv(TLV_SOCK).map(|v| String::from_utf8_lossy(v).to_string()) else { return };
             if sock.contains('/') { return; }
             let Ok(mut up) = UnixStream::connect(format!("{pod_dir}/{sock}.sock")).await else { return }; // refused: the caller sees a close
@@ -462,6 +519,40 @@ async fn ingress(l: UnixListener, pod_dir: String) {
             let _ = join(c, up).await;
         });
     }
+}
+
+/// Bind `<dir>/ingress.sock` under a temporary name, listening, mode 0666.
+fn bind_ingress_tmp(dir: &str) -> std::io::Result<UnixListener> {
+    let tmp = format!("{dir}/.ingress.sock.tmp");
+    let _ = std::fs::remove_file(&tmp);
+    let l = UnixListener::bind(&tmp)?;
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o666));
+    Ok(l)
+}
+
+/// Spike 45's stand-ins: `--sim <listfile>` plays one netshim for each pod
+/// directory listed, each reporting `--path-socket` names bound, with the
+/// same control task and CTRL mode as a real netshim. SIM_ORDER=dial-first
+/// (a negative control for part 2) dials before ingress.sock is in place.
+async fn sim(list: String, names: Vec<String>) {
+    let dirs: Vec<String> = std::fs::read_to_string(&list).unwrap_or_default().split_whitespace().map(String::from).collect();
+    let dial_first = std::env::var("SIM_ORDER").map(|v| v == "dial-first").unwrap_or(false);
+    for d in &dirs {
+        let set: BoundSet = std::sync::Arc::new(Mutex::new(names.iter().cloned().collect()));
+        let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (ctx, crx) = tokio::sync::mpsc::unbounded_channel();
+        let label = format!("[{}]", std::path::Path::new(d).file_name().unwrap().to_string_lossy());
+        std::mem::forget(_tx);
+        tokio::spawn(control(d.clone(), "/nonexistent".into(), set, rx, crx, label.clone()));
+        if dial_first && ctrl_mode() == "a" { dial_once(d.clone(), ctx.clone(), label.clone()).await; }
+        let Ok(l) = bind_ingress_tmp(d) else { eprintln!("netshim{label}: cannot bind ingress"); continue };
+        if std::fs::rename(format!("{d}/.ingress.sock.tmp"), format!("{d}/ingress.sock")).is_err() { continue; }
+        tokio::spawn(ingress(l, "/nonexistent".into(), ctx.clone()));
+        if !dial_first && ctrl_mode() == "a" { dial_once(d.clone(), ctx.clone(), label.clone()).await; }
+    }
+    eprintln!("netshim: {} stand-ins up {}", dirs.len(), ts());
+    std::future::pending::<()>().await;
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -479,20 +570,17 @@ async fn main() -> std::io::Result<()> {
     let a: Vec<String> = std::env::args().collect();
     let path_names: Vec<String> = a.iter().enumerate().filter(|(_, x)| *x == "--path-socket").map(|(i, _)| a[i + 1].clone()).collect();
     let bound_set: BoundSet = std::sync::Arc::new(Mutex::new(std::collections::BTreeSet::new()));
+    if let Some(i) = a.iter().position(|x| x == "--sim") { sim(a[i + 1].clone(), path_names).await; return Ok(()); }
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let report_tx = tx.clone();
+    let (ctl_tx, ctl_rx) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(watch_paths(pod_dir.clone(), path_names, bound_set.clone(), tx));
-    tokio::spawn(control(relay_dir.clone(), pod_dir.clone(), bound_set, rx));
+    tokio::spawn(control(relay_dir.clone(), pod_dir.clone(), bound_set, rx, ctl_rx, String::new()));
     for (i, x) in a.iter().enumerate() {
         if x == "--import" { tokio::spawn(import_one(a[i + 1].clone(), relay_dir.clone(), pod_dir.clone())); }
     }
     let ingress_tmp = format!("{relay_dir}/.ingress.sock.tmp");
-    let _ = std::fs::remove_file(&ingress_tmp);
-    let il = UnixListener::bind(&ingress_tmp);
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&ingress_tmp, std::fs::Permissions::from_mode(0o666));
-    }
+    let il = bind_ingress_tmp(&relay_dir);
     let names = Arc::new(Mutex::new(Names::load(&arg("--names", "/run/pamir-sock/names"))));
     names.lock().unwrap().report = Some(report_tx);
     let udp = UdpSocket::bind("127.0.0.1:10302").await?;
@@ -510,10 +598,22 @@ async fn main() -> std::io::Result<()> {
     let l = TcpListener::bind("127.0.0.1:10301").await?;
     eprintln!("shim: up ({:.1} ms after start, setup {:.1} ms)", t0.elapsed().as_secs_f64() * 1e3, t_setup.as_secs_f64() * 1e3);
     // The ready signal: ingress.sock appears, renamed into place.
+    // Spike 45's negative control: ORDER=dial-first (CTRL=a) dials before
+    // ingress.sock is in place, RACE_DELAY_US apart, so a relay starting in
+    // between finds neither end's dial.
+    let dial_first = ctrl_mode() == "a" && std::env::var("ORDER").map(|v| v == "dial-first").unwrap_or(false);
+    if dial_first {
+        dial_once(relay_dir.clone(), ctl_tx.clone(), String::new()).await;
+        let us: u64 = std::env::var("RACE_DELAY_US").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        std::thread::sleep(std::time::Duration::from_micros(us));
+    }
     match il {
         Ok(il) => {
             if std::fs::rename(&ingress_tmp, format!("{relay_dir}/ingress.sock")).is_err() { eprintln!("netshim: cannot rename ingress.sock into place"); }
-            tokio::spawn(ingress(il, pod_dir.clone()));
+            eprintln!("netshim: ingress.sock in place {}", ts());
+            tokio::spawn(ingress(il, pod_dir.clone(), ctl_tx.clone()));
+            // CTRL=a: dial once, now that the relay's dial would also find us
+            if ctrl_mode() == "a" && !dial_first { tokio::spawn(dial_once(relay_dir.clone(), ctl_tx.clone(), String::new())); }
         }
         Err(e) => eprintln!("netshim: cannot bind {ingress_tmp}: {e}"),
     }

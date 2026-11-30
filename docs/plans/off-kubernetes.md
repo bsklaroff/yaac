@@ -158,8 +158,27 @@ reports a workspace at its cap from the relay's count. The stamp's name is all i
 that waits for the server to speak first, which hangs today. Refusing a
 stamp that disagrees also refuses a client told to connect to one host
 while asking for another (`curl --connect-to`), which works today.
-netd's other two duties, the swap bound and the memory-pressure kill, run
-as a pod on every node.
+Of netd's other two duties, the memory-pressure kill runs as a pod on
+every node, and the swap bound needs no pod. netd writes each pod's
+bound on its cgroup because the kubelet puts a gVisor pod's nowhere
+that holds it. Pamir takes a pod's swap in its spec and sets it with
+the memory limit (docs/plans/pamir.md "A pod's swap is bounded as its
+memory is"), so the server names each workspace's share when it starts
+it: the share of the machine's swap that its memory request is of the
+machine's memory, as today (docs/cluster-setup.md "Memory pressure").
+
+- The bound is there from the pod's first instruction, where a pod
+  whose cgroup is written after it starts runs unbounded until then.
+- The share is fixed at the start, from the machine's memory and swap
+  as they are then. Swap added later reaches workspaces started after
+  it.
+- Install gives yaac's namespace a swap bound as well, which its static
+  pods and any pod started with no share of its own are given.
+- On several machines the share is of the node a workspace is placed
+  on, whose memory and swap Pamir's record of that node has to give
+  (docs/plans/pamir-multi-node.md), which stage 7 settles.
+
+The memory pod is left with the kill alone, and writes no pod's limits.
 
 **Images are built by BuildKit on containerd, and podman is not a
 dependency.** The images `install` builds from the bundle today with
@@ -229,7 +248,7 @@ four in the namespace's user mapping, so that root in one of them is no
 root on the host (docs/plans/pamir.md "A user-mapped runc pod's network
 namespace is its user namespace's"). mountd and the memory pod run
 unmapped: mountd's mounts have to appear on the host, and the memory pod
-writes other pods' cgroups, which only the host's root may.
+kills a pod through its cgroup, which only the host's root may.
 
 **The registry is Pamir's, over containerd's store.** containerd's image
 store holds every image once, and Pamir serves it as a registry
@@ -320,6 +339,9 @@ requirement on Pamir:
   afterwards appearing inside (`HostToContainer` in a pod spec);
 - the scratch volume and the tmux dir as Pamir scratch mounts (a size,
   no host path), which are disk-backed sentry tmpfs as they are today;
+- a memory limit, today's 16 GiB for a workspace, and a swap bound, its
+  share of the machine's swap, which the server works out and names
+  where netd writes it on the pod's cgroup today;
 - a root filesystem of 16 GiB for the workspace's container, the bound
   today's ephemeral-storage limit puts on a pod's writable layers and
   logs together, and 1 GiB for the tree's, which writes nothing there.

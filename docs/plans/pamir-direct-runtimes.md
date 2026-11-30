@@ -100,7 +100,12 @@ under a state directory of its own and no containerd:
   for each container, started apart from pamird and writing its answer
   to a file, so a first container's status is not lost while pamird is
   down. A watch on the sentry itself (a pidfd) says when the sandbox
-  ends. Nothing is listed on a timer.
+  ends. Nothing is listed on a timer. Each wait is a `runsc` process of
+  its own, and a pod's waits together may hold more memory than the one
+  shim they replace (spike 4). In a sandbox with no first container the
+  sentry keeps every container's status, so there a wait need not
+  outlive pamird, and what is left to settle is what blocks for each
+  exit.
 - **Reads a kill for want of memory from the pod's cgroup.**
 - **Runs an exec as `runsc exec`**, its child for the length of the
   call.
@@ -159,7 +164,7 @@ do on purpose:
    workload killed by its memory limit, a sentry killed by it, and
    pamird ended by systemd with its unit set to kill only itself.
 4. **Memory for each pod**, as spike 23 measured it, with the shim and
-   without.
+   without, counting a `runsc wait` for each container.
 5. **A start's latency** against spike 28's 189 ms.
 6. **The relay restarted** under a printing pod with no shim, and what
    has to hold the FIFO for nothing to be lost.
