@@ -13,7 +13,7 @@ import { PaneFindBar, useFindQuery } from '#components/FindPanel'
 import { LineCountsLabel } from '#components/LineCountsLabel'
 import { PathLabel } from '#components/PathLabel'
 import { TextSizeMenu } from '#components/TextSizeMenu'
-import type { ParsedFileDiff } from '#lib/diff'
+import { wordChanges, type ParsedFileDiff } from '#lib/diff'
 import { useChangeDiffs, type DiffWant } from '#lib/useChangeDiffs'
 import { CHANGE_STAGES, ROW_STATUS, pathStatuses, type RowStatus } from '#lib/gitStatus'
 import { languageForPath } from '#lib/highlight'
@@ -1127,6 +1127,14 @@ function estimateChunkPx(lines: ParsedFileDiff['lines'], width: number): number 
   return lines.reduce((px, line) => px + Math.max(1, Math.ceil(line.text.length / perRow)) * DIFF_LINE_PX, 0)
 }
 
+/** A map keyed by a diff's line index, cut into one map per chunk and
+ *  keyed from the chunk's first line. */
+function byChunk<T>(map: ReadonlyMap<number, T> | undefined, chunks: number): Array<Map<number, T>> {
+  const out = Array.from({ length: chunks }, () => new Map<number, T>())
+  for (const [line, value] of map ?? []) out[Math.floor(line / DIFF_CHUNK_LINES)]?.set(line % DIFF_CHUNK_LINES, value)
+  return out
+}
+
 /**
  * One changed file's diff, read-only, under its row in the Changes pane.
  * It mounts in chunks as they come near the screen, so opening a view of
@@ -1168,11 +1176,12 @@ const ChangeDiff = memo(function ChangeDiff({ change, diff, unfetched, restFaile
   }, [diff])
   const top = useNear(useCallback((near: boolean) => want?.(change.path, 'part', near), [want, change.path]))
   const end = useNear(useCallback((near: boolean) => want?.(change.path, 'rest', near), [want, change.path]))
-  const chunkMarks = useMemo(() => chunks.map((_, i) => {
-    const start = i * DIFF_CHUNK_LINES
-    const own = [...marks ?? []].filter(([line]) => line >= start && line < start + DIFF_CHUNK_LINES)
-    return own.length ? new Map(own.map(([line, m]) => [line - start, m])) : undefined
-  }), [chunks, marks])
+  const chunkMarks = useMemo(() => byChunk(marks, chunks.length), [chunks, marks])
+  // Over the whole file, so a run cut by a chunk edge still pairs in order.
+  const chunkWords = useMemo(
+    () => byChunk(wordChanges(diff && !diff.binary ? diff.lines : []), chunks.length),
+    [diff, chunks],
+  )
   const language = languageForPath(change.path)
   return (
     <div ref={want && top} className="border-y border-line bg-sunken">
@@ -1183,7 +1192,7 @@ const ChangeDiff = memo(function ChangeDiff({ change, diff, unfetched, restFaile
           estimate={(width) => estimateChunkPx(lines, width)}
           force={current !== undefined && Math.floor(current.line / DIFF_CHUNK_LINES) === i}
         >
-          <DiffView lines={lines} language={language} marks={chunkMarks[i]} current={current} />
+          <DiffView lines={lines} language={language} marks={chunkMarks[i]} current={current} words={chunkWords[i]} />
         </NearScreen>
       )) : (
         <div className="px-3 py-1.5 text-sm text-subtle">

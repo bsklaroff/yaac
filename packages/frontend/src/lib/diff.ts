@@ -1,11 +1,12 @@
-import { diff } from '@codemirror/merge'
+import { diff, presentableDiff } from '@codemirror/merge'
 import { DIFF_CUT_LINE } from '@yaac/shared/types'
 
 /**
  * Diff lines for the panes, from two sources: a combined `git diff` (the
  * Changes pane) and a before/after text pair (an ACP edit tool
  * call in the chat pane). Both produce `DiffLine[]`, so one renderer draws
- * both.
+ * both, marking the changed words of a removed line and its replacement
+ * (`wordChanges`).
  */
 
 export type DiffLineKind = 'add' | 'del' | 'context' | 'hunk'
@@ -164,4 +165,63 @@ export function diffTextPair(oldText: string | undefined, newText: string): Diff
     for (; j < c.toB; j++) lines.push({ kind: 'add', text: b[j], oldNo: null, newNo: j + 1 })
   }
   return lines
+}
+
+/** A span of a line's text, as offsets into it. */
+export interface TextRange {
+  from: number
+  to: number
+}
+
+/** Lines longer than this get no word marks, which bounds the character
+ *  diff's cost on a minified or generated line. */
+export const MAX_WORD_DIFF_LEN = 1_000
+
+/** How far the character diff searches before it settles for a coarser
+ *  match. A rewrite pays for the whole search before the half-shared check
+ *  discards it, so this bounds each pair's cost. */
+const WORD_DIFF_SCAN_LIMIT = 200
+
+/** The characters of paired lines one call diffs. Past them, the rest of
+ *  the lines get no word marks, which bounds a large diff's cost. */
+export const WORD_DIFF_BUDGET = 200_000
+
+/**
+ * The changed words of each removed line and the added line that replaces
+ * it, by index into `lines`. A run of removed lines followed by a run of
+ * added ones is paired in order, the first removed line with the first
+ * added one, so `lines` must be a whole diff: a slice cut inside a run
+ * would pair the wrong lines. A pair sharing less than half the longer
+ * line's text is a rewrite rather than an edit, and marking nearly all of
+ * it would point at nothing, so it gets no marks.
+ */
+export function wordChanges(lines: DiffLine[]): Map<number, TextRange[]> {
+  const marks = new Map<number, TextRange[]>()
+  let budget = WORD_DIFF_BUDGET
+  for (let i = 0; i < lines.length;) {
+    if (lines[i].kind !== 'del') {
+      i++
+      continue
+    }
+    let added = i
+    while (added < lines.length && lines[added].kind === 'del') added++
+    let end = added
+    while (end < lines.length && lines[end].kind === 'add') end++
+    for (let k = 0; k < Math.min(added - i, end - added); k++) {
+      const a = lines[i + k].text
+      const b = lines[added + k].text
+      if (a.length > MAX_WORD_DIFF_LEN || b.length > MAX_WORD_DIFF_LEN) continue
+      budget -= a.length + b.length
+      if (budget < 0) return marks
+      const changes = presentableDiff(a, b, { scanLimit: WORD_DIFF_SCAN_LIMIT })
+      const unchanged = a.length - changes.reduce((n, c) => n + c.toA - c.fromA, 0)
+      if (unchanged * 2 < Math.max(a.length, b.length)) continue
+      const removed = changes.filter((c) => c.toA > c.fromA).map((c) => ({ from: c.fromA, to: c.toA }))
+      const inserted = changes.filter((c) => c.toB > c.fromB).map((c) => ({ from: c.fromB, to: c.toB }))
+      if (removed.length > 0) marks.set(i + k, removed)
+      if (inserted.length > 0) marks.set(added + k, inserted)
+    }
+    i = end
+  }
+  return marks
 }
