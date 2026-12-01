@@ -659,8 +659,8 @@ gVisor and under runc, with pamird knowing the calling pod on every call
 - **Its reference is made from the same files.** What a call, a message
   or a field means is written once, as its comment in the `.proto`
   file, which a generated client carries too. The build makes the
-  API's reference from those comments (`protoc-gen-doc`, as Markdown
-  kept in Pamir's repository) and fails where one is missing or the
+  API's reference from those comments (a generator of Pamir's own, as a
+  page of its documentation) and fails where one is missing or the
   reference is out of date, so it cannot fall behind the schema. One
   tool does the checks, `buf`: the comments, and a change that breaks a
   caller. Nothing is published to a registry of schemas. What no one
