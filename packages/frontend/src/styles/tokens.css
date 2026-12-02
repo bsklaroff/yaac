@@ -275,7 +275,7 @@
    * status at 1.6s. The background-work status instead moves soft bands
    * of light steadily up through the mark, one after another. */
   --animate-logo-draw: logo-draw 2.4s cubic-bezier(0.6, 0, 0.2, 1) infinite;
-  --animate-logo-step: logo-step 1.6s cubic-bezier(0.6, 0, 0.2, 1) infinite;
+  --animate-logo-step: logo-step 1.6s cubic-bezier(0.6, 0, 0.2, 1) infinite backwards;
   --animate-logo-rise: logo-rise 3s linear infinite;
   /* A working tile's lane sliding down one repeat of its blocks; YLanes
    * sets each lane's duration, phase and `--lane-repeat`. */
@@ -286,10 +286,12 @@
     42%, 62% { stroke-dashoffset: 0; }
     100% { stroke-dashoffset: -1.05; }
   }
+  /* A stroke's clipping box rising over it from below and sinking back,
+   * and the stroke inside moving the opposite way to stay put. YLogoMark
+   * sets `--logo-step-from` on both, the same distance up and down. */
   @keyframes logo-step {
-    0% { stroke-dashoffset: 1.05; }
-    35%, 70% { stroke-dashoffset: 0; }
-    100% { stroke-dashoffset: 1.05; }
+    0%, 100% { transform: translateY(var(--logo-step-from)); }
+    35%, 70% { transform: translateY(0); }
   }
 
   @keyframes logo-rise {
