@@ -1,4 +1,4 @@
-# Pamir: a small orchestrator for sandboxes
+# Pamir: a small, fast, security-minded container orchestrator
 
 A proposal, not built. Its spikes have run on one machine, inside a
 privileged container as the e2e tier would ("Spikes"). Pamir is three
@@ -55,14 +55,41 @@ On a node Pamir is three programs, each a system service of its own, so
 that pamird's fault or restart is not the connections' nor a
 push's:
 
-| Program | Process | Does | Runs as | Hears from |
+| Program | Started as | Does | Runs as | Hears from |
 |---|---|---|---|---|
-| pamird | `pamird` | the API, Pamir's config, pods through containerd, the floor, the image API | root | the callers of its API sockets |
-| The relay | `pamir-relay` | carries every connection: pods' sockets, imports, brokers, published ports, `egress` pods' DNS; writes what containers print | `pamir-relay`, a user of its own, with `CAP_SYS_RESOURCE` alone | the header of each connection, from pods no one trusts |
-| The registry | `pamir-registry` | serves each namespace's registry over containerd's store | root | builds no one trusts, through the relay |
+| pamird | `pamir daemon` | the API, Pamir's config, pods through containerd, the floor, the image API | root | the callers of its API sockets |
+| The relay | `pamir relay` | carries every connection: pods' sockets, imports, brokers, published ports, `egress` pods' DNS; writes what containers print | `pamir-relay`, a user of its own, with `CAP_SYS_RESOURCE` alone | the header of each connection, from pods no one trusts |
+| The registry | `pamir registry` | serves each namespace's registry over containerd's store | root | builds no one trusts, through the relay |
 
-`pamir` is the command an operator runs, a client of the admin socket,
-and `pamir-netshim` the program in a pod's netshim container.
+**The three are one file, `pamir`.** Its first argument names the
+program it runs as. Each is still a process of its own, under its own
+unit, user and confinement, so what one's fault or restart costs the
+others is as it would be with three files. With any other argument
+`pamir` is the command an operator runs, a client of the admin socket.
+`pamir-netshim` is a program of its own, in a pod's netshim container.
+
+- **One file is one thing to put on a host**, and no two of the three
+  are of different versions on disk.
+- **It costs no memory.** Each program locks its memory (below), and
+  three processes of one file hold one copy of its code between them. A
+  stand-in of 4.4 MB that locked its memory cost each of three processes
+  1.5 MB, against 4.4 MB each as three files.
+- **The relay has the other two's code in its memory**, and it is the
+  one that reads from pods no one trusts. Its user, its one capability
+  and its unit's filter are what bound it, so that code can do nothing
+  there that the relay's own could not. It can be made a file of its
+  own again without a change to the others.
+- **All three show as `pamir` among the host's processes**, so each
+  unit names its program for the journal (`SyslogIdentifier=`).
+
+**`pamir install` writes the units.** They are compiled into the
+program, so a release is that one file and its checksum, and nothing is
+unpacked onto a host. It writes them under
+`/usr/local/lib/systemd/system`, enables and starts none, and expects
+the program at `/usr/local/bin/pamir`, which is what the units name. It
+does not put the program there: the script that fetches a release does.
+Everything else this plan asks of install is this command's to do, and
+is not built.
 
 **pamird is the only writer.** What may connect to what is
 decided there and nowhere else: pods and their sockets, caller lists,
@@ -284,9 +311,12 @@ taken whole still holds what it held. Not run.
 | The relay | every connection it carries, which reconnect, a push among them; published ports, for the moment; the writing of what containers print, which waits in each one's FIFO | pods; the API; the floor; a DNS query, which waits in the socket systemd holds and is answered once the relay is back | reading the directory |
 | The registry | pushes and pulls in flight, which a build retries | pods; the API; every other connection | reading its directory |
 
-The three are replaced apart, the formats of those files being all they
-share. Replacing pamird is a restart of it alone, which stops
-no pod, no connection and no push.
+The three are restarted apart, the formats of those files being all they
+share while they run. On disk they are one file, so an upgrade replaces
+it once and restarts each in its turn, and until the last has restarted
+one runs the older version beside another's newer: each file carries the
+version of its format for that. Replacing pamird is a restart of it
+alone, which stops no pod, no connection and no push.
 
 ## Pods
 
@@ -791,7 +821,8 @@ for one stream alone or for what was printed since a time.
   with the relay's group, mode `0660`, and the relay opens it for
   reading and writing, so the shim's open never waits for a reader. The
   files are under `/var/lib/pamir/logs`, a directory for each pod and a
-  container's two files in it, and the directory is the relay's own:
+  container's two files in it, and the directory is the relay's own,
+  which its unit has systemd make (`StateDirectory=`):
   root's programs read there and write nothing. `/var/lib/pamir` above
   it is root's with the relay's group, as the socket root is, so the
   relay passes through to its logs and no pod's user does. It is on disk and not
@@ -1192,11 +1223,14 @@ pod ── pmr… ──► floor's namespace (the rules) ── up / pamir0 ─
   what keeps a CNI's rules in the host's namespace.
 
 The namespace and its table exist before any pod's veth does. A unit of
-its own makes the namespace once at boot (`pamird floor-init`): it pins
+its own makes the namespace once at boot (`pamir daemon floor-init`): it pins
 the namespace and puts the resolver's address on its loopback, since the
 socket systemd binds there for the relay ("Three programs") fails
 without the address. The socket's unit requires it and is ordered after
-it, and so is pamird's. Two things follow for the unit (spike 27):
+it, and so is pamird's. The registry's is ordered after it and wants it
+without requiring it: the floor's unit also makes `/run/pamir/ns`, the
+one directory the registry's unit lets it write in and cannot start
+without, and a restart of the floor's unit is no reason to end a push. Two things follow for the unit (spike 27):
 
 - **It is an early unit**, ordered before systemd's `sockets.target`
   with no default dependencies. A socket unit is ordered before that
