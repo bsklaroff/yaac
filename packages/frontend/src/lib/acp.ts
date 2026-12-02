@@ -59,6 +59,15 @@ export interface TaskOutput { text?: string; error?: string }
 export interface SubagentTranscript { events?: AcpEventInit[]; error?: string }
 
 /**
+ * How long streamed events wait before they reach the pane, on screen and
+ * hidden. A reply arrives as some twenty events a second, and rendering one
+ * costs time in the conversation's length; a hidden pane only has to be
+ * current when it is shown.
+ */
+const FLUSH_MS = 50
+const HIDDEN_FLUSH_MS = 1000
+
+/**
  * Attach to one conversation for as long as the pane is mounted, or with
  * `observe`, watch it as a reader who cannot drive it (`/acp/observe`): the
  * server then answers only reads. Nothing is dialed while `enabled` is
@@ -72,7 +81,7 @@ export interface SubagentTranscript { events?: AcpEventInit[]; error?: string }
 export function useAcpStream(
   workspaceId: string,
   conversationId: string,
-  { observe = false, enabled = true }: { observe?: boolean; enabled?: boolean } = {},
+  { observe = false, enabled = true, hidden = false }: { observe?: boolean; enabled?: boolean; hidden?: boolean } = {},
 ): AcpStream {
   const [page, setPage] = useState(0)
   const [life, setLife] = useState<string>()
@@ -87,12 +96,30 @@ export function useAcpStream(
   const [permissionModes, setPermissionModes] = useState<AcpStream['permissionModes']>({ available: [] })
   const [efforts, setEfforts] = useState<AcpStream['efforts']>({ available: [] })
   const socketRef = useRef<ReconnectingSocket | null>(null)
+  const hiddenRef = useRef(hidden)
+  hiddenRef.current = hidden
+  const flushRef = useRef<() => void>(() => {})
+  useEffect(() => {
+    if (!hidden) flushRef.current()
+  }, [hidden])
 
   useEffect(() => {
     if (!enabled) return
     const params = new URLSearchParams({ id: workspaceId, session: conversationId })
     /** Whether the current socket has been greeted. */
     let greeted = false
+    /** Events received but not yet handed to React. */
+    let pending: AcpEvent[] = []
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const flush = (): void => {
+      clearTimeout(timer)
+      timer = undefined
+      if (pending.length === 0) return
+      const batch = pending
+      pending = []
+      setEvents((prev) => [...prev, ...batch])
+    }
+    flushRef.current = flush
     const sock = reconnectingSocket(() => `/api/acp/${observe ? 'observe' : 'attach'}?${params}`, {
       open: () => {
         greeted = false
@@ -101,6 +128,7 @@ export function useAcpStream(
         const msg = JSON.parse(data as string) as AcpServerMessage
         if (msg.type === 'hello') {
           greeted = true
+          pending = []
           // Replace, don't merge: each attach resends the last page.
           setPage(msg.page)
           setLife(msg.life)
@@ -114,7 +142,10 @@ export function useAcpStream(
           return true
         }
         if (msg.type === 'event') {
-          setEvents((prev) => [...prev, msg.event])
+          pending.push(msg.event)
+          const boundary = msg.event.type === 'turn-end' || msg.event.type === 'error' || msg.event.type === 'turn-start'
+          if (boundary) flush()
+          else timer ??= setTimeout(flush, hiddenRef.current ? HIDDEN_FLUSH_MS : FLUSH_MS)
           // Only explicit boundaries set `busy`. A `user` event can't be used:
           // `session/load` replays past messages as live updates with no
           // closing boundary, which would leave a restarted workspace stuck
@@ -155,6 +186,9 @@ export function useAcpStream(
     })
     socketRef.current = sock
     return () => {
+      clearTimeout(timer)
+      // A later show of the pane must not flush this socket's batch.
+      pending = []
       sock.close()
       socketRef.current = null
     }

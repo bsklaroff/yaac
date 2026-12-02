@@ -643,6 +643,30 @@ other variables) into the session environment. So the launch empties
 `update-environment` in the same command that creates the session, or the
 liveness client would hand the panes the host's ssh-agent.
 
+## Host commands
+
+Every command the driver runs on the host goes through `runHost` in
+`host.ts`. A built server does not start them itself: it keeps a small
+process beside it, the host runner (`host-runner.ts`, built to
+`dist/host-runner.mjs`), sends it each command over an IPC channel, and gets
+back the output or the way the command failed. Starting a process forks the
+one that starts it, and a fork takes time in that process's memory: about
+twenty milliseconds for the server, in which its event loop answers nothing,
+against under a millisecond for the runner. The port sweep, a changes read
+and a workspace exec all start commands, several a second between them, so
+those forks are kept off the server.
+
+The runner starts with the first command and says when it is up; until
+then the server starts commands itself, so a command is only ever sent to a
+runner that can take it. One that exits is logged in `server.log` and
+started again by the next command, and the commands it owed fail. One that
+exits before it was up (an install without its file) is not tried again:
+the server starts its own commands until it restarts. The runner exits with
+the server. A server run from source has no built runner and starts its
+commands itself. So do the long-lived children the driver holds (the
+liveness clients, a terminal's PTY), and `#domain/git`, which starts git
+directly.
+
 ## Ports
 
 Here the workspace's processes bind host ports directly, so a listener is

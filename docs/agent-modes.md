@@ -307,6 +307,16 @@ handshake, then the conversation's last page in one `hello` frame): that is
 the wait its spinner calls "connecting". The warm-up that pre-attaches terminals
 after a page load covers chat panes too.
 
+A reply arrives as some twenty events a second, so the pane does not render
+each as it lands. It collects them and renders at most every 50 ms, or every
+second while it is off screen, and at once on a turn's start or end and when
+it comes back on screen. A render reaches only the rows whose group changed:
+rows are memoized, and a group that equals the one it replaces keeps its
+identity. A message still arriving is parsed a block at a time
+(`markdownBlocks`), so a chunk re-parses the block it lands in; once the
+message is whole it is parsed as one text, since some markdown (a link or
+footnote definition) reads across blocks.
+
 ### File links
 
 A path that names a file in the checkout opens the file pane on click, at

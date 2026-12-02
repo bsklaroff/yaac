@@ -1,4 +1,7 @@
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX, type ReactNode, type RefObject } from 'react'
+import {
+  memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX, type ReactNode, type RefObject,
+} from 'react'
+import { replaceEqualDeep } from '@tanstack/react-query'
 import clsx from 'clsx'
 import { CodeView, DiffView } from '#components/DiffView'
 import { FileLink, FileLinksContext, Linked, Markdown } from '#components/Markdown'
@@ -9,7 +12,7 @@ import { codeLines, unfence } from '#lib/code'
 import { diffTextPair, type DiffLine } from '#lib/diff'
 import { fileLinksIn, resolveFilePath, type CheckoutFiles, type FileRef } from '#lib/files'
 import { languageForFence, languageForPath } from '#lib/highlight'
-import { messageTime, useTimeZone } from '#lib/time'
+import { fullTime, messageTime, useTimeZone } from '#lib/time'
 import {
   ChevronIcon, CompactionIcon, DeleteIcon, DoneIcon, ExecuteIcon, FailedIcon, FileTextIcon, ForkIcon, InProgressIcon, LoadingIcon,
   InterruptedIcon, MonitorIcon, MoreIcon, MoveIcon, PendingIcon, PlanIcon, PreviewIcon, RenameIcon, SearchIcon, SubagentIcon,
@@ -857,7 +860,7 @@ export function ToolRow({
 
 /** Thinking starts open, unlike a tool call: it reads as part of the
  *  conversation rather than as detail behind it. */
-function ThoughtRow({ text, reveal }: { text: string; reveal: boolean }): JSX.Element {
+function ThoughtRow({ text, reveal, streaming }: { text: string; reveal: boolean; streaming: boolean }): JSX.Element {
   const [open, setOpen] = useOpen(reveal, true)
   return (
     <div>
@@ -866,7 +869,7 @@ function ThoughtRow({ text, reveal }: { text: string; reveal: boolean }): JSX.El
       </DisclosureRow>
       {open && (
         <div className="mt-1 mb-1.5 ml-[18px] border-l-2 border-line pl-3 text-md text-muted">
-          <Markdown>{text}</Markdown>
+          <Markdown streaming={streaming}>{text}</Markdown>
         </div>
       )}
     </div>
@@ -1279,7 +1282,10 @@ export function AcpTranscript({
     const still = new Set(heldKey.split(',').map(Number))
     setHeldShut((cur) => ([...cur].every((seq) => still.has(seq)) ? cur : new Set([...cur].filter((seq) => still.has(seq)))))
   }, [heldKey])
-  const rows = shown.flatMap((g) => (g.kind === 'folded' && isOpen(g) ? [g, ...g.groups] : [g]))
+  const rows = useShared(shown.flatMap((g) => (g.kind === 'folded' && isOpen(g) ? [g, ...g.groups] : [g])))
+  const latestToggle = useRef(toggle)
+  latestToggle.current = toggle
+  const onToggle = useCallback((f: Folded) => latestToggle.current(f), [])
   /** Calls waiting on an unanswered ask: not running, and not interrupted. */
   const asking = new Set(groups.flatMap((g) => (
     g.kind === 'permission' && g.decided === undefined && g.toolCall !== undefined ? [g.toolCall.toolCallId] : []
@@ -1292,63 +1298,124 @@ export function AcpTranscript({
   return (
     <div className="break-words text-base">
       {rows.map((g, i) => (
-        <div
+        <Row
           key={g.kind === 'folded' ? `f${String(g.seq)}` : g.seq}
-          data-seq={g.kind === 'folded' ? undefined : g.seq}
-          className={clsx(i > 0 && (isStep(g) && isStep(rows[i - 1]) ? 'mt-0.5' : 'mt-4'))}
-        >
-          {g.kind !== 'folded' && g.woken !== undefined && (
-            <WokenCaption
-              causes={g.woken}
-              {...(g.at !== undefined ? { at: g.at } : {})}
-              {...(onOpenSubagent !== undefined ? { onOpenSubagent } : {})}
-              {...(onOpenTask !== undefined ? { onOpenTask } : {})}
-            />
-          )}
-          {g.kind === 'folded' ? (
-            <DisclosureRow open={isOpen(g)} onToggle={() => toggle(g)} expandable icon={MoreIcon}>
-              {foldedLabel(g.groups)}
-            </DisclosureRow>
-          ) : g.kind === 'subagent' ? (
-            <ActivityCard
-              category={subagentCategory(g.subagent)}
-              title={g.subagent.name}
-              detail={g.subagent.task}
-              state={g.subagent.state}
-              live={live}
-              {...(onOpenSubagent !== undefined ? { onOpen: () => onOpenSubagent(g.subagent.id) } : {})}
-            />
-          ) : g.kind === 'task' ? (
-            <ActivityCard
-              category={taskCategory(g.task)}
-              title={g.task.name}
-              {...(g.task.summary !== undefined ? { detail: g.task.summary } : {})}
-              state={g.task.state}
-              live={live}
-              {...(onOpenTask !== undefined ? { onOpen: () => onOpenTask(g.task.id) } : {})}
-            />
-          ) : g.kind === 'compaction' ? (
-            <CompactionRow compaction={g.compaction} live={live} reveal={found?.hidden.has(g.seq) === true} />
-          ) : dockAsks && g.kind === 'permission' && g.decided === undefined ? (
-            <div className="flex items-center gap-2 text-md text-warning">
-              <YStatus kind="need" />
-              <span className="truncate">{g.toolCall?.title ?? 'Permission needed'}: waiting for your answer below</span>
-            </div>
-          ) : (
-            <GroupView
-              workspaceId={workspaceId}
-              group={g}
-              reveal={found?.hidden.has(g.seq) === true}
-              {...(g.kind === 'tool' ? { progress: progressOf(g) } : {})}
-              {...(onAnswerPermission !== undefined ? { onAnswerPermission } : {})}
-              {...(waitingOn !== undefined ? { waitingOn } : {})}
-            />
-          )}
-        </div>
+          workspaceId={workspaceId}
+          group={g}
+          {...(i > 0 ? { after: isStep(g) && isStep(rows[i - 1]) ? 'step' : 'message' } : {})}
+          reveal={found?.hidden.has(g.seq) === true}
+          open={g.kind === 'folded' && isOpen(g)}
+          {...(g.kind === 'tool' ? { progress: progressOf(g) } : {})}
+          streaming={busy && i === rows.length - 1}
+          live={live}
+          dockAsks={dockAsks}
+          onToggle={onToggle}
+          {...(onAnswerPermission !== undefined ? { onAnswerPermission } : {})}
+          {...(waitingOn !== undefined ? { waitingOn } : {})}
+          {...(onOpenSubagent !== undefined ? { onOpenSubagent } : {})}
+          {...(onOpenTask !== undefined ? { onOpenTask } : {})}
+        />
       ))}
     </div>
   )
 }
+
+/**
+ * `value`, with each part that equals its counterpart in the last render's
+ * kept as that same object. Grouping builds every group afresh from the
+ * events, so without this a memoized row would see a new group each time.
+ */
+function useShared<T>(value: T): T {
+  const last = useRef(value)
+  last.current = replaceEqualDeep(last.current, value)
+  return last.current
+}
+
+/**
+ * One row of the transcript. Memoized, and given props that hold still
+ * while its group does, so an event renders the rows it changes rather than
+ * the whole conversation.
+ */
+const Row = memo(function Row({
+  workspaceId, group: g, after, reveal, open, progress, streaming, live, dockAsks, onToggle, onAnswerPermission,
+  waitingOn, onOpenSubagent, onOpenTask,
+}: {
+  workspaceId: string
+  group: Group | Folded
+  /** What the row above is, which sets the gap between them; unset for the
+   *  first row. */
+  after?: 'step' | 'message'
+  /** Open the row: it holds a find match. */
+  reveal: boolean
+  /** A folded run's rows are shown. */
+  open: boolean
+  progress?: 'running' | 'interrupted'
+  /** The row's text may still be growing. */
+  streaming: boolean
+  live: boolean
+  dockAsks: boolean
+  onToggle: (folded: Folded) => void
+  onAnswerPermission?: (requestId: string, optionId?: string) => boolean
+  waitingOn?: string | null
+  onOpenSubagent?: (id: string) => void
+  onOpenTask?: (id: string) => void
+}): JSX.Element {
+  return (
+    <div
+      data-seq={g.kind === 'folded' ? undefined : g.seq}
+      className={clsx(after === 'step' && 'mt-0.5', after === 'message' && 'mt-4')}
+    >
+      {g.kind !== 'folded' && g.woken !== undefined && (
+        <WokenCaption
+          causes={g.woken}
+          {...(g.at !== undefined ? { at: g.at } : {})}
+          {...(onOpenSubagent !== undefined ? { onOpenSubagent } : {})}
+          {...(onOpenTask !== undefined ? { onOpenTask } : {})}
+        />
+      )}
+      {g.kind === 'folded' ? (
+        <DisclosureRow open={open} onToggle={() => onToggle(g)} expandable icon={MoreIcon}>
+          {foldedLabel(g.groups)}
+        </DisclosureRow>
+      ) : g.kind === 'subagent' ? (
+        <ActivityCard
+          category={subagentCategory(g.subagent)}
+          title={g.subagent.name}
+          detail={g.subagent.task}
+          state={g.subagent.state}
+          live={live}
+          {...(onOpenSubagent !== undefined ? { onOpen: () => onOpenSubagent(g.subagent.id) } : {})}
+        />
+      ) : g.kind === 'task' ? (
+        <ActivityCard
+          category={taskCategory(g.task)}
+          title={g.task.name}
+          {...(g.task.summary !== undefined ? { detail: g.task.summary } : {})}
+          state={g.task.state}
+          live={live}
+          {...(onOpenTask !== undefined ? { onOpen: () => onOpenTask(g.task.id) } : {})}
+        />
+      ) : g.kind === 'compaction' ? (
+        <CompactionRow compaction={g.compaction} live={live} reveal={reveal} />
+      ) : dockAsks && g.kind === 'permission' && g.decided === undefined ? (
+        <div className="flex items-center gap-2 text-md text-warning">
+          <YStatus kind="need" />
+          <span className="truncate">{g.toolCall?.title ?? 'Permission needed'}: waiting for your answer below</span>
+        </div>
+      ) : (
+        <GroupView
+          workspaceId={workspaceId}
+          group={g}
+          reveal={reveal}
+          streaming={streaming}
+          {...(progress !== undefined ? { progress } : {})}
+          {...(onAnswerPermission !== undefined ? { onAnswerPermission } : {})}
+          {...(waitingOn !== undefined ? { waitingOn } : {})}
+        />
+      )}
+    </div>
+  )
+})
 
 const WAKE_NOUNS: Record<AcpWake['kind'], string> = { task: 'background task', monitor: 'monitor', subagent: 'subagent' }
 
@@ -1397,21 +1464,24 @@ function WokenCaption({
   )
 }
 
-/** When a message was sent, in the viewer's own zone (`useTimeZone`),
- *  leading the faint caption above it, with the full date and zone on hover. */
-export function MessageTime({ at }: { at: number }): JSX.Element {
+/**
+ * When a message was sent, in the viewer's own zone (`useTimeZone`),
+ * leading the faint caption above it, with the full date and zone on hover.
+ * Memoized because reading the zone is slow and a transcript renders one of
+ * these per message.
+ */
+export const MessageTime = memo(function MessageTime({ at }: { at: number }): JSX.Element {
   const timeZone = useTimeZone()
-  const date = new Date(at)
   return (
     <time
-      dateTime={date.toISOString()}
-      title={date.toLocaleString(undefined, { timeZone, dateStyle: 'full', timeStyle: 'long' })}
+      dateTime={new Date(at).toISOString()}
+      title={fullTime(at, timeZone)}
       className="shrink-0 whitespace-nowrap text-sm tabular-nums text-subtle"
     >
       {messageTime(at, timeZone)}
     </time>
   )
-}
+})
 
 /** Tool calls, thinking and folded runs: one-line rows that stack tightly
  *  into a run of steps, set apart from the messages around them. */
@@ -1423,6 +1493,7 @@ function GroupView({
   workspaceId,
   group: g,
   reveal,
+  streaming,
   progress,
   onAnswerPermission,
   waitingOn,
@@ -1431,6 +1502,8 @@ function GroupView({
   group: Exclude<Group, { kind: 'subagent' | 'task' | 'compaction' }>
   /** Open the row: it holds a find match. */
   reveal: boolean
+  /** The group's text may still be growing (see `Markdown`). */
+  streaming: boolean
   /** How to mark an unfinished tool call; see `ToolRow`. */
   progress?: 'running' | 'interrupted'
   onAnswerPermission?: (requestId: string, optionId?: string) => boolean
@@ -1457,12 +1530,12 @@ function GroupView({
   if (g.kind === 'agent') {
     return (
       <div className="leading-relaxed text-text">
-        <Markdown>{g.text}</Markdown>
+        <Markdown streaming={streaming}>{g.text}</Markdown>
         <MessageImages images={g.images} workspaceId={workspaceId} />
       </div>
     )
   }
-  if (g.kind === 'thought') return <ThoughtRow text={g.text} reveal={reveal} />
+  if (g.kind === 'thought') return <ThoughtRow text={g.text} reveal={reveal} streaming={streaming} />
   if (g.kind === 'tool') {
     return (
       <ToolRow

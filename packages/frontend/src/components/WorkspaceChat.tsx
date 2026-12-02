@@ -73,7 +73,7 @@ export function WorkspaceChat({ workspaceId, conversationId, opening, onStarted,
    *  again (a pane shortcut, a tab click, a workspace switch). */
   focusKey?: number
 }): JSX.Element {
-  const stream = useAcpStream(workspaceId, conversationId)
+  const stream = useAcpStream(workspaceId, conversationId, { hidden: !visible })
   const { events, busy, queued, connected, refused, send, permissionModes, efforts } = stream
   // The session holding this conversation, whose agent options it can
   // change while it runs (docs/sessions.md, "Agent options").

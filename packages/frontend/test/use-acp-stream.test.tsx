@@ -260,6 +260,56 @@ describe('useAcpStream', () => {
     expect(JSON.parse(FakeSocket.latest().sent[0])).toEqual({ type: 'prompt', text: 'now' })
   })
 
+  it('holds a hidden pane\'s events until it is shown, a turn ends, or a second passes', () => {
+    vi.useFakeTimers()
+    const { result, rerender } = renderHook(
+      ({ hidden }) => useAcpStream('wt-1', 'acp-1', { hidden }),
+      { initialProps: { hidden: true } },
+    )
+    const deliver = (seq: number): void => act(() => FakeSocket.latest().deliver({ type: 'event', event: agent(seq, `e${seq}`) }))
+    act(() => {
+      FakeSocket.latest().open()
+      FakeSocket.latest().deliver(hello([]))
+    })
+    deliver(0)
+    act(() => { vi.advanceTimersByTime(900) })
+    expect(result.current.events).toHaveLength(0)
+    act(() => { vi.advanceTimersByTime(100) })
+    expect(result.current.events).toHaveLength(1)
+
+    // Shown: what is held lands at once, and later events within 50 ms.
+    deliver(1)
+    rerender({ hidden: false })
+    expect(result.current.events).toHaveLength(2)
+    deliver(2)
+    expect(result.current.events).toHaveLength(2)
+    act(() => { vi.advanceTimersByTime(50) })
+    expect(result.current.events).toHaveLength(3)
+
+    // A turn's end carries the batch before it, in order.
+    rerender({ hidden: true })
+    deliver(3)
+    act(() => FakeSocket.latest().deliver({ type: 'event', event: { type: 'turn-end', seq: 4, stopReason: 'end_turn' } }))
+    expect(result.current.events.map((e) => e.seq)).toEqual([0, 1, 2, 3, 4])
+  })
+
+  it('drops a held batch with its socket, so a later show cannot add it', () => {
+    vi.useFakeTimers()
+    const { result, rerender } = renderHook(
+      ({ hidden, enabled }) => useAcpStream('wt-1', 'acp-1', { hidden, enabled }),
+      { initialProps: { hidden: true, enabled: true } },
+    )
+    act(() => {
+      FakeSocket.latest().open()
+      FakeSocket.latest().deliver(hello([agent(0, 'kept')]))
+      FakeSocket.latest().deliver({ type: 'event', event: agent(1, 'held') })
+    })
+    rerender({ hidden: true, enabled: false })
+    rerender({ hidden: false, enabled: false })
+    act(() => { vi.advanceTimersByTime(2000) })
+    expect(result.current.events).toHaveLength(1)
+  })
+
   it('surfaces the user echo that tells a pane its message was received', async () => {
     // A socket write does not prove the server got the message. The pane
     // waits for the `user` event echo before it clears the input.

@@ -18,7 +18,25 @@ export function relativeAge(utc: string | undefined): string {
   return `${Math.floor(h / 24)}d ago`
 }
 
-/** This browser's IANA time zone. */
+/**
+ * Date formatters by locale and options. Building one costs about fifty
+ * times as much as formatting with it, and a chat pane formats every
+ * message's time each time it renders.
+ */
+const formatters = new Map<string, Intl.DateTimeFormat>()
+
+function formatter(locale: string | undefined, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const key = JSON.stringify([locale, options])
+  let found = formatters.get(key)
+  if (!found) {
+    found = new Intl.DateTimeFormat(locale, options)
+    formatters.set(key, found)
+  }
+  return found
+}
+
+/** This browser's IANA time zone. Read afresh each call, so it follows the
+ *  device; that builds a formatter, so call it once per render at most. */
 export function deviceTimeZone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone
 }
@@ -53,16 +71,21 @@ function knownZone(timeZone: string): boolean {
  *  time of day, and the date too when it was not today there (with the year
  *  when not this one). */
 export function messageTime(at: number, timeZone: string, now = Date.now()): string {
-  const day = (ms: number): string =>
-    new Date(ms).toLocaleDateString('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' })
-  const [sent, today] = [day(at), day(now)]
-  return new Date(at).toLocaleString(undefined, {
+  const day = formatter('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' })
+  const [sent, today] = [day.format(at), day.format(now)]
+  return formatter(undefined, {
     timeZone,
     ...(sent === today ? {} : { month: 'short', day: 'numeric' }),
     ...(sent.slice(0, 4) === today.slice(0, 4) ? {} : { year: 'numeric' }),
     hour: 'numeric',
     minute: '2-digit',
-  })
+  }).format(at)
+}
+
+/** An instant in full, with its date and zone, as a message's time shows
+ *  on hover. */
+export function fullTime(at: number, timeZone: string): string {
+  return formatter(undefined, { timeZone, dateStyle: 'full', timeStyle: 'long' }).format(at)
 }
 
 /** The current time, refreshed every `ms`, for labels relative to now. */

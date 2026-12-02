@@ -278,9 +278,63 @@ const COMPONENTS: Components = {
 
 const PLUGINS = [remarkGfm]
 
-/** Memoized on the text so streaming chunks into the last message doesn't
- *  re-parse every earlier one. */
-export const Markdown = memo(function Markdown({ children }: { children: string }): ReactNode {
+/** A fence's opening or closing line: its marker, and what follows it. The
+ *  line may end in the `\r` of a CRLF text. */
+const FENCE = /^ {0,3}(`{3,}|~{3,})([^\r]*)\r?$/
+
+/** A line that starts a block which can only be read with the rest of the
+ *  text: a link or footnote definition, or HTML that runs past blank lines.
+ *  Either counts inside a quote or a list item too. */
+const WHOLE_ONLY = /^(?:[ \t]*(?:>|[-*+]|\d{1,9}[.)]))*[ \t]*(\[[^\]]+\]:|<(!--|\?|![A-Za-z]|!\[CDATA\[|(script|pre|style|textarea)\b))/im
+
+/** A line that may continue the block above it across a blank line: an
+ *  indented one, a list item or a quote. */
+const CONTINUES = /^(\s|[-*+](\s|$)|\d{1,9}[.)](\s|$)|>)/
+
+/**
+ * `text` cut into parts that render the same apart as together, or whole
+ * when it cannot be cut safely. A cut falls only after a blank line, outside
+ * a code fence, before a line at the left margin that starts a block of its
+ * own, which ends any list or quote above it.
+ */
+export function markdownBlocks(text: string): string[] {
+  if (WHOLE_ONLY.test(text)) return [text]
+  const blocks: string[] = []
+  let fence: string | undefined
+  let start = 0
+  let blank = false
+  for (let at = 0; at < text.length;) {
+    const end = text.indexOf('\n', at)
+    const line = text.slice(at, end === -1 ? text.length : end)
+    const marker = FENCE.exec(line)
+    if (fence === undefined) {
+      if (blank && at > start && line !== '' && !CONTINUES.test(line)) {
+        blocks.push(text.slice(start, at))
+        start = at
+      }
+      // A backtick fence's info string holds no backtick.
+      if (marker && !(marker[1].startsWith('`') && marker[2].includes('`'))) fence = marker[1]
+    } else if (marker && marker[1].startsWith(fence[0]) && marker[1].length >= fence.length && marker[2].trim() === '') {
+      fence = undefined
+    }
+    blank = fence === undefined && line.trim() === ''
+    at = end === -1 ? text.length : end + 1
+  }
+  blocks.push(text.slice(start))
+  return blocks
+}
+
+/**
+ * Memoized on the text so streaming chunks into the last message doesn't
+ * re-parse every earlier one. A message still `streaming` is rendered a
+ * block at a time (`markdownBlocks`), so each chunk re-parses only the block
+ * it lands in; once whole it is parsed as one text.
+ */
+export const Markdown = memo(function Markdown({ children, streaming = false }: {
+  children: string
+  streaming?: boolean
+}): ReactNode {
+  if (streaming) return markdownBlocks(children).map((block, i) => <Markdown key={i}>{block}</Markdown>)
   return <ReactMarkdown remarkPlugins={PLUGINS} components={COMPONENTS}>{children}</ReactMarkdown>
 })
 
