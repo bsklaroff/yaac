@@ -60,7 +60,7 @@ The new relay finds the table among its descriptors. It reads pamird's
 files as a relay does at any start, then takes up the table against
 them, and runs. While the change is made nothing is carried: bytes wait
 in the sockets and pipes they were in, and a connection opened meanwhile
-waits in its listener's queue and is taken when the new relay runs. How
+waits in its listening socket's queue and is taken when the new relay runs. How
 long that is has not been measured.
 
 **What the table holds:**
@@ -69,8 +69,8 @@ long that is has not been measured.
 |---|---|
 | A carried connection | its two descriptors and which is the caller's; its pod, that pod's start and its kind; each direction open or ended, with its pipe if one holds bytes; bytes held in the relay's own buffer, where its cap on pipes put them there; its deadline if it has one; its counts |
 | A connection whose header is not read yet | its descriptor, what was read of the header, and the deadline the header has |
-| A listener | its descriptor and what it is: a pod's socket, by pod and start, or a published port |
-| A pod | what its netshim last reported bound, so a connection to a path socket is carried before that netshim reports again |
+| A listening socket | its descriptor and what it is: a pod's socket, by pod and start, or a published port |
+| A pod | what its netshim last reported bound, so a connection to a path listener is carried before that netshim reports again |
 
 Deadlines are written as times on the clock that does not stop or jump,
 which the new relay reads the same.
@@ -79,7 +79,7 @@ which the new relay reads the same.
 
 - the control connection to each pod's netshim. The old relay's close
   with it, and the new relay dials every pod, as a relay that starts
-  does. A netshim keeps its files meanwhile, and an importer is sent no
+  does. A netshim keeps its files meanwhile, and a caller is sent no
   list until its targets have reported (docs/plans/pamir.md "The relay
   makes the control connection");
 - the watches on pamird's directory and on the host's `resolv.conf`;
@@ -91,9 +91,9 @@ which the new relay reads the same.
 
 **The new relay checks the table against pamird's files.** A pod may
 have gone or been started again between the writing of the table and
-the reading of it. A connection or a listener whose pod and start no
+the reading of it. A connection or a listening socket whose pod and start no
 file names is closed, as it is when a pod's file goes, and a pod with no
-listener in the table has its sockets bound.
+listening socket in the table has its sockets bound.
 
 ## What systemd sees
 
@@ -173,13 +173,13 @@ upgrade is to do.
    caps.
 3. **Connections opened during the change.** A pod dialing in a loop
    while the relay is replaced: every dial answered, none refused, up
-   to the listener's queue.
+   to the listening socket's queue.
 4. **Each failure.** The new file missing; a table of a version the new
    relay does not know; the new relay killed just after the change. The
    first leaves every connection up, and the others are a restart.
 5. **Pods that change meanwhile.** A pod stopped, and one started again
    under its id, between the writing of the table and the reading: the
-   old start's connections closed and its listeners gone, the new
+   old start's connections closed and its listening sockets gone, the new
    start's sockets bound.
 6. **A table written to mislead.** Descriptors that are not sockets,
    lengths past their bounds, a pod no file names: each refused, and the

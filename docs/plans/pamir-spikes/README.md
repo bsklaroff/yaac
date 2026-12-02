@@ -27,7 +27,7 @@ the plan's numbering:
 | 16, 17, 18 | `r7`, `r8`, `r6` |
 | 19 to 22 | `r9`, `r10`, `r11`, `r12` |
 | 23, 24, 25, 26 | `r14`, `r16`, `r13`, `r17` |
-| 27 to 38 | the report of the same number; 31 also has `r31b` and `r31c`, and 32 and 33 share theirs |
+| 27 to 38 | the report of the same number; 31 also has `r31b` and `r31c`, and 32 and 33 share theirs, with `r33c` and `r33d` for 33's later checks |
 | 39, 40, 41 | `r40`, `r41`, `r39` |
 | 42 | `r42` |
 | 43 | `r43` |
@@ -62,6 +62,7 @@ the plan's numbering:
 | `r45/race.sh` with an `ORDER=` knob | a control connection missed when either end dials or looks before it is in place |
 | `r45/flood2.sh` | a pod saturating the relay by connecting to its `control.sock` in a loop |
 | `r33/send3.py` with `envoy.yaml`, `haproxy.cfg` | what a stock proxy reads of a stamp |
+| `r33/send4.py` with `echo.py`, `envoy.yaml`, `haproxy-found.cfg` | a stock proxy taking a stamp's field that has no value, and telling it from none |
 | `r36/mon.py`, `r37/follow.py` | nftables' events as they arrive, and a log followed across its files |
 
 ## Surveys

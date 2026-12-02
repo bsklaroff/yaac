@@ -37,21 +37,21 @@ The controller is several jobs in one program, each forced by a Compose
 feature:
 
 - **It manages the project's pods** through the namespace's management
-  socket, which it imports ("The API"), and keeps each project's state
+  socket, which it names as an upstream ("The API"), and keeps each project's state
   in SQLite on a host path.
 - **It is the broker** every service pod names, so it carries
   service-to-service traffic and outbound traffic ("Service names").
-- **It copies images** into the namespace's registry, which it also
-  imports ("Images").
+- **It copies images** into the namespace's registry, which is
+  another of its upstreams ("Images").
 - **It holds the one published port**, which the CLI reaches it by and
   through which `ports:` are forwarded ("Reaching services from the
   host").
 
 It is a static pod rather than a program on the host because a host
 program reaches no pod's socket except through a published port, and
-both published ports and imports for a host program are root's to set up
+both published ports and upstreams for a host program are root's to set up
 or "not planned" ("On the host, a socket is a published port"). As a
-static pod it imports what it needs, is restarted by Pamir when it
+static pod it names what it needs as upstreams, is restarted by Pamir when it
 fails, and comes back with the machine, by which time Pamir has started
 again the service pods whose restart rule says so.
 
@@ -70,7 +70,7 @@ whenever one of its containers exits, and never restarts a dynamic one
   `always`.** A spec without the field behaves as today, so yaac's
   workspaces, whose restarts are its server's own act, are unchanged.
 - **A restart is a static pod's**: the same id, spec, mounts and
-  declared sockets, new containers, after the wait a static pod's
+  listeners, new containers, after the wait a static pod's
   restart has (a second, doubling to a minute while the pod keeps
   failing, and back to a second once it has run ten minutes). Each is an
   event on the watch, and the worker database already counts a pod's
@@ -193,7 +193,7 @@ with it, and share its limit.
   has changed, removes the pod and starts one under the same id with a
   fresh root, as Docker's recreate makes a new container. Ids are kept
   short, long names hashed, since each becomes a socket file's name
-  under `/run/pod/compose-in/` and a socket's path has 108 bytes.
+  under `/run/pod/compose-in/` and a socket's path has 107 bytes.
 - **Every service pod names a restart rule and a persistent root**
   ("What it asks of Pamir"). The rule is the service's `restart:`, and
   naming one, `never` included, means the service container's exit ends
@@ -222,13 +222,13 @@ carries:
 3. The controller finds the calling pod's project, resolves `db` among
    that project's services and aliases, and picks a running replica of
    it.
-4. It opens that pod's `compose-in` socket, through an import of every
-   socket of that name ("An import leads to one socket, or to every
+4. It opens that pod's `compose-in` socket, through an upstream to every
+   socket of that name ("An upstream leads to one socket, or to every
    socket of a name"), and writes a PROXY v2 header naming the port,
    5432.
-5. The shim in the `db` pod serves `compose-in` as a path socket, so
+5. The shim in the `db` pod serves `compose-in` as a path listener, so
    each connection opens with the relay's stamp. It accepts only those
-   the relay says come from the controller ("A declared socket names
+   the relay says come from the controller ("A listener names
    its callers"), reads the controller's header, and connects to
    `127.0.0.1:5432` inside its pod. `/run/pod` is mounted in the
    shim's container alone, so nothing else in the pod can open
@@ -243,8 +243,8 @@ namespace's default does. The floor drops the host's own addresses and
 private ones for the controller as for any `egress` pod (docs/plans/
 pamir.md "`egress` is the kernel's forwarding").
 
-- **One import, fixed at the controller's start.** `compose-in` is one
-  name, so the controller's import of every socket of it is in its
+- **One upstream, fixed at the controller's start.** `compose-in` is one
+  name, so the controller's upstream to every socket of it is in its
   declaration and needs no change as projects come and go: netshim
   keeps one file for each service pod, `/run/pod/compose-in/<pod>.sock`.
 - **Replicas are load-balanced** by the controller, across the files of
@@ -456,7 +456,7 @@ Each is worth having if the next never comes.
 - **The broker and the shim** against the fake Pamir API that pamird's
   generated client allows (docs/plans/pamir.md "A published
   schema"), with real
-  sockets: a name, a port and a stamp in, the right import and header
+  sockets: a name, a port and a stamp in, the right upstream and header
   out, and every refusal.
 - **The translation** as tables in unit tests: a Compose fragment in, a
   pod spec or a named refusal out.

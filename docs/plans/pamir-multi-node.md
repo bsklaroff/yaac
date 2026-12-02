@@ -167,9 +167,9 @@ metadata with, and the floor drops it for `egress` pods.
 **A node speaks only for its own pods.** Every connection a node holds
 comes from its tunnel address, which the kernel takes only from the
 holder of that node's key, and the control half knows where each pod runs
-because it placed it. A carried connection stamped with a pod id is
-delivered only if that pod is placed on the node whose address it came
-from, which the control node's relay checks against the placements in its
+because it placed it. A carried connection's header names its pod, and
+it is delivered only if that pod is placed on the node whose address it
+came from, which the control node's relay checks against the placements in its
 files; a status
 report or an exec is accepted only for that node's own pods. A compromised
 node can lie to Pamir about its own pods and no one else's. What it can
@@ -220,6 +220,14 @@ bulk holds up no other. Either relay dials: once a worker's tunnel is up
 the control node reaches it there, so a flow that starts at the control
 node's end, the server opening a workspace's stream say, is dialed from
 that end.
+
+Each opens with a header in the format netshim and the relay use
+(docs/plans/pamir.md "The hop between netshim and the relay is a format
+of Pamir's own"), in kinds of its own that carry what arrival says on
+one machine and not between two: the namespace and the calling pod. It
+is not a stamp. A relay writes stamps and parses none, and the spike
+sent one here. Which stamps carry the calling node's field, and what a
+node's name is held to, are settled with those kinds. Not designed.
 
 The connection between pamirds carries control messages only, as the pipe
 does on one machine. So a restart of either pamird stops no flow

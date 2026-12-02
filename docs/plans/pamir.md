@@ -58,7 +58,7 @@ push's:
 | Program | Started as | Does | Runs as | Hears from |
 |---|---|---|---|---|
 | pamird | `pamir daemon` | the API, Pamir's config, pods through containerd, the floor, the image API | root | the callers of its API sockets |
-| The relay | `pamir relay` | carries every connection: pods' sockets, imports, brokers, published ports, `egress` pods' DNS; writes what containers print | `pamir-relay`, a user of its own, with `CAP_SYS_RESOURCE` alone | the header of each connection, from pods no one trusts |
+| The relay | `pamir relay` | carries every connection: pods' sockets, upstreams, brokers, published ports, `egress` pods' DNS; writes what containers print | `pamir-relay`, a user of its own, with `CAP_SYS_RESOURCE` alone | the header of each connection, from pods no one trusts |
 | The registry | `pamir registry` | serves each namespace's registry over containerd's store | root | builds no one trusts, through the relay |
 
 **The three are one file, `pamir`.** Its first argument names the
@@ -93,12 +93,14 @@ is not built.
 
 **pamird is the only writer.** What may connect to what is
 decided there and nowhere else: pods and their sockets, caller lists,
-imports, brokers, published ports. It writes the outcome as files under
+upstreams, brokers, published ports. It writes the outcome as files under
 `/run/pamir/relay`, one for each pod and one for the published ports, as
 containerd leaves each container's spec on disk for its shim. A pod's
 file holds what the relay needs and no more: the pod's id and namespace,
 whether it is a static pod, its labels, its socket directory, its
-broker, its imports, its declared sockets with who may open each, each
+broker, its upstreams, its listeners with who may open each, the
+version of the format its netshim speaks ("The hop between netshim and
+the relay is a format of Pamir's own"), each
 container's FIFOs and the file its output is written to, and for an
 `egress` pod its address and the resolvers its queries go to.
 The labels and the kind are what a caller list is matched against, so a
@@ -130,9 +132,9 @@ program finds the directory as it left it.
   start, in a directory of the relay's own, written under another name
   and renamed. It says one of three things, each replacing the last:
   - *applied*, once everything the pod's file asks for is in place: its
-    sockets bound, its imports set up, its containers' FIFOs held;
+    sockets bound, its upstreams set up, its containers' FIFOs held;
   - *netshim ready*, once the relay holds a control connection to the
-    pod's netshim ("An import leads to one socket, or to every socket of
+    pod's netshim ("An upstream leads to one socket, or to every socket of
     a name"), which is when the caller's containers may start;
   - *failed*, with why, for a file it cannot apply, and pamird reports
     that pod's start as failed with the relay's reason.
@@ -154,8 +156,8 @@ program finds the directory as it left it.
   failed (spike 45). To the relay a pod file that names another start is
   a pod removed and a pod added, whether pamird replaced the file in one
   rename or removed it first: it closes what it carried for the old
-  directory, sets up the new, and tells importers of both, so an
-  importer's file for the pod goes and comes back (spike 14). A start
+  directory, sets up the new, and tells callers of both, so a
+  caller's file for the pod goes and comes back (spike 14). A start
   does not wait for its status without end ("A start overlaps what it
   can").
 - **A pod's file goes when the pod does**, and the relay then closes
@@ -184,7 +186,7 @@ program finds the directory as it left it.
 
   What a relay taken over holds is what it carries: every pod's sockets,
   and each namespace's management socket and registry, where it could
-  write any pod's stamp ("A socket whose listener reads stamps can be
+  write any pod's stamp ("A socket whose program reads stamps can be
   opened only by the relay"). It also reads and writes what every
   container prints, a static pod's included. That is every namespace's
   limits, and not the machine: pamird, which is root, follows no name
@@ -568,14 +570,14 @@ exits, after a wait that doubles
 from a second to a minute while the pod keeps failing and goes back to a
 second once it has run for ten minutes, each restart an event on the watch;
 and a changed declaration replaces the pod, stopped then started, with the
-gap accepted. A restart keeps the pod's id, spec, mounts and declared
-sockets, but its containers are new, each on a fresh writable layer, as
+gap accepted. A restart keeps the pod's id, spec, mounts and listeners,
+but its containers are new, each on a fresh writable layer, as
 the kubelet's are, since runsc refuses to start a container again on a
 layer it has run on, and so is its socket directory ("Three programs").
 There are no rollouts, replicas, rollbacks, liveness probes,
 start ordering or dependencies between them: a pod that needs another
-waits for its import's file ("An import's file is there while its socket
-is"), or retries until it is there, as a program under systemd does.
+waits for its upstream's file ("An upstream's file is there while its
+socket is"), or retries until it is there, as a program under systemd does.
 Needing any of
 those is the sign of growing into Kubernetes, and is refused.
 
@@ -588,7 +590,7 @@ inotify reports only changes made inside the sandbox (spike 8). So a
 static pod that watches files written from outside runs under runc,
 and one under gVisor takes its data over a socket, or is restarted to
 read it again. yaac's site router is under gVisor, and takes its routes
-from the server over a socket it declares
+from the server over a listener of its own
 (docs/plans/off-kubernetes.md "Sites"). A tunnel is declared
 from the start and idles until the server writes its credentials and
 restarts it through the management socket, so it reads them as it starts
@@ -627,10 +629,10 @@ namespace's limits would not allow, so a namespace's own sockets do not
 offer it, and the exec's process holds what its container does.
 
 No connection into a pod is on it. A pod's socket is reached by a pod
-that imports it ("Inside a pod, a socket is a file"), which the relay
-carries, so a connection outlives a restart of pamird. A
+that names it as an upstream ("Inside a pod, a socket is a file"),
+which the relay carries, so a connection outlives a restart of pamird. A
 manager that runs as a pod reaches its pods this way: yaac's server
-reaches every workspace through one import.
+reaches every workspace through one upstream.
 
 It is gRPC, as containerd's API is, and as the interfaces the kubelet
 has to its runtime, its storage drivers and its device plugins are: a
@@ -640,7 +642,7 @@ scripts. Pamir's callers are yaac's server and its own `pamir` command,
 and each gets a generated client. pamird already speaks gRPC to
 containerd and between its halves ("One path for one machine and for
 many"), so its API adds no second server and no second way to describe
-one. A TypeScript client in a pod reaches it through an import, under
+one. A TypeScript client in a pod reaches it through an upstream, under
 gVisor and under runc, with pamird knowing the calling pod on every call
 (spike 31). Three things about it:
 
@@ -730,7 +732,7 @@ gVisor and under runc, with pamird knowing the calling pod on every call
   windows, which Pamir leaves as they are: nothing on the API is bulkier
   than a command's output, which containerd's own exec holds to about 35
   MiB/s whatever the windows. What has to move fast goes by a pod's
-  socket through an import, which the relay splices at 250 to 1,000
+  socket through an upstream, which the relay splices at 250 to 1,000
   MiB/s.
 - **An exec's keystroke** took 2.6 ms from a gVisor pod and 1.6 from a
   runc one at the median, against 1.1 and 0.6 for as many bytes over a
@@ -881,7 +883,7 @@ images its image API would list and remove and its registry serve.
 
 **Every name a caller chooses is a DNS label.** A namespace's name, a
 pod's id, a static pod's name, a container's name and a socket's or an
-import's name each become part of a path: `/run/pamir/ns/<name>`, a
+upstream's name each become part of a path: `/run/pamir/ns/<name>`, a
 pod's directories for its mounts, its scratch, its sockets and its logs,
 its file for the relay and its status file, and
 `/run/pod/site/<pod>.sock` in another pod. So each is a DNS label, as
@@ -891,11 +893,14 @@ A label has no `/` and no `.`, so no name is `..` or leads out of its
 directory, and no two differ only by case. A pod's labels are matched
 and never part of a path, and are not held to it.
 
-- **Each kind has a length.** A namespace's name and a container's are
-  at most 63 characters, a socket's or an import's 36, and a pod's id or
-  a static pod's name 56. A program in a pod opens
-  `/run/pod/<import>/<pod>.sock`, and a socket's path holds 107 bytes,
-  which an import of 36 and a pod of 56 fill exactly. A UUID is 36.
+- **Each kind has a length.** A namespace's name, a container's, and a
+  pod's id or a static pod's name are at most 63 characters, which is
+  all a DNS label holds, and a socket's or an upstream's 29. A program in
+  a pod opens `/run/pod/<upstream>/<pod>.sock`, and a socket's path holds
+  107 bytes, which an upstream of 29 and a pod of 63 fill exactly. So the
+  path's limit falls on the name a person chooses and keeps short
+  (`stream`, `site`, `api`), and not on a pod's id, which is most often
+  generated: a UUID is 36, and an id may carry one behind a prefix.
 - **A name is checked at the API and again where it becomes a path.**
   The control half refuses a request with a name that is not one before
   it commits anything. The relay and netshim read a name as one type,
@@ -904,9 +909,14 @@ and never part of a path, and are not held to it.
   relay sends that does not. A fault in pamird or a relay taken over
   then still makes no path outside its directory.
 - **A few names are Pamir's.** `system` is the reserved namespace. No
-  socket or import is named `ingress` or `egress`, which are Pamir's
-  own in a pod's directory, and a pod's sockets and imports share
-  `/run/pod`, so no two of them share a name.
+  socket or upstream is named `ingress` or `egress`, which are Pamir's
+  own in a pod's directory, and a pod's sockets and upstreams share
+  `/run/pod`, so no two of them share a name. No container is named
+  `netshim`, which is Pamir's own in a pod.
+- **A dynamic pod's id and a static pod's name share one space** in a
+  namespace. A start whose id is a static pod's name is refused, and so
+  is a declaration whose name is a dynamic pod's id, so a stamp's
+  caller is one pod whichever kind it is.
 
 Not run.
 
@@ -918,9 +928,9 @@ of it each serves:
 | Socket | Who opens it | What it serves |
 |---|---|---|
 | `/run/pamir/admin.sock` | root, through `sudo pamir …` | the whole API: namespaces and their limits, static pods, published ports, the floor's openings, and every namespace's pods and images |
-| `/run/pamir/ns/<name>/api.sock`, the namespace's management socket for pods | the relay alone, for a pod the namespace's config names, through an import (yaac's server) | that namespace's pods within its limits, and its images, and nothing else, each call known by the pod that made it |
+| `/run/pamir/ns/<name>/api.sock`, the namespace's management socket for pods | the relay alone, for a pod the namespace's config names, through an upstream (yaac's server) | that namespace's pods within its limits, and its images, and nothing else, each call known by the pod that made it |
 | `/run/pamir/ns/<name>/host.sock`, its management socket for the host, bound only where its config names a group | a program on the host in that group (a test rig's user for a test run) | the same, each call known by the user that made it |
-| `/run/pamir/ns/<name>/registry.sock`, the namespace's registry, which the registry program serves | the relay alone, for a pod the config names, through an import or a broker (yaac's proxy, carrying builds), and for a program on the host, through a published port | what a signed token's scopes allow (below) |
+| `/run/pamir/ns/<name>/registry.sock`, the namespace's registry, which the registry program serves | the relay alone, for a pod the config names, through an upstream or a broker (yaac's proxy, carrying builds), and for a program on the host, through a published port | what a signed token's scopes allow (below) |
 
 A namespace's socket serves that namespace and refuses a request that
 names another, and the registry's namespace is its socket's. The admin
@@ -935,14 +945,14 @@ reaches another.
 
 A pod comes through the relay and the host through a socket file it
 opens, so no socket has callers of both kinds. None of these files is
-mounted into a pod: a pod reaches one only through an import, a socket
+mounted into a pod: a pod reaches one only through an upstream, a socket
 file in its own pod that netshim serves ("Inside a pod, a socket is a
 file"), which the relay carries and checks against that socket's caller
-list, as it does for every socket a pod declares. yaac's server thus
+list, as it does for every listener of a pod's. yaac's server thus
 reaches its management API at a path in its own pod, like everything
 else it reaches, and a pod no config names reaches none of them.
 
-**A socket whose listener reads stamps can be opened only by the relay.**
+**A socket whose program reads stamps can be opened only by the relay.**
 A stamp is bytes at the front of a connection, which anything that can
 open the socket could write. `api.sock` and `registry.sock` are root's,
 with the relay's group and mode `0660`: the relay delivers a pod's
@@ -1102,7 +1112,7 @@ For that to hold:
   namespace sets. It is on every runc pod, and what a namespace chooses
   is whether its pods may use runc at all.
 - **The management socket opens no pod's socket itself.** A socket is
-  reached only by a pod on its caller list ("A declared socket names its
+  reached only by a pod on its caller list ("A listener names its
   callers"). So a taken management socket reaches what its exec reaches,
   in dynamic pods alone, and what a pod it starts is admitted to: the
   sockets that admit dynamic pods by label, a broker's above all.
@@ -1116,9 +1126,10 @@ same limits, two namespaces' pods can mount the same prefixes.
 **Pods have no network. They have sockets.** A yaac sandbox's only links
 to the outside are unix sockets in a directory on its node
 (docs/workspace-egress.md "The contract"). Pamir makes that its model of
-connectivity: a pod declares sockets, and Pamir's relay carries a
-connection between a pod's socket and a program, saying which pod it came
-from. That is what netd's relay does today, made general, and it removes
+connectivity. A pod declares the sockets its programs listen on, its
+listeners, and names the sockets it reaches out to, its upstreams, and
+Pamir's relay carries a connection between a pod's socket and a
+program, saying which pod it came from. That is what netd's relay does today, made general, and it removes
 the CNI, the pod network, Services, DNS and policy at once.
 
 **A pod's network is one of two modes**, which Pamir enforces whatever
@@ -1652,15 +1663,22 @@ fetch a URL, and the metrics name each pod and what it carries.
 
 **There is no host mode.** A pod in the host's own namespace would reach
 the host's loopback, where a local server treats a caller as its owner,
-and would have no floor. yaac needs none: the browser's port is the
-relay's own listener, and node setup is an install step.
+and would have no floor. yaac needs none: the browser's port is one
+the relay itself listens on, and node setup is an install step.
 
 **netshim goes in every pod that carries a connection, and in no other.**
 Pamir adds it, a small container from Pamir's own image, to a pod that
-names a broker, declares a socket or imports one; a pod with none of
+names a broker, declares a listener or names an upstream; a pod with none of
 these has no netshim and no socket directory, and is reached only by
 exec, its logs and its mounts. Nothing is added to a running pod: its
-broker, sockets and imports are fixed by the spec it starts with.
+broker, sockets and upstreams are fixed by the spec it starts with.
+netshim learns them from a file pamird writes into the pod's directory
+under the socket root before netshim starts: whether the pod has a
+broker, each listener with its form and a port's number, and
+each upstream with its shape and its files' owner and mode, as records in
+the format netshim and the relay share ("The hop between netshim and
+the relay is a format of Pamir's own"). pamird writes it once, and
+never again into a directory a pod has since run in. Not run.
 
 **netshim is a pod's first container, started and waited for before any
 of the caller's.** A workload then finds its network there at its first
@@ -1695,7 +1713,10 @@ then takes every TCP connection the pod's other containers make, so they need
 no proxy settings, and hands each to Pamir's relay. It answers their DNS
 queries itself, each name with an address of its own from a reserved
 block, so the name travels with the connection. Any other UDP goes
-nowhere. The relay delivers each connection to the broker the pod's spec
+nowhere. Nor does a connection to an IPv6 address, for now: netshim
+sets no IPv6 route in the pod, so the dial fails at once as
+unreachable, and no name leads to one. The relay delivers each
+connection to the broker the pod's spec
 names, a socket served by another pod of its namespace, stamped with:
 
 - the pod's id, from where the connection arrived, never from netshim;
@@ -1703,8 +1724,9 @@ names, a socket served by another pod of its namespace, stamped with:
 
 That is one wire format: a PROXY protocol v2 header with the pod's id and
 the name in TLVs, which is the header netd's relay writes to the proxy
-today with the name added. Every stamp and every header below is one, so
-a stock proxy (Envoy, HAProxy) reads and writes them. Pamir decides
+today with the name added. Every stamp below is one, so a stock proxy
+(Envoy, HAProxy) reads them. What netshim and the relay exchange is
+not: that hop has a format of Pamir's own (below). Pamir decides
 nothing about the connection: the broker does, and the broker is the
 caller's (for yaac, its egress proxy). Pamir may ship a small reference
 broker, a name allowlist and a splice, for tests and for other users. A
@@ -1721,20 +1743,32 @@ means by them, and what is Pamir's travels in fields of its own:
 | A pod's outbound connection, at its broker | the placeholder | the address and port the program dialed | the calling pod's id, and the name it looked up when there was one |
 | A published port off loopback, at the socket it leads to | the peer's address and port | the address and port it came in by | that it came by a published port |
 | A published port on loopback | the placeholder | the address and port it came in by | that it came by a published port |
-| A pod opening another's socket through an import | the placeholder | the placeholder | the calling pod's id |
+| A pod opening a socket through an upstream, another pod's or its namespace's own | the placeholder | the placeholder | the calling pod's id |
 
 - **A field of its own type for each thing.** The types are in the
   range the format keeps for its users, and none is one a cloud's load
-  balancer writes (`0xE0`, `0xEA`, `0xEE`): `0xE1` the looked-up name,
-  `0xE2` the calling pod's id, `0xE3` a published port, `0xE4` the
-  calling node (docs/plans/pamir-multi-node.md). A stock proxy reads a
+  balancer writes (`0xE0`, `0xEA`, `0xEE`): `0xE1` the calling pod's id,
+  `0xE2` the looked-up name, `0xE3` a published port, `0xE4` the
+  calling node (docs/plans/pamir-multi-node.md). A stamp's fields are in
+  that order, so the pod's id is first wherever there is one and the
+  name follows it. A stock proxy reads a
   field by its type and takes the first of a type it finds, so two
   things under one type with a byte to tell them apart, which is how
   the clouds lay theirs out, would hide the second: Envoy and HAProxy
   both read only the pod's id from a stamp that also carried the name
   that way, and each read every field once it had a type of its own
-  (spike 33). A receiver ignores a type it does not know, so more can
-  be added.
+  (spike 33). The spike ran with the first two numbers the other way
+  round, the name as `0xE1`, and since neither proxy treats any of the
+  four as its own, which thing has which number changes nothing it
+  showed. A receiver ignores a type it does not know, so more can be
+  added.
+- **A published port's field has no value.** That it is there is what
+  it says. The destination gives the address and the port already, and
+  the field is there so that a receiver need not take the lack of a
+  pod's id for a published port: a stamp of some later kind that names
+  no pod would else be taken for one, by a program that knows its owner
+  by this. Both proxies took the empty field and told it from none
+  (spike 33).
 - **No namespace.** A receiver hears only pods of its own namespace, so
   a pod's id is enough, and a field that never varies is one a receiver
   could come to lean on.
@@ -1751,17 +1785,58 @@ means by them, and what is Pamir's travels in fields of its own:
   zero source alone, beside a real destination. Loopback would do for
   the proxies too, and is not used because a receiver that trusts what
   comes from loopback would then trust every caller.
-- **At most 1,024 bytes.** The relay closes a connection whose header
-  from netshim is longer, and writes none longer.
+- **At most 1,024 bytes.** The relay writes no stamp longer, and the
+  longest it can write is 350.
 
-The header netshim writes the relay is Pamir's own, shared by the two in
-one crate, and no part of this.
+**The hop between netshim and the relay is a format of Pamir's own**,
+shared by the two in one crate, and no part of the stamp. Every
+connection between them, either way, opens with one header: a version,
+a kind, a length, and exactly that kind's fields, 264 bytes at most.
+The control connection's messages are in the same framing ("The relay
+makes the control connection"), and so is the file netshim reads at its
+start ("netshim goes in every pod"), so netshim holds one parser, which
+is no JSON's.
+
+- **netshim opens its connections on one socket**, `egress.sock`,
+  which the relay binds in the pod's directory for every pod with a
+  netshim. Its header says which of two things the connection is: one
+  a program dialed, for the pod's broker, with the address and port and
+  the name it looked up; or one through an upstream, with the
+  upstream's name, and the pod's where the program chose a pod's file
+  in a directory. The calling pod is never in it: the relay knows that
+  by the socket.
+- **The relay opens its connections on `ingress.sock`**, which netshim
+  binds. Its header names the listener a delivery is for, or
+  says that the connection is the control connection. A path listener's
+  stamp follows the header as the first of the bytes netshim moves, so
+  netshim passes it on unread, and the relay parses no stamp anywhere.
+- **The format has a version, which a pod's file names.** A netshim
+  speaks one version for its pod's life, and the relay speaks every
+  version a running pod's netshim has. On a connection the relay opens
+  it has heard nothing from that netshim, so pamird records the version
+  with the pod and writes it into the pod's file ("Three programs"). A
+  pod whose netshim speaks a version the relay does not has its file
+  answered as failed, and its start fails with that reason.
+- **A header that does not read closes its connection**, in the relay
+  and in netshim, and neither answers it.
+
+Not run: the spikes used PROXY protocol v2 on this hop, and lines of
+JSON on the control connection.
 
 **A stamp's name is what the pod looked up, not what the connection
 says.** netshim gives each name a pod asks for an address of its own and
 keeps the list, so a connection to that address is stamped with the name,
 and a broker can act on a protocol that never says one, ssh's or a
-database's. Two rules keep that name from misleading:
+database's. A name is lowercase: labels joined by single dots, each of
+1 to 63 letters, digits, `-` and `_`, 253 bytes at most with no dot at
+its end, the lengths being what a DNS query can carry. Its last label is
+never a number, in decimal or as `0x` and hexadecimal digits, so that no
+name is one a dialer would read as an IPv4 address (`127.1`,
+`0x7f000001`), and it does not begin with `-`, so that no program handed
+the name reads it as an option. netshim gives no
+address to anything else and the relay closes a connection whose header
+carries anything else, so a broker's list never meets a capital, a
+space or a slash. Two rules keep that name from misleading:
 
 - **A request's own name comes first.** Where a connection carries a name
   of its own, TLS's server name or HTTP's `Host`, a broker acts on that
@@ -1793,9 +1868,11 @@ database's. Two rules keep that name from misleading:
     down gives.
   - Nothing gives an address back. The count falls only when the pod
     ends, so a pod at its cap stays there until it is started again.
-  - netshim logs the first refusal and tells the relay, which counts
-    refusals for each pod with its metrics, so an operator sees a pod at
-    its cap without reading its log.
+  - netshim logs the first refusal and tells the relay how many it
+    has refused since it last said, over the control connection. The
+    relay adds them up for each pod with its metrics, so an operator
+    sees a pod at its cap without reading its log, and a pod that asks
+    for names without end sends no faster than the relay reads.
   - Pamir's config may raise the cap, to the millions: the block holds
     16.7 million addresses, and what a higher cap costs is the pod's
     memory, 280 to 790 MB at a million as the spike kept them.
@@ -1832,7 +1909,7 @@ rule from the host before the pod starts, over netlink ("pamird runs
 not: an address from the reserved block on loopback, named as the default
 route's source, without which a connection to any other address hangs.
 
-**A declared socket names its callers.** Each socket a pod declares lists
+**A listener names its callers.** Each of a pod's listeners lists
 who may open it, and the relay checks the list before it connects. An
 entry is one of two kinds, which the relay tells apart by how the pod was
 started, not by anything the pod says of itself:
@@ -1852,7 +1929,7 @@ manager included. So a taken management socket reaches no socket a
 static pod keeps for another static pod, such as the one the router
 serves the tailnet tunnel.
 
-**Nothing a pod names leaves its namespace.** Its broker, each import and
+**Nothing a pod names leaves its namespace.** Its broker, each upstream and
 each entry of a caller list resolve among the pods of the pod's own
 namespace and nowhere else. A pod's id is unique only there, and that is
 enough for a stamp: a broker hears no pod of another namespace, so an
@@ -1881,17 +1958,17 @@ unless Pamir's config says otherwise: a program that fills it gets
 `ENOSPC`, where an uncapped one past the pod's limit would have the whole
 pod OOM-killed. Empty, it costs nothing.
 
-- **An import**, for a program reaching out of its pod: the pod names a
+- **An upstream**, for a program reaching out of its pod: the pod names a
   socket (the router's `public`), netshim keeps a file for it
   (`/run/pod/public.sock`) while that socket is there, and carries each
   connection through the relay,
   which checks the far socket's caller list. cloudflared reaches the
-  router this way, as the origin `unix:/run/pod/public.sock`. An import is
+  router this way, as the origin `unix:/run/pod/public.sock`. An upstream is
   never a loopback port. A port answers anything in the pod that can be
   made to dial it, such as a program fetching a URL someone else supplied,
   and no URL names a file. A program that can only dial TCP gets a
   forwarder from whoever writes its pod, not from Pamir.
-- **A declared socket** is served in one of two forms.
+- **A listener** is served in one of two forms.
   - As a **path**, the program binds a file in `/run/pod`, and each
     connection netshim delivers there opens with the relay's stamp,
     which names the caller: a pod, or the published port a connection
@@ -1900,7 +1977,9 @@ pod OOM-killed. Empty, it costs nothing.
     yaac's proxy taking its feed from the server.
   - As a **port**, netshim dials a loopback port and delivers the bytes
     alone, for a program that can neither bind a file nor read a stamp,
-    such as a release's web server. That program cannot tell a delivery
+    such as a release's web server. The relay names the listener and never
+    the port, and netshim dials only a port its pod declared, so a relay
+    taken over reaches no other. That program cannot tell a delivery
     from a dial made inside its own pod, so a port belongs only in a pod
     where nothing dials on anyone else's behalf. A sandbox is such a pod;
     yaac's proxy and server are not.
@@ -1909,7 +1988,7 @@ pod OOM-killed. Empty, it costs nothing.
 reached from outside the pod only through the relay, so between pods a
 stamp is the relay's word and nothing else can write one: no sandbox can
 pose to a broker, to its manager or to another sandbox. Inside a pod it
-is weaker. A path socket's file is in `/run/pod`, and a program of the
+is weaker. A path listener's file is in `/run/pod`, and a program of the
 same pod that can open the file connects to it without the relay, and
 writes whatever stamp it likes. Who can open the file is the pod's own
 to arrange, by which of its containers mount `/run/pod` and by the
@@ -1920,11 +1999,11 @@ nothing the pod's own programs should not have. yaac's proxy, server and
 router share their pods with nothing else; streamd shares a sandbox with
 the code it runs for, and gives its caller nothing beyond that sandbox.
 
-**A path socket is ready when it is bound.** netshim watches `/run/pod`,
-and when a program binds a declared socket's file there it tells the
+**A path listener is ready when it is bound.** netshim watches `/run/pod`,
+and when a program binds a listener's file there it tells the
 relay, over the control connection the relay holds to it (below). Until then the
 relay carries no connection to that socket and names the pod to no
-importer of it, and when the file goes netshim tells the relay that too.
+caller of it, and when the file goes netshim tells the relay that too.
 So a caller learns that a program is listening from the kernel's own
 notice of a file, with nothing polled, nothing retried and nothing the
 program must say: a file is the signal at both ends. A netshim reports
@@ -1932,41 +2011,44 @@ all that is bound whenever a control connection is made to it.
 
 - A program that binds its file and listens a moment later is reported
   at the bind. Binding and listening back to back was never caught
-  between the two in 1,000 tries, the way to the importer being
+  between the two in 1,000 tries, the way to the caller being
   milliseconds long, but a program that must never be reported early
   binds under another name, listens, and renames the file into place,
   which netshim sees as it sees a bind (spike 19).
-- netshim does that itself for every file it offers an importer: it
+- netshim does that itself for every file it offers a caller: it
   binds under another name, listens, and renames. A file made by binding
   in place was caught before it listened in a few tries of a thousand.
-  So an importer's watch is for a file moved into place.
+  So a caller's watch is for a file moved into place.
 - It says a program began to serve, not that it still does: a program
-  that dies leaves its file, its pod stays named to importers, and a
+  that dies leaves its file, its pod stays named to callers, and a
   connection to it is closed.
 - A pod stays named while its netshim is away. The relay keeps a pod's
   last report until the pod's netshim reports again or the pod goes, so
-  a netshim that restarts takes no file from any importer.
+  a netshim that restarts takes no file from any caller.
 - A port has no such notice. Nothing tells netshim that a program has
-  begun to listen on one, short of trying it, so a port socket is taken
+  begun to listen on one, short of trying it, so a port listener is taken
   as there from its pod's start, and a caller that must know asks the
   program some way of its own.
-- From a program's bind to an importer's watch reporting its file took
+- From a program's bind to a caller's watch reporting its file took
   3 to 5 ms under gVisor and under 1 ms under runc, and 5 to 7 ms and
   2 to 3 ms with 500 pods (spike 19).
 
-**An import leads to one socket, or to every socket of a name.** One of
+**An upstream leads to one socket, or to every socket of a name.** One of
 the first kind names a pod's socket (the router's `public`) or one of its
 namespace's own (the management API, the registry), and the program just
-connects. One of the second kind names only a socket (`site`), and leads
-to that socket in whichever pods of its namespace declare it and list the
-importer as a caller. It is a directory, not a file: netshim keeps one
+connects. One of the second kind names only a listener (`site`), and
+leads to that listener in whichever pods of its namespace declare one
+of the name and list this pod as a caller. It is a directory, not a file: netshim keeps one
 socket file in it for each such pod, `/run/pod/site/<pod>.sock`, and the
 program picks a pod by which file it opens, so it speaks nothing of
 Pamir's. netshim learns the pods over a control connection, on which
-it also reports the pod's own path sockets as they are bound. The relay
-sends each import's whole list of pods when the connection is made and
-after that only each pod added or removed. A pod's start then costs the
-relay one short message to each importer of its sockets, however many
+it also reports the pod's own path listeners as they are bound. The relay
+sends each upstream's whole list of pods when the connection is made and
+after that only each pod added or removed. A whole list is its pods a
+message each, between one that begins it and one that ends it, at which
+netshim removes any file the list did not name, so no message grows
+with the namespace. A pod's start then costs the
+relay one short message to each caller of its sockets, however many
 pods the namespace has, and netshim binds or removes one file and
 sleeps between (in spike 8, which sent whole lists to 20 pods, a file
 appeared within 0.1 s of its pod). Polling a list file instead cost
@@ -1974,29 +2056,29 @@ appeared within 0.1 s of its pod). Polling a list file instead cost
 trapped call and a watch inside the sandbox never sees a file the host
 changes.
 
-**An import's file is there while its socket is.** That holds for an
-import of one pod's socket as for a directory of them. To the relay and
+**An upstream's file is there while its socket is.** That holds for an
+upstream to one pod's socket as for a directory of them. To the relay and
 netshim the first is a list of one pod or of none, sent and kept current
 over the control connection as a directory's is: netshim moves the file
 into place when the relay names the pod, and removes it when the pod
 goes. The relay names a pod once its socket is there, a path when it is
-bound and a port from its pod's start ("A path socket is ready when it
+bound and a port from its pod's start ("A path listener is ready when it
 is bound"). So a program that needs another pod's socket watches for its
 own file and connects once, where it would else dial, wait and dial
 again: a static pod started ahead of the one it needs, a tunnel ahead of
 its router, waits on the kernel's notice of a file and on no timer.
 
 - A program that only connects is refused for want of the file, at
-  once, where it was closed for want of a listener, and retries as it
+  once, where it was closed for want of a program listening, and retries as it
   would have.
 - The file says what a directory's says and no more: that the socket's
   program began to serve.
-- An import of one of the namespace's own sockets, the management API
+- An upstream to one of the namespace's own sockets, the management API
   or the registry, is there from the pod's start. Those are pamird's
   and the registry's to serve, and no pod's to bind.
 
 Not run: the spikes kept a directory's files this way (spikes 8, 14 and
-19), and an import of one socket as a file that was always there.
+19), and an upstream to one socket as a file that was always there.
 
 **The relay makes the control connection, and netshim never dials for
 it.** It is a connection into the pod's `ingress.sock`, as a delivery
@@ -2020,15 +2102,15 @@ after its start with 5 pods and 58 to 115 ms with 500, where a netshim
 that retried took 0.95 to 4.65 s, as its wait had grown. No order of
 the two starts left a pod without one in 4,000 trials, 400 of them
 within a millisecond of each other, nor in 1,200 with real pods under
-gVisor and runc. Three things go with it:
+gVisor and runc. Four things go with it:
 
-- **A relay that starts holds an importer's list until its targets have
-  reported.** An importer's connection is made before the pods it
+- **A relay that starts holds an upstream's list until its targets have
+  reported.** A caller's connection is made before the pods it
   leads to have said what they have bound, and a list sent then is
-  empty: the importer removed every file and bound them again, over 0.3
-  to 1.0 s with 500 pods. So the relay sends an importer no list until
+  empty: the caller removed every file and bound them again, over 0.3
+  to 1.0 s with 500 pods. So the relay sends a caller no list until
   every netshim it dialed at its start has reported, or 500 ms have
-  passed. No file then went, and a connection through the importer was
+  passed. No file then went, and a connection through the caller was
   answered 62 to 94 ms after the relay's start (spike 45). It is one
   wait at the relay's start and no timer after.
 - **A netshim with no control connection moves its socket into place
@@ -2036,6 +2118,18 @@ gVisor and runc. Three things go with it:
   full queue is refused, and the relay does not dial again. The move is
   the relay's cue to, and it follows netshim's own work, not a clock. A
   netshim that holds a control connection never does it. Not run.
+- **A message that does not read is dropped where the next can be
+  found, and the connection closed where it cannot.** Where the framing
+  reads and a name in it does not, the reader drops that message and
+  reads on, binding nothing for it. Where the framing itself does not
+  read, the reader has lost its place, and closes the connection: the
+  next begins with whole lists both ways. After such a close each side
+  lets the connection be made once more, netshim by moving its socket
+  into place again and the relay by dialing when it does. If that one
+  ends the same way, netshim does not ask again and the relay stops
+  watching that pod's directory, until the relay starts again or the
+  pod's file changes, so a fault that every list sets off is no loop.
+  Not run.
 - **The relay watches a pod's directory only while it holds no control
   connection to that pod.** Otherwise a netshim renaming files without
   end kept the relay's thread nine tenths busy, from a gVisor pod, with
@@ -2044,41 +2138,42 @@ gVisor and runc. Three things go with it:
   still do it, as a pod can open connections without end, and is held
   as that is ("The relay caps what it carries"). Not run.
 
-A netshim that has been dialed is sent each import's whole list again,
+A netshim that has been dialed is sent each upstream's whole list again,
 and removes any file the list no longer names. A connection to a file goes
 to the relay naming that pod, and the relay delivers it when that pod
-exists, declares the socket and lists the caller, and closes it
+exists, has that listener and lists the caller, and closes it
 otherwise: the list is netshim's convenience, and the relay's check is
 the wall, so a netshim that names a pod off its list gains nothing.
 
 The far socket's caller list is the check in both kinds, so the second
-reaches nothing an import of the first kind to each pod would not. It is
+reaches nothing an upstream of the first kind to each pod would not. It is
 for a pod whose spec only the admin socket changes and whose peers come
 and go: which peers exist is then data Pamir keeps current, and which one
 to use is data the pod reads, as everything that changes for a static
-pod is. yaac's router reaches every release through one such import,
+pod is. yaac's router reaches every release through one such upstream,
 each release a cluster whose endpoint is its file, and yaac's server
 every workspace through another: each workspace declares a `stream`
-socket as a path, with the server as its one caller, and the server
-opens `/run/pod/stream/<pod>.sock`. The relay tells the importer's
+listener as a path, with the server as its one caller, and the server
+opens `/run/pod/stream/<pod>.sock`. The relay tells the caller's
 netshim of a pod once the pod's socket is there: for a path, when the
-pod's netshim reports it bound ("A path socket is ready when it is
+pod's netshim reports it bound ("A path listener is ready when it is
 bound"), and for a port, when the relay takes the pod's file. The
-importer may watch its directory for the file: a watch reports it under
+caller may watch its directory for the file: a watch reports it under
 runc and under gVisor, where netshim makes the file inside the
-importer's own sandbox (spike 14). So the server opens a workspace's
+caller's own sandbox (spike 14). So the server opens a workspace's
 stream once, when its file appears, and the program is listening. Each
-file is a socket netshim listens on, so such an import costs netshim
+file is a socket netshim listens on, so such an upstream costs netshim
 one descriptor for each pod it leads to.
 
 **On the host, a socket is a published port.** Pamir's config maps a
 loopback port on a node (for yaac's, the control node) to a pod's
-declared socket (`127.0.0.1:8790` to the server's `api`), and the relay
+listener (`127.0.0.1:8790` to the server's `api`), and the relay
 carries each connection. The browser, the `yaac` CLI and
 `tailscale serve` use these, so no program on the host is handed a path
 under the socket root. Only a port whose socket authenticates every
 request, such as the server's token listener, may be published on another
-address. A published port is 1,024 or above: the relay binds it as its
+address, which is IPv4 for now, as a stamp's are. A published port is
+1,024 or above: the relay binds it as its
 own user, which the kernel lets bind no lower (spike 27). A node's
 settings may allow lower ones, and install then grants the relay's unit
 `CAP_NET_BIND_SERVICE` too, which binds a low port and does nothing
@@ -3031,7 +3126,7 @@ TCP below what a kernel-routed container gets:
   connection's header it moves the bytes between the two sockets with
   `splice`, never through its own memory: a pod's socket to its broker's,
   the server to a workspace's stream socket, a published port to its pod,
-  and an import's far end. That carries 2.3 GB/s where copying through
+  and an upstream's far end. That carries 2.3 GB/s where copying through
   small buffers carries under 1.
 - **Pipes are pooled, in the relay and in netshim**, as HAProxy and Go's
   own socket copy pool theirs. A splice between two sockets passes
@@ -3081,7 +3176,7 @@ TCP below what a kernel-routed container gets:
   did with the relay idle (spike 13).
 - **netshim splices too.** After it writes a connection's header it moves
   the bytes both ways with `splice`, for egress, for `ingress.sock` and
-  for imports. Under runc both of its sockets are kernel sockets, so with
+  for upstreams. Under runc both of its sockets are kernel sockets, so with
   the relay and the broker doing the same, a carried TCP connection never
   crosses user space after its header; a sockmap can drop even the pipe.
   Under gVisor the Sentry emulates `splice` over its own network stack,
@@ -3246,8 +3341,8 @@ shows a watch's events delivered and pamird not ended meanwhile, and
 fifty starts at once committed in fewer syncs than there were starts.
 One restarts containerd while a pod's container exits, and shows the
 exit on the watch once pamird has its events back.
-One starts a pod that imports another's path socket ahead of that pod,
-and shows its import's file absent until the other has bound, there
+One starts a pod with another's path listener as an upstream ahead of
+that pod, and shows its upstream's file absent until the other has bound, there
 once it has, and gone and back when the other is restarted.
 One puts a link to a file of root's, and then a FIFO, where a
 container's log file should be, as the relay's user, and shows that the
@@ -3272,7 +3367,7 @@ and shows every one stopped and removed when pamird next starts, and
 with a `control.db` it cannot read, pamird not started and no pod
 stopped.
 One restarts the relay under 500 pods and shows every pod's control
-connection back and no importer's file removed, and a netshim whose
+connection back and no caller's file removed, and a netshim whose
 relay is stopped making no system call until it is dialed. One starts a
 pod again under its id and shows the earlier start's status never taken
 for the new one's.
@@ -3280,13 +3375,19 @@ One asks for a namespace, a pod, a container and a socket whose names
 hold a `/`, are `..`, have a capital or are a character too long, and
 shows each refused with nothing made, and a pod's file written with
 such a name answered by the relay as failed.
+One writes a pod's file that names a version of netshim's format the
+relay does not speak, and shows the start failed with that reason and
+no other pod touched. One sends the relay and netshim each a header
+whose framing does not read and a control message whose name does not,
+and shows the first closed, the second dropped with its connection
+kept, and after two such closes running no further dial.
 One holds a few thousand idle connections open through the relay and
 shows that a program of root's with no capabilities is still given a pipe
 of the default size. One kills pamird every few seconds under a caller that subscribes again
 at once, with no ping set, and shows that no call is left open with
 nothing behind it.
 Another restarts each program under load: an
-import's connection, an `egress` pod's and a push outlive pamird's
+upstream's connection, an `egress` pod's and a push outlive pamird's
 restart while new ones open and DNS answers, and the relay and the
 registry each come back from their files with pamird stopped.
 
@@ -3294,8 +3395,8 @@ registry each come back from their files with pamird stopped.
 
 The three programs on one machine: start, stop, exec and watch a pod under a
 caller's id; the control half's database and each node's; namespaces and their sockets; the
-two network modes and the floor; netshim, the relay and brokers; declared
-sockets with their callers; published ports and imports; the
+two network modes and the floor; netshim, the relay and brokers;
+listeners with their callers; published ports and upstreams; the
 registry and the image API; logs; static pods and namespace limits. The gRPC
 API and its schema, from which the driver's client and the in-memory
 fake its unit tests use are made. This is
@@ -3351,7 +3452,7 @@ namespace standing for the host's.
    arrived; a stamp carries no namespace, "The stamp's layout is part of
    Pamir's API") and the destination and looked-up name (from netshim), a
    name carried on port 22 as on 443. Each name gets an address of its own,
-   kept in the pod's directory. A declared socket refuses a caller its
+   kept in the pod's directory. A listener refuses a caller its
    list leaves out, and a pod of another namespace with the same id. A
    socket file bound in one container is opened from another over a
    tmpfs the sandbox shares and over a host directory with `host-uds`. An
@@ -3368,7 +3469,7 @@ namespace standing for the host's.
    Under runc netshim's loopback route needed a source address (now in
    "A pod can ask for transparent egress"), and a pod held 77 to 90 host
    threads ("The engine"). Envoy writes no PROXY header at all from a
-   path listener, which is why an import of every socket of a name is a
+   path listener, which is why an upstream to every socket of a name is a
    directory of files rather than a header the program writes.
 3. **A pod whose root is not the host's.** It holds, with the image
    id-mapped rather than copied ("A namespace's pods are held to its
@@ -3408,7 +3509,7 @@ namespace standing for the host's.
    cut mid-way. Emptying the file instead also left the writer carrying on
    at the new end, unsparse. ext4 and overlayfs over it collapse; tmpfs
    refuses.
-8. **An import of every socket of a name, as a directory.** A stock
+8. **An upstream to every socket of a name, as a directory.** A stock
    Envoy router in a gVisor pod routed `Host` names to
    `/run/pod/site/<pod>.sock` files that netshim kept from the lists the
    relay pushed over its control connection: a pod added got its file in
@@ -3526,18 +3627,18 @@ namespace standing for the host's.
       relay still waiting on a receiver that neither reads nor closes.
 
     Not run: a relay of several threads, or a micro-VM's vsock.
-14. **An import of every socket of a name, at 500 pods.** The relay
-    sending an import's whole list once and then each change, 500 pods
-    declaring `stream` with one importer as their caller, and the
-    importer a real pod with a watch on its directory in another
+14. **An upstream to every socket of a name, at 500 pods.** The relay
+    sending an upstream's whole list once and then each change, 500 pods
+    declaring `stream` with one pod as their caller, and that
+    pod a real one with a watch on its directory in another
     container:
     - the watch reported every file netshim bound and removed, under
       gVisor and under runc, 20 of 20 each way;
-    - from a pod's file being written to the importer's watch reporting
+    - from a pod's file being written to the caller's watch reporting
       its socket file took 25 ms at the median under gVisor and 22 ms
       under runc, about 10 ms of it the relay reading all 501 files
       (spike 15);
-    - a pod replaced under its id in one rename left the importer's file
+    - a pod replaced under its id in one rename left the caller's file
       in place, with connections going to the old pod until 6 ms after
       and to the new from then; removed and written again 0.3 s later,
       the file went and came back, and a connection opened between
@@ -3548,7 +3649,7 @@ namespace standing for the host's.
       1,024 descriptors, which the limit Pamir gives its container
       covers.
 
-    Not run: an importer reconnecting while files change, or a relay's
+    Not run: a caller reconnecting while files change, or a relay's
     restart with 500 pods.
 15. **The relay's files at scale.** The relay's one thread, away from
     carrying connections for each pod's start or stop:
@@ -3613,15 +3714,15 @@ namespace standing for the host's.
 
     Not run: Pamir's own registry and image API, or a build for several
     platforms.
-19. **A path socket is ready when it is bound.** netshim watching
-    `/run/pod` and reporting a declared path socket's file to the relay,
-    the relay naming a pod to importers only while its socket is bound,
+19. **A path listener is ready when it is bound.** netshim watching
+    `/run/pod` and reporting a path listener's file to the relay,
+    the relay naming a pod to callers only while its socket is bound,
     five real pods and 495 stand-ins, under gVisor and under runc:
-    - before a program bound, the importer's directory was empty; once
+    - before a program bound, the caller's directory was empty; once
       it bound, netshim in another container of its sandbox saw the
-      file, the importer's file appeared, and the importer's one
+      file, the caller's file appeared, and the caller's one
       connection reached the program with the relay's stamp in front;
-    - from the bind to the importer's watch reporting its file: 3 to
+    - from the bind to the caller's watch reporting its file: 3 to
       5 ms under gVisor and 0.5 to 1 ms under runc with five pods, 5 to
       7 ms and 2 to 3 ms with 500;
     - a program that waited 10 ms or more between binding and listening
@@ -3629,15 +3730,15 @@ namespace standing for the host's.
       it never was in 1,000 tries, nor when it bound under another name,
       listened and renamed, which netshim saw and which left the socket
       connectable under both runtimes;
-    - the importer's own file was caught before netshim listened on it
+    - the caller's own file was caught before netshim listened on it
       in 4 to 6 tries of 1,000 while netshim bound it in place, and in
       none of 1,000 once netshim renamed it into place;
-    - a program that unlinked its file took the importer's with it; one
+    - a program that unlinked its file took the caller's with it; one
       killed with its file left stayed named, and a connection to it
       was closed with no reply;
-    - a restarted relay had its importers' files back in under 2 s with
+    - a restarted relay had its callers' files back in under 2 s with
       no program doing anything, and a restarted netshim found the
-      socket already bound and no importer's file went;
+      socket already bound and no caller's file went;
     - a connection closed whole on an error in one direction lost a
       reply in flight in 107 of 1,000; ending only that direction lost
       none.
@@ -3992,18 +4093,18 @@ namespace standing for the host's.
 
     Not run: yaac's base and tools images; layers compressed with zstd;
     pamird's own joining of unpacks; or a machine restarted part way.
-31. **The API as gRPC, from TypeScript through an import.** A stand-in
+31. **The API as gRPC, from TypeScript through an upstream.** A stand-in
     for pamird (tonic 0.14) on a namespace's `api.sock`, reading the
     relay's stamp ahead of each connection, a second socket for the host
     knowing its caller from the kernel, and a TypeScript client (Node
-    24) in a pod that imports the first, under gVisor 20261116.0 and
+    24) in a pod with the first as an upstream, under gVisor 20261116.0 and
     under runc. An exec was a real one through containerd, in a second
     pod.
     - a call, a watch and an exec with a terminal all worked from both
       pods, the stand-in naming the calling pod on each. The stamp is
       read before the connection is handed to tonic, and holds for every
       call on it;
-    - `@grpc/grpc-js` dials the import's path as it is. Connect's node
+    - `@grpc/grpc-js` dials the upstream's path as it is. Connect's node
       client, speaking gRPC, does given a connection it is handed, in a
       quarter of the generated code, and has a transport in memory for a
       fake. Either way the compiler held a fake to the schema;
@@ -4113,7 +4214,7 @@ namespace standing for the host's.
 
     Not run: NFS, or the FIFO's reader restarted while the shim holds
     its end.
-33. **An import's stamp at a stock proxy.** Envoy 1.34.0 and 1.38.9 with
+33. **An upstream's stamp at a stock proxy.** Envoy 1.34.0 and 1.38.9 with
     the proxy-protocol listener filter, and HAProxy 3.4.8 with
     `accept-proxy`, each on a unix listener, given a header with Pamir's
     field holding a pod's id:
@@ -4132,7 +4233,7 @@ namespace standing for the host's.
     relay carrying a live connection does not do.
 
     Then each stamp of the plan's table with `192.0.0.8:0` where it has
-    no address: an import's, a pod's outbound connection with a real
+    no address: an upstream's, a pod's outbound connection with a real
     destination, and a loopback published port's. All three passed at
     both proxies, each reading the field and reporting the client as
     `192.0.0.8:0`. The last two with a zero source in its place were
@@ -4144,10 +4245,18 @@ namespace standing for the host's.
     of the value (`0xE1` the name, `0xE2` the pod's id, `0xE3` a
     published port, `0xE4` the calling node): both proxies read every
     field by its type, the pod's id and the name of one stamp among
-    them, and neither treats any of the four as its own.
+    them, and neither treats any of the four as its own. The plan has
+    since given the pod's id `0xE1` and the name `0xE2`, which is the
+    order a stamp carries them in.
 
-    Not run: IPv6, or nginx, whose stock build reads no field of a
-    sender's own.
+    Then a published port's stamp with `0xE3` empty, on loopback and
+    off it, at HAProxy 3.4.8 and Envoy 1.34.0 and 1.38.9: each passed,
+    each proxy told the field from none (HAProxy's `-m found`, and an
+    empty string in Envoy's metadata where an upstream's stamp gave
+    none), and a field after the empty one was still read.
+
+    Not run: IPv6, a route chosen by the empty field's being there, or
+    nginx, whose stock build reads no field of a sender's own.
 34. **The registry's index of what each repository holds.** A stand-in
     for the registry over 2,000 image records in 200 repositories, each
     of 10 to 20 layers, most shared, on containerd 2.4.1:
@@ -4516,10 +4625,10 @@ namespace standing for the host's.
     queued and a resumed pod took it, while a dial into a full backlog was
     refused and nothing redialed it.
 
-    After a restart, under A and B an importer was sent its list before
+    After a restart, under A and B a caller was sent its list before
     the targets had reported. It removed every file and bound them again:
     0.3 s under runc, up to 1.0 s under gVisor with 500. The relay holding
-    importers' lists until the netshims it dialed had reported, at most
+    upstreams' lists until the netshims it dialed had reported, at most
     500 ms, left every file in place.
 
     netshim's timers, besides today's retry: the 15 s header read on each
@@ -4560,11 +4669,11 @@ namespace standing for the host's.
   (`/run/containerd/runsc/<namespace>`), where each container's state
   holds its spec, whose annotations name its pod and container.
 - **Changing a running pod's connections.** An API call that adds an
-  import or a broker to a pod already running: the relay would bind the
+  upstream or a broker to a pod already running: the relay would bind the
   new socket from its file, and netshim would have to notice the change
   and bind its end, or be added to the sandbox late, which gVisor allows.
   Until then a pod's connections are what it started with.
-- **Imports by label.** An import that leads only to the pods of a label,
+- **Upstreams by label.** An upstream that leads only to the pods of a label,
   narrowing which pod a caller may name on each connection. Choosing
   among those pods for the caller is a Service, and is refused.
 - **Replacing the relay** without dropping the connections it carries.
@@ -4580,9 +4689,13 @@ namespace standing for the host's.
   same way.
 - **How far apart pamird's and the relay's versions may be.**
   The relay's files carry their format's version, and that is all the
-  two share.
+  two share. A netshim is older than either for as long as its pod
+  runs, and the relay speaks its version until then ("The hop between
+  netshim and the relay is a format of Pamir's own"). Replacing the
+  netshims of running pods when that format changes, so that the relay
+  need keep only the version before, is not planned either.
 - **A broker handing a connection back.** Once it has decided, a broker
-  could return its connected upstream socket to the relay, which would
+  could return the socket it has connected onward to the relay, which would
   move the bytes inside the kernel and leave the broker out of them. It
   needs a second protocol between broker and relay, cannot work for a
   broker under gVisor, and waits for a measurement that shows the need.
@@ -4592,7 +4705,8 @@ namespace standing for the host's.
   of every pushed byte passing through pamird, and so of a
   slower push and the API's callers waiting on it again (spike 22), and
   would not contain a wrong decision about a token.
-- **Carrying UDP for a `none` pod.** The header has a datagram kind, so a
+- **Carrying UDP for a `none` pod.** The format between netshim and the
+  relay would take a kind for one, and a stamp has a datagram form, so a
   flow, the datagrams between one port in the pod and one destination,
   could ride a stream of its own with each datagram behind a two-byte
   length, closed when idle as a NAT forgets a mapping. PROXY protocol says
@@ -4637,7 +4751,7 @@ namespace standing for the host's.
   pod is a second language of policy, for a pod that could run under
   gVisor in its place.
 - **Roles, read-only access or quotas** within a namespace.
-- **Imports for a program on the host.** A pod's socket is reached by a
+- **Upstreams for a program on the host.** A pod's socket is reached by a
   pod, or from the host through a port Pamir's config publishes. A
   namespace's manager that runs on the host, a test's runner say, reaches
   its pods by exec and their logs, and anything more through a pod it
@@ -4669,5 +4783,5 @@ namespace standing for the host's.
 - The `pamir` driver is built on this plan, and its stage 7 on
   docs/plans/pamir-multi-node.md (docs/plans/off-kubernetes.md).
 - Under the `pamir` driver the proxy is the broker its sandboxes name and
-  the server reaches their `stream` sockets through an import, where
+  the server reaches their `stream` sockets through an upstream, where
   under `k8s` both go through netd. netshim and the relay move into Pamir.

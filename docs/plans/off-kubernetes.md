@@ -121,8 +121,8 @@ Pamir for transparent egress with the proxy as its broker
 injects netshim, which is yaac's netshim leaving yaac, and delivers each
 connection to the proxy stamped with the pod's id, destination and name,
 and it carries the server to the sandbox's `stream` socket, which lists
-the server as its one caller, through the server's import of every such
-socket (docs/plans/pamir.md "An import leads to one socket, or to every
+the server as its one caller, through the server's upstream to every such
+socket (docs/plans/pamir.md "An upstream leads to one socket, or to every
 socket of a name"). Pamir's relay carries it, so a terminal outlives a
 restart of pamird. That is
 netd's relay and netshim, which this driver does not ship. The proxy
@@ -135,7 +135,7 @@ of yaac's own programs serves is a path in its pod: the proxy's broker
 socket and the one the server feeds,
 the server's own, its `api` among them, mountd's, and streamd's in a
 sandbox. The server's
-imports are paths too, as every import is, Pamir's management API and
+upstreams are paths too, as every upstream is, Pamir's management API and
 each workspace's `stream` socket included (docs/plans/pamir.md "Inside a
 pod, a socket is a file"). So no
 dial the proxy or the server makes for someone else, to a workspace's
@@ -309,7 +309,7 @@ are folders of the data dir, as they already are on kind
 | Server Deployment, rollout | a static pod, replaced when install changes its declaration |
 | `kubectl exec`, and mountd's `runsc exec` | Pamir's exec, used as rarely (streamd carries the rest); mountd keeps its own `runsc exec` |
 | One-shot pods (the root remover, sweeps, the disk probe) | one-shot pods |
-| Site router, tunnels and per-site Services and EndpointSlices | the same programs as static pods: one import of the router's leads to every release's `site` socket, routes come from the server over a socket the router declares, and a tunnel's credentials as files |
+| Site router, tunnels and per-site Services and EndpointSlices | the same programs as static pods: one upstream of the router's leads to every release's `site` socket, routes come from the server over a socket the router declares, and a tunnel's credentials as files |
 | Tailscale operator Ingress | `tailscale serve` on the host, the form `--tailnet <host>` uses today |
 | The token endpoint's Service, ingress policy and kind forwarder (docs/server-in-cluster.md "The token endpoint") | a port Pamir publishes on that address to the server's token socket, which may be published off loopback because it authenticates every request (docs/plans/pamir.md "On the host, a socket is a published port"); `yaac engine install` takes `--token-listen <addr>:<port>` and declares it, the server ends TLS itself with the certificate that stays a pair of files in the data dir, and it reads the client's address from the relay's stamp |
 | The scheduler, node pools and taints | Pamir's placement function over node labels (stage 7) |
@@ -348,12 +348,12 @@ requirement on Pamir:
   The size is each container's, not the pod's. Under Pamir a write past
   it fails, where the kubelet evicts the pod (docs/plans/pamir.md "A
   pod's root filesystem has a size");
-- transparent egress with the proxy as its broker, a `stream` socket
-  that only the server may open, and for a release a `site` socket on
+- transparent egress with the proxy as its broker, a `stream` listener
+  that only the server may open, and for a release a `site` listener on
   its site's port that only the router may open. `stream` is a path:
   streamd binds `/run/pod/stream.sock`, and its binding is how the
   server learns the sandbox is ready, since the server's file for it
-  appears then (docs/plans/pamir.md "A path socket is ready when it is
+  appears then (docs/plans/pamir.md "A path listener is ready when it is
   bound"). It stands in for the pod's Ready that the start hook gives
   under k8s. streamd reads the relay's stamp ahead of each stream;
 - the tree container beside the workspace container, in one sandbox as in
@@ -367,7 +367,7 @@ inside, and every path is opened by descriptor. Two more apply here:
 
 - **No host socket in a mounted dir except the workspace's own**
   (docs/workspace-egress.md "The contract": only netshim's container
-  mounts the socket directory). A sandbox imports nothing, and the one
+  mounts the socket directory). A sandbox names no upstream, and the one
   socket directory its workspace container mounts is the pod's own
   (docs/plans/pamir.md "Inside a pod, a socket is a file"), which holds
   streamd's `stream.sock` alone and is in the sandbox's memory, not on
@@ -539,15 +539,15 @@ Each item removes a `NOT_SUPPORTED` or a difference from k8s:
   (docs/workspace-volumes.md), bound by mountd.
 - **Sites.** The router and the tunnels are static pods, which the
   server neither creates nor changes, so publishing a site needs no root.
-  - **A release's socket.** A release never takes a spare, so its spec
-    declares a `site` socket on the port its site names, with the router
+  - **A release's listener.** A release never takes a spare, so its spec
+    declares a `site` listener on the port its site names, with the router
     as its one caller. It is a port, since a user's web server binds
     nothing else. The app goes on trusting the router's headers
     (docs/public-sites.md "Headers an app may trust") because only the
     router opens that socket and nothing in a sandbox dials for anyone
     else.
-  - **The router's import.** One import leads to the `site` socket of
-    every release (docs/plans/pamir.md "An import leads to one socket, or
+  - **The router's upstream.** One upstream leads to the `site` socket of
+    every release (docs/plans/pamir.md "An upstream leads to one socket, or
     to every socket of a name"), as one socket file per release in
     `/run/pod/site/`. Each release has a cluster in the router's CDS file
     whose one endpoint is its file, `/run/pod/site/<pod>.sock`, so Envoy
@@ -557,11 +557,11 @@ Each item removes a `NOT_SUPPORTED` or a difference from k8s:
     program that reads requests from the internet belongs, and where a
     watch never sees a file the server writes (docs/plans/pamir.md "A
     static pod takes what changes as data"). So it declares a `routes`
-    socket, a path that only the server may open, served by a small
+    listener, a path that only the server may open, served by a small
     program of yaac's beside Envoy in its pod. The server reaches it by
-    an import of every `routes` socket, so its file for the router
+    an upstream to every `routes` socket, so its file for the router
     appears when that program has bound (docs/plans/pamir.md "A path
-    socket is ready when it is bound"). It then sends every route file
+    listener is ready when it is bound"). It then sends every route file
     whole, and each change after, and the program writes each into a
     directory of the pod's own, under another name and renamed, where
     Envoy's watch sees it. A router that restarts binds again: the
@@ -575,11 +575,11 @@ Each item removes a `NOT_SUPPORTED` or a difference from k8s:
     router answers 503, as it does for a site with
     no live release. Nothing follows a release's node or the relay's
     address, which the Service and its EndpointSlice do today.
-  - **The tunnels.** cloudflared imports the router's `public` socket,
+  - **The tunnels.** cloudflared names the router's `public` socket as an upstream,
     and each public hostname in the Cloudflare dashboard names it as its
     origin: `unix:/run/pod/public.sock`, which `yaac site publish` prints
-    where it prints the router's Service today. tailgate imports the
-    router's `tailnet` socket and the server's `api`. A tunnel idles
+    where it prints the router's Service today. tailgate names the
+    router's `tailnet` socket and the server's `api` as upstreams. A tunnel idles
     until the server writes its credentials and restarts it through the
     management socket.
   - **The router's own listeners** are paths: Envoy reads the relay's
@@ -602,7 +602,7 @@ Each item removes a `NOT_SUPPORTED` or a difference from k8s:
   setting in the user's Cloudflare account, and yaac holds no API token to
   change it with (docs/public-sites.md "The edge"). Under k8s it is the
   router's Service, `http://yaac-site-router:8080`; under `pamir` it is
-  cloudflared's import of the router, `unix:/run/pod/public.sock` (stage
+  cloudflared's upstream to the router, `unix:/run/pod/public.sock` (stage
   5, "Sites"). A hostname left as it was reaches nothing, so its site is
   down from the conversion until it is changed. The conversion ends by
   listing each published hostname with the origin to enter, which `yaac
