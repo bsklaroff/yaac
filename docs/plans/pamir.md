@@ -225,10 +225,14 @@ program finds the directory as it left it.
 
 **The registry reads files and never asks, as the relay does.** pamird
 writes what it needs under `/run/pamir/registry`: a file for each
-namespace, with its containerd namespace, the keys its tokens are checked
-against, and what its registry may hold, and one for the machine, with
-the store's reserve, named and written as the relay's are ("pamird is
-the only writer"). The registry watches the directory and reads the
+namespace, with the keys its tokens are checked against and what its
+registry may hold, and one for the machine, with the store's reserve and
+the two directories containerd keeps its store in ("The store keeps a
+reserve of free space"). The files are named and written as the relay's
+are ("pamird is the only writer"). No file names a containerd namespace:
+the registry works a namespace's out from its name, by the rule it shares
+with pamird (below), so a fault in pamird cannot point it at another
+program's store. The registry watches the directory and reads the
 file an event names, and all of them when it starts and when the kernel
 reports its queue overflowed. Everything else it does is between the
 relay, which delivers it each connection, and containerd, which it
@@ -251,7 +255,16 @@ reaches itself: no pushed byte passes through pamird.
   namespace's, the labels containerd's collector follows and the check of
   the reserve are one library both are built from, as netshim and the
   relay share the wire format's, so a record either writes is one the
-  other reads the same way.
+  other reads the same way. An image's record is named for its
+  repository and its tag, `<repository>:<tag>`, or for its repository
+  and its digest where it has no tag, `<repository>@<digest>`, with
+  nothing of Pamir's in the name. A record a builder or a pull wrote is
+  read the same way, so its repository is its name's, with whatever
+  host that has. A record whose name is neither form, or whose
+  repository is one the registry's rule for a repository refuses, as a
+  host with a port is, is in no repository, and the registry serves it
+  under none. A digest is a SHA-256 or a SHA-512, the two OCI names.
+  The same bytes under the two are two blobs to containerd.
 
 **systemd's watchdog ends a program that hangs.** A program that dies
 closes what it held, and whoever was waiting on it sees that at once. One
@@ -1002,7 +1015,8 @@ the test runs beside it, as Kubernetes namespaces do. Every pod belongs to
 one namespace, and a pod's id is unique within it. Each Pamir namespace is
 a containerd namespace of its own, so installs keep separate image and
 snapshot records too. That one is named `pamir-` and the namespace's
-name, and carries a label of Pamir's from when Pamir makes it. Pamir
+name, and carries a label of Pamir's, `pamir.dev/namespace` with the
+namespace's name, from when Pamir makes it. Pamir
 takes up none it finds without the label: a namespace an operator calls
 `moby` or `k8s.io` is then never Docker's store or a kubelet's, whose
 images its image API would list and remove and its registry serve.
@@ -1015,6 +1029,9 @@ its file for the relay and its status file, and
 `/run/pod/site/<pod>.sock` in another pod. So each is a DNS label, as
 Kubernetes holds a namespace's and a container's name to one: lowercase
 letters, digits and `-`, beginning and ending with a letter or a digit.
+A namespace's name also has no two `-` in a row: its containerd namespace
+is named for it ("Namespaces separate the users of one machine"), and
+containerd takes none in a namespace's.
 A label has no `/` and no `.`, so no name is `..` or leads out of its
 directory, and no two differ only by case. Where a file or a directory
 is named by more than one name, they are joined by dots, so its name
@@ -1820,6 +1837,18 @@ names a broker, declares a listener or names an upstream; a pod with none of
 these has no netshim and no socket directory, and is reached only by
 exec, its logs and its mounts. Nothing is added to a running pod: its
 broker, sockets and upstreams are fixed by the spec it starts with.
+
+**pamird puts netshim's image into each namespace's store itself.** A
+container's layer is prepared over a snapshot of its own containerd
+namespace, so the image has to be in every one. A release ships it as
+an archive beside the program. pamird writes it straight into a
+namespace's containerd namespace when it makes the namespace, and
+unpacks it then, by the path the plan has for an image root trusts ("An
+image may be put straight into the store"). It does not push it through
+the registry: pamird would then need the registry running to make a
+namespace, where the three share only files, and it holds no key to
+sign a token with. A pod's netshim names the image by digest, and no
+call of the image API removes it.
 netshim learns them from a file pamird writes into the pod's directory
 under the socket root before netshim starts: whether the pod has a
 broker, each listener with its form and a port's number, and
@@ -2662,11 +2691,24 @@ store, and a repository's quota is counted from it. At 2,000 records in
 program made reached it in 1 to 2 ms, and the check added nothing to a
 download that could be measured. Three rules keep it right (spike 34):
 
-- **It asks for events before it builds, and does not wait for the
-  asking to be answered.** containerd answers a subscription only with
-  its first event, so a registry that waited for the answer would sit
-  with no index until something changed. Events that come during the
-  build wait for it to end.
+- **It asks for events, proves the asking live, and then builds.**
+  containerd answers a subscription only with its first event, so a
+  registry that waited for the answer would sit with no index until
+  something changed. Nor is asking first enough: containerd works on
+  the calls it holds at the same time, and may read a listing before a
+  subscription sent ahead of it is in place, so that a record made
+  between the two is in neither. So the registry publishes an event of
+  its own through containerd, a marker, and builds when an event has
+  come back on its stream, the marker or any other, since an event on
+  the stream was delivered to the subscription: what happens after is
+  on the stream, and what happened before is in the build. A marker
+  published before the subscription was in place is gone, so while no
+  event has come back one is published again, after 100 ms and twice as
+  long each time up to 5 seconds. Events that come during the build
+  wait for it to end.
+  containerd 2.4.1 carried such a marker, of a type it does not know,
+  back to a subscriber. The gap itself, microseconds wide, has not
+  been seen.
 - **It builds again whenever its events' connection is made again.**
   containerd keeps no events for a subscriber that was away, and a
   record made in the gap came as none.
@@ -2761,7 +2803,12 @@ collect.
 **The store keeps a reserve of free space.** containerd's store is on
 whatever filesystem the machine gives it, most often the host's own, and
 Pamir counts on no other. So it holds back a reserve on that filesystem,
-set in Pamir's config: 5 GB unless it says otherwise. While less than the
+set in Pamir's config: 5 GB unless it says otherwise. Pamir asks
+containerd where its content and its snapshots are kept, and assumes no
+path. Where those are two filesystems (below), a push is checked against
+the content's, an unpack against the snapshots' and a pull from outside
+against both. Free is what a writer that is not root may still use, which
+is what `df` shows an operator. While less than the
 reserve is free:
 
 - the registry refuses a push;
@@ -2823,12 +2870,43 @@ with propagation, cgroup limits, exec, each container's output, and exit
 and OOM events. It creates
 containers and tasks from an OCI spec it writes itself, so a pod's
 containers join the network namespace Pamir pinned by its path; it pulls
-and unpacks images through containerd's transfer service, which does both
-on containerd's side; and its registry streams pushed blobs into the
+an image from an outside registry through containerd's transfer service,
+which fetches and unpacks on containerd's side; an image that is already
+in the store, pushed or built, it unpacks itself (below), since the
+transfer service does not unpack what the store holds; and its registry
+streams pushed blobs into the
 content store, each under a digest the registry computed. Pamir does not use
 containerd's CRI service, which would call a CNI for every pod, put
 everything in one containerd namespace and bring the kubelet's
 conventions. A pod with no interface needs no CNI at all.
+
+**One connection, a limit on a call, and three ways to fail.** pamird
+and the registry each hold one connection to containerd's socket, made
+at the first call and made again at the first call after it broke. The
+client is generated in Pamir from containerd's own schema at the release
+it is run on, and tests run against a fake that implements the services
+the same schema generates ("Testing").
+
+- **A call has two minutes**, where it reads or writes containerd's
+  records or asks a shim for one step, which is what the kubelet gives
+  the same calls. A call whose length is its work's has no limit:
+  applying a layer, a pull, streaming a blob in or out, the stream of
+  events. A small blob read whole, such as a manifest, is held to the
+  limit. The limit is there to end a wait on a containerd that hangs
+  without dying, which closes nothing.
+- **A call that fails is one of three things**, and its caller decides
+  what to do with each. containerd refused it, and the outcome is
+  known. containerd was not there, and nothing was done. Or the
+  connection broke, or the limit passed, with the call in flight: it
+  may have been carried out, and its caller asks again by name, a
+  thing made again that answers as already there having been made.
+  Nothing between a caller and containerd retries a call.
+- **Neither program waits for containerd to say it is ready.** pamird's
+  admin socket, the floor and the relay's files need none of it. Calls
+  that need containerd are answered as unavailable until it is there,
+  and each program tries it again after 100 ms and twice as long each
+  time up to 5 seconds, a timer that runs only while containerd is
+  away.
 
 Against containerd's API Pamir does nine things itself, the first three of
 which containerd's Go client would have done for it:
@@ -2836,7 +2914,8 @@ which containerd's Go client would have done for it:
 - **A lease over what is being started.** A snapshot prepared for a
   container is held by a lease until the container that names it exists;
   otherwise containerd's collector can remove it in between. pamird keeps
-  one lease for that, and takes a snapshot off it once its container
+  one lease in each containerd namespace for that, a lease being one
+  namespace's, and takes a snapshot off it once its container
   exists: a lease made and deleted for each start cost the start 7.6 ms
   (spike 28).
 - **An image is unpacked before its first pod.** An image has no
@@ -2911,15 +2990,22 @@ which containerd's Go client would have done for it:
   restarts, or while the stream is broken, comes as no event (spike
   34). A pod's shim outlives containerd and still holds each
   container's state, so nothing is lost but the telling. So each time
-  the stream is made, pamird asks for events first, without waiting for
-  the asking to be answered, and then lists its pods' tasks and takes
-  each one's state and exit status from the listing, as it does at its
-  own start; events that come during the listing wait for it to end. An
+  the stream is made, pamird asks for events, publishes an event of its
+  own and lists its pods' tasks once that event has come back to it, so
+  that the listing is read after the subscription is in place ("A blob
+  is served only through a repository it is in"). It takes each one's
+  state and exit status from the listing, as it does at its own start;
+  events that come during the listing wait for it to end. An
   exit found that way is reported on the watch like any other. Whether
   it was a kill for want of memory the listing does not say, and pamird
-  reads that from the pod's cgroup, which counts them. These are the
-  rules the registry keeps for its index ("A blob is served only
-  through a repository it is in"). Not run for pamird.
+  reads that from the pod's cgroup, which counts them. After the
+  listing pamird removes what no record names, as it does at its own
+  start ("What a start makes, something always unmakes"): a start that
+  containerd's absence cut short could undo nothing there, and pamird
+  does not start again when containerd does. It also asks containerd
+  its version again, since the one that came back may be another
+  ("What a host must have"). These are the rules the registry keeps
+  for its index. Not run for pamird.
 - **A runc pod's containers are held to a baseline that Pamir writes.**
   A runc pod's programs call the host's own kernel, and nothing between
   them narrows which of its calls they reach. A user mapping does not:
@@ -3401,7 +3487,7 @@ and not a host Pamir has run on.
 | systemd, 242 or later | it binds the relay's resolver sockets in the floor's namespace, orders the floor's unit ahead of them and is the three programs' watchdog ("Three programs"). 242 is where its notes give socket units a namespace, and the units ran unchanged on 243 to 259 (spike 39) | Alpine, Void, Devuan and a default Gentoo, which have none; RHEL 8 and its rebuilds, at 239 |
 | A kernel of 5.19 or later, as far as is known | a host path bound by descriptor (`openat2`, 5.6; `open_tree` and `move_mount`, 5.2); an image's layers mounted id-mapped under overlayfs for a pod with a user mapping (5.19); the floor's sets of an address, an address and a port (5.6); a runc pod's root size (`quotactl_fd`, 5.14) | the kernels Ubuntu 22.04 and RHEL 9 first shipped, 5.15 and 5.14, unless theirs carries the later work |
 | cgroup v2 | a pod's memory limit with its swap, and the event when it is passed | a host still on the first hierarchy |
-| containerd, run at 2.4 | its transfer service, the id-mapping of a snapshot by its labels, a lease's labels and its events | whatever older one a distribution packages, until it is tried |
+| containerd, run at 2.4 | its transfer service, the id-mapping of a snapshot by its labels, a lease's labels and its events. The schema Pamir's client is generated from is that release's | whatever older one a distribution packages, until it is tried. pamird asks containerd its version each time it finds it, and starts, unpacks and pulls nothing on one older than 2.4, saying which it found. A newer one it warns of and uses |
 | runc, run at 1.5 | it joins a user namespace made for it, by its path, for a user-mapped runc pod | an older one, until it is tried |
 | gVisor, 20261123.2 or later for one shim to a pod | "The engine". An older one runs, with a shim to each container | |
 | `nft` on the host | pamird loads the floor's tables and the host's by running it | |
@@ -3459,9 +3545,17 @@ they are joined by (docs/plans/pamir-multi-node.md).
 
 ## Testing
 
-An in-memory fake of the API for unit tests, and the real programs on one
-machine for the e2e tier, pamird's control and worker halves joined
-by the in-memory pipe and speaking the real protocol.
+An in-memory fake of the API for unit tests, a fake of containerd served
+inside the test's process for the tests of what calls containerd, and the
+real programs on one machine for the e2e tier, pamird's control and
+worker halves joined by the in-memory pipe and speaking the real
+protocol. The fake of containerd implements the services containerd's own
+schema generates, so the compiler holds it to that schema, and each
+answer it imitates names the file of containerd's source that gives it.
+The same tests run against a real containerd when they are given its
+binary, and the system tests, a tier of their own between these tests and
+the e2e tier, run them against the pinned one, which is what holds the
+fake to the real thing.
 
 The e2e tier runs the three programs inside a privileged container of
 their own that boots systemd, as kind's node does, since the relay's
