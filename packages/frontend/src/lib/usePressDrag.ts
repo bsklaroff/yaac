@@ -43,7 +43,10 @@ export function usePressDrag<T, O>(opts: {
     let current: PressDrag<T, O> | null = null
     const onMove = (ev: PointerEvent): void => {
       if (!current && Math.hypot(ev.clientX - x0, ev.clientY - y0) <= DRAG_THRESHOLD) return
-      current = { item, over: latest.current.over(ev.clientX, ev.clientY) }
+      const over = latest.current.over(ev.clientX, ev.clientY)
+      // A move that stays over the same target changes nothing drawn.
+      if (current && JSON.stringify(over) === JSON.stringify(current.over)) return
+      current = { item, over }
       setDrag(current)
     }
     const end = (): void => {

@@ -22,6 +22,17 @@ export default defineConfig([
     banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
   },
   {
+    // The process a containerless server has start its host commands
+    // (packages/server/src/drivers/containerless/host-runner.ts).
+    entry: { 'host-runner': 'packages/server/src/drivers/containerless/host-runner.ts' },
+    format: 'esm',
+    target: 'node22',
+    outDir: 'dist',
+    outExtension: () => ({ js: '.mjs' }),
+    clean: false,
+    noExternal: [/.*/],
+  },
+  {
     // `yaac-files`, the file editor's helper inside a k8s workspace
     // (packages/server/src/domain/workspaces/tree-helper.ts), staged with
     // the other workspace-bin helpers, which are named without an

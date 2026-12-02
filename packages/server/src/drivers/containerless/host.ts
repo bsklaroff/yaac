@@ -3,7 +3,9 @@ import { constants, existsSync, readFileSync } from 'node:fs'
 import { access as fsAccess, readdir, readFile, stat, statfs } from 'node:fs/promises'
 import os from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { WorkspaceExecError } from '#drivers/contract'
+import { serverLog } from '#lib/log'
 import { waitFor } from '@yaac/shared/wait-for'
 
 /**
@@ -35,8 +37,120 @@ export interface RunOpts {
  * and exited nonzero rejects with `WorkspaceExecError`; a missing binary,
  * timeout or spawn failure is a plain `Error`. The stale reaper relies on
  * this to avoid reaping live workspaces.
+ *
+ * A built server has its host runner start the command (`host-runner.ts`).
+ * Starting a process forks the one that starts it, which takes time in that
+ * process's memory: some twenty milliseconds for the server, in which it
+ * answers nothing, and it runs several commands a second. From source
+ * there is no built runner, so the command starts here, as it does while a
+ * runner is not up.
  */
 export function runHost(argv: string[], opts: RunOpts = {}): Promise<RunResult> {
+  const through = import.meta.url.endsWith('.ts') ? undefined : readyRunner()
+  return through ? runThroughRunner(through, argv, opts) : runHere(argv, opts)
+}
+
+/** What the server asks its host runner: to run a command as `runHere`
+ *  would, or to abandon one it is running. */
+export type RunnerRequest =
+  | { id: number; argv: string[]; opts: Omit<RunOpts, 'signal'>; abortable: boolean }
+  | { id: number; abort: true }
+
+/** How a command settled in the runner: its output, or which of
+ *  `runHost`'s rejections it ended in. */
+export type RunnerReply = { id: number } & (
+  | { result: RunResult }
+  | { exited: { message: string; code: number; stdout: string; stderr: string } }
+  | { abandoned: string }
+  | { failed: { message: string; code?: string } }
+)
+
+/** What the runner sends: that it is up, then each command's reply. */
+export type RunnerMessage = { ready: true } | RunnerReply
+
+/** A running host runner and the commands it has yet to answer. */
+interface HostRunner {
+  child: ChildProcess
+  /** It has said it is up, so it can be sent commands. */
+  ready: boolean
+  waiting: Map<number, (reply: RunnerReply | Error) => void>
+}
+
+let runner: HostRunner | undefined
+/** A runner exited before it was up, so no other is started. */
+let runnerUnusable = false
+let lastRunId = 0
+
+/**
+ * The host runner once it is up, starting one when none is running: on
+ * first use, and again after one exits. A command is only ever sent to a
+ * runner that has said it is up, so one that cannot start (an install
+ * without its file) costs no command its answer; that runner's exit is
+ * logged and no other is tried, since each try is a fork and a node start.
+ *
+ * It and its channel are unreferenced while it owes no answer, so a
+ * command-line process that ran something can still exit.
+ */
+function readyRunner(): HostRunner | undefined {
+  if (runnerUnusable) return undefined
+  runner ??= startRunner()
+  return runner.ready ? runner : undefined
+}
+
+function startRunner(): HostRunner {
+  const child = spawn(process.execPath, [fileURLToPath(new URL('./host-runner.mjs', import.meta.url))], {
+    stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+  })
+  child.unref()
+  child.channel?.unref()
+  const started: HostRunner = { child, ready: false, waiting: new Map() }
+  child.on('message', (message: RunnerMessage) => {
+    if ('ready' in message) started.ready = true
+    else started.waiting.get(message.id)?.(message)
+  })
+  // The runner's own stderr goes wherever the server's does, which for a
+  // detached server is nowhere, so its exit is logged here.
+  const gone = (how: string): void => {
+    if (runner !== started) return
+    runner = undefined
+    runnerUnusable = !started.ready
+    serverLog(`[server] containerless: the host runner exited (${how})`
+      + (started.ready ? '' : ' before it was up; the server starts host commands itself from here on'))
+    for (const settle of [...started.waiting.values()]) settle(new Error('the host runner exited'))
+  }
+  child.on('exit', (code, signal) => gone(signal ?? `code ${String(code)}`))
+  child.on('error', (err) => gone(err.message))
+  return started
+}
+
+function runThroughRunner({ child, waiting }: HostRunner, argv: string[], { signal, ...opts }: RunOpts): Promise<RunResult> {
+  if (signal?.aborted) return Promise.reject(new DOMException(`host command abandoned: ${String(argv[0])}`, 'AbortError'))
+  const id = ++lastRunId
+  return new Promise<RunResult>((resolve, reject) => {
+    const send = (request: RunnerRequest): void => {
+      // A send to a runner that just exited fails; `gone` settles the run.
+      child.send(request, () => { /* reported by the runner's exit */ })
+    }
+    const onAbort = (): void => send({ id, abort: true })
+    signal?.addEventListener('abort', onAbort, { once: true })
+    child.channel?.ref()
+    waiting.set(id, (reply) => {
+      waiting.delete(id)
+      signal?.removeEventListener('abort', onAbort)
+      if (waiting.size === 0) child.channel?.unref()
+      if (reply instanceof Error) reject(reply)
+      else if ('result' in reply) resolve(reply.result)
+      else if ('exited' in reply) {
+        reject(new WorkspaceExecError(reply.exited.message, reply.exited.code, reply.exited.stdout, reply.exited.stderr))
+      } else if ('abandoned' in reply) reject(new DOMException(reply.abandoned, 'AbortError'))
+      else reject(Object.assign(new Error(reply.failed.message), reply.failed.code !== undefined ? { code: reply.failed.code } : {}))
+    })
+    send({ id, argv, opts, abortable: signal !== undefined })
+  })
+}
+
+/** `runHost`, starting the command from this process. */
+export function runHere(argv: string[], opts: RunOpts = {}): Promise<RunResult> {
   const [cmd, ...args] = argv
   if (cmd === undefined) return Promise.reject(new Error('runHost: empty argv'))
   return new Promise<RunResult>((resolve, reject) => {
@@ -262,7 +376,9 @@ export function descendantPids(table: ProcessTable | null, roots: number[]): num
   if (!table) return roots
   const children = new Map<number, number[]>()
   for (const [pid, { ppid }] of table.rows) {
-    children.set(ppid, [...(children.get(ppid) ?? []), pid])
+    const siblings = children.get(ppid)
+    if (siblings) siblings.push(pid)
+    else children.set(ppid, [pid])
   }
   const seen = new Set<number>(roots)
   const queue = [...roots]

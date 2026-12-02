@@ -128,6 +128,34 @@ export function useConversationView({
 
   /** The main thread's turn, or a subagent still running in a live pane. */
   const working = subagent === undefined ? busy : live && subagent.state === 'running'
+  const answer = useRef(answerPermission)
+  answer.current = answerPermission
+  const onAnswerPermission = useCallback(
+    (requestId: string, optionId?: string) => answer.current?.(requestId, optionId) ?? false, [],
+  )
+  const onOpenSubagent = useCallback((id: string) => setOpened({ kind: 'subagent', id }), [])
+  const onOpenTask = useCallback((id: string) => setOpened({ kind: 'task', id }), [])
+  const canAnswer = control !== undefined
+  const waitingOn = live && readOnly !== undefined ? readOnly.owner ?? null : undefined
+  /**
+   * Kept across renders that change none of what it shows, since the pane
+   * renders on each keystroke in its composer. Its callbacks hold still so
+   * its rows stay memoized.
+   */
+  const rows = useMemo(() => (
+    <AcpTranscript
+      workspaceId={workspaceId}
+      groups={groups}
+      found={found}
+      busy={working}
+      live={live}
+      condensed={condensed}
+      {...(canAnswer ? { onAnswerPermission, dockAsks: true } : {})}
+      {...(waitingOn !== undefined ? { waitingOn } : {})}
+      onOpenSubagent={onOpenSubagent}
+      onOpenTask={onOpenTask}
+    />
+  ), [workspaceId, groups, found, working, live, condensed, canAnswer, waitingOn, onAnswerPermission, onOpenSubagent, onOpenTask])
   const call = task?.toolCallId === undefined ? { output: '' } : callOf(events, task.toolCallId)
   const back = (): void => setOpened(undefined)
 
@@ -156,23 +184,7 @@ export function useConversationView({
         ) : (
           <>
             {subagent !== undefined && <SubagentPrompt task={subagent.task} />}
-            <AcpTranscript
-              workspaceId={workspaceId}
-              groups={groups}
-              found={found}
-              busy={working}
-              live={live}
-              condensed={condensed}
-              {...(control !== undefined
-                ? {
-                  onAnswerPermission: answerPermission,
-                  dockAsks: true,
-                }
-                : {})}
-              {...(live && readOnly !== undefined ? { waitingOn: readOnly.owner ?? null } : {})}
-              onOpenSubagent={(id) => setOpened({ kind: 'subagent', id })}
-              onOpenTask={(id) => setOpened({ kind: 'task', id })}
-            />
+            {rows}
             {working && !groups.some((g) => g.kind === 'permission' && g.decided === undefined) && <Working />}
           </>
         )}
