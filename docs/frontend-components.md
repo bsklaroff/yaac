@@ -52,7 +52,12 @@ The design these encode:
   buttons are graphite.
 - **Motion means progress.** Loaders and spinners while something loads,
   a running step's pulse, and the lanes on a working project's tile
-  (YLanes); nothing moves for decoration.
+  (YLanes); nothing moves for decoration. The working mark, the lanes
+  and the spinners, which move for as long as an agent works, animate
+  only `transform` or `opacity`, which the browser runs off the main
+  thread. The background-work mark is the exception: its bands move
+  inside a mask, which takes a main-thread frame each time. Nothing
+  animates inside what `invisible` hides.
 - Geist for text, Geist Mono for real code only: diffs, terminals, paths,
   branches, commits.
 

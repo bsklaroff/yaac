@@ -23,8 +23,25 @@
  * prints the functions the most time was spent under, which reads best
  * against a build made with `vite build --minify false`.
  *
+ * With TRACE=1 it also traces each state's idle part and prints where the
+ * main thread's time went by kind of work (style, paint, script, …), how
+ * many frames it produced, and the CSS animations running: how many of
+ * each, how many of those in hidden panes, and for each one started why
+ * Chromium did not run it on its compositor, if it did not (the trace's
+ * `compositeFailed` bits, named in Chromium's compositor_animations.h, and
+ * the properties it could not composite). Some Chromium versions record
+ * nothing for an animation they composite, and none does for one that
+ * starts paused. An animation the compositor runs costs the main
+ * thread nothing; any other costs it a frame every time the screen
+ * refreshes. Tracing has a cost of its own, so compare a TRACE run only
+ * with another.
+ *
  * Numbers are from headless Chromium on the machine that runs the script,
  * so compare the states with each other, not with a desktop browser.
+ * Headless Chromium composites in software. GL=1 runs full Chromium with
+ * its GPU compositor on over software GL, which shows that the compositor
+ * takes the same animations either way; its timings mean little, because
+ * drawing every frame in software GL holds the frame rate far below 60.
  *
  * Run: YAAC_DATA_DIR=... node test-playwright-scripts/ui-responsiveness-profile.js
  */
@@ -41,6 +58,8 @@ const RATE = Number(process.env.RATE ?? 20)
 const CHUNKS = Number(process.env.CHUNKS ?? 6000)
 const KEYS = Number(process.env.KEYS ?? 40)
 const PROFILE = process.env.PROFILE === '1'
+const TRACE = process.env.TRACE === '1'
+const GL = process.env.GL === '1'
 
 const lastUserText = (body) => {
   const user = [...(body.messages ?? [])].reverse().find((m) => m.role === 'user')
@@ -95,7 +114,9 @@ const create = async (title, prompt) => {
 }
 
 const { chromium } = requirePlaywright()
-const browser = await chromium.launch()
+const browser = await chromium.launch(GL
+  ? { channel: 'chromium', args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--enable-gpu'] }
+  : {})
 const results = []
 try {
   const page = await (await browser.newContext({ viewport: { width: 1600, height: 900 } })).newPage()
@@ -176,11 +197,93 @@ try {
     return out
   }
 
+  /** Run `fn` under a trace of `categories` and return the trace's events. */
+  const traced = async (categories, fn) => {
+    const events = []
+    const collect = (chunk) => events.push(...chunk.value)
+    cdp.on('Tracing.dataCollected', collect)
+    await cdp.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: [...categories, '__metadata'] } })
+    await fn()
+    const complete = new Promise((resolve) => cdp.once('Tracing.tracingComplete', resolve))
+    await cdp.send('Tracing.end')
+    await complete
+    cdp.off('Tracing.dataCollected', collect)
+    return events
+  }
+
+  /**
+   * Print the CSS animations running on the page and what the trace says
+   * of compositing each one that started. It says that only as an
+   * animation starts, so this reloads the page under the trace.
+   */
+  const reportAnimations = async (label) => {
+    const events = await traced(['blink.animations'], async () => {
+      await page.reload()
+      await composer().waitFor({ state: 'visible', timeout: 60_000 })
+      await page.waitForTimeout(3000)
+    })
+    const running = await page.evaluate(() => {
+      const count = {}
+      for (const a of document.getAnimations()) {
+        if (a.playState !== 'running') continue
+        const hidden = a.effect?.target?.closest?.('.invisible') ? ' (hidden pane)' : ''
+        const key = `${a.animationName ?? a.transitionProperty ?? 'script'}${hidden}`
+        count[key] = (count[key] ?? 0) + 1
+      }
+      return count
+    })
+    // An animation is a begin event and the events after it under its id.
+    // The trace reuses ids, so each begin starts a new animation.
+    const animations = []
+    const byId = new Map()
+    for (const e of events.filter((e) => e.name === 'Animation').sort((a, b) => a.ts - b.ts)) {
+      const id = `${e.pid}:${e.id2?.local ?? e.id}`
+      if (e.ph === 'b') {
+        byId.set(id, {})
+        animations.push(byId.get(id))
+      }
+      Object.assign(byId.get(id) ?? {}, e.args?.data)
+    }
+    const how = {}
+    for (const d of animations) {
+      const why = d.compositeFailed
+        ? `not composited (0x${d.compositeFailed.toString(16)}${d.unsupportedProperties?.length ? ` ${d.unsupportedProperties}` : ''})`
+        : d.compositeFailed === 0 ? 'composited' : 'no failure recorded'
+      const key = `${d.displayName || 'unnamed'}: ${why}`
+      how[key] = (how[key] ?? 0) + 1
+    }
+    console.log(`  trace ${label}: running ${JSON.stringify(running)}\n    started since the reload: ${JSON.stringify(how)}`)
+  }
+
+  /** Print the main thread's own time in `events` by event name, in ms. */
+  const reportMainThread = (label, events) => {
+    const threadName = new Map(events.filter((e) => e.ph === 'M' && e.name === 'thread_name').map((e) => [`${e.pid}:${e.tid}`, e.args.name]))
+    const tasks = events.filter((e) => e.ph === 'X' && threadName.get(`${e.pid}:${e.tid}`) === 'CrRendererMain').sort((a, b) => a.ts - b.ts || b.dur - a.dur)
+    // An event's own time is its duration less its children's.
+    const own = new Map()
+    const open = []
+    let total = 0
+    for (const e of tasks) {
+      while (open.length > 0 && open.at(-1).ts + open.at(-1).dur <= e.ts) open.pop()
+      if (open.length > 0) own.set(open.at(-1).name, own.get(open.at(-1).name) - e.dur)
+      else total += e.dur
+      own.set(e.name, (own.get(e.name) ?? 0) + e.dur)
+      open.push(e)
+    }
+    const frames = tasks.filter((e) => e.name === 'ProxyMain::BeginMainFrame').length
+    const top = [...own].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([name, us]) => `${name} ${Math.round(us / 1000)}`).join(', ')
+    console.log(`  trace ${label}: ${Math.round(total / 1000)}ms of main-thread tasks, ${frames} main frames\n    ${top}`)
+  }
+
   const measure = async (label) => {
+    if (TRACE) await reportAnimations(label)
     const dom = await page.evaluate(() => document.querySelectorAll('*').length)
     // Left alone.
     await page.evaluate(() => { window.__perf.longtasks.length = 0 })
-    const idle = await profiled(`${label} idle`, () => spent(() => page.waitForTimeout(6000)))
+    let idle
+    const leftAlone = async () => { idle = await profiled(`${label} idle`, () => spent(() => page.waitForTimeout(6000))) }
+    if (TRACE) reportMainThread(`${label} idle`, await traced(['devtools.timeline', 'disabled-by-default-devtools.timeline', 'cc'], leftAlone))
+    else await leftAlone()
     const idleLong = await page.evaluate(() => window.__perf.longtasks.slice())
     // Typing.
     await composer().click()

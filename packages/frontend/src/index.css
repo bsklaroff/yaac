@@ -23,6 +23,16 @@
 @keyframes working-dot-2 { 0% { opacity: 0 } 50%,100% { opacity: 1 } }
 @keyframes working-dot-3 { 0% { opacity: 0 } 75%,100% { opacity: 1 } }
 
+/*
+ * Nothing animates inside what `invisible` hides, such as a pane that is
+ * mounted but off screen. Hiding an element does not stop its animations,
+ * and Chromium runs a hidden element's on the main thread, a frame every
+ * time the screen refreshes.
+ */
+.invisible, .invisible::before, .invisible::after, .invisible *, .invisible *::before, .invisible *::after {
+  animation-play-state: paused !important;
+}
+
 /* Drop-shadow colour for menus, popovers and dialogs. */
 :root { --shadow-color: light-dark(rgb(0 0 0 / 0.06), rgb(0 0 0 / 0.44)); }
 

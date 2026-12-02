@@ -137,6 +137,10 @@ const PIXEL_TYPE = {
     + 'TemplateElement[value.raw=/(^|\\s)(\\S+:)?text-\\[\\d+(\\.\\d+)?px\\]/]',
   message: 'Use the type scale (text-xs … text-xl), not a pixel size.',
 }
+const NO_ANIMATION_ITERATION = {
+  selector: "JSXAttribute[name.name='onAnimationIteration']",
+  message: 'main.tsx drops animationiteration listeners, so this handler would never run.',
+}
 // The frontend's no-restricted-syntax for `files`. Re-states ImportExpression:
 // redeclaring the rule replaces the base config's options.
 function frontendSyntax(files, { ignores = [], autoSelect = true, raw = true } = {}) {
@@ -145,7 +149,7 @@ function frontendSyntax(files, { ignores = [], autoSelect = true, raw = true } =
     ignores,
     rules: {
       'no-restricted-syntax': [
-        'error', 'ImportExpression', PIXEL_TYPE,
+        'error', 'ImportExpression', PIXEL_TYPE, NO_ANIMATION_ITERATION,
         ...(autoSelect ? [AUTO_SELECT] : []),
         ...(raw ? [RAW_CONTROLS] : []),
       ],

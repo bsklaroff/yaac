@@ -21,6 +21,21 @@ const queryClient = new QueryClient({
   },
 })
 
+/*
+ * React listens at its root, and at every portal's, for each event it
+ * supports. While anything in a document listens for `animationiteration`,
+ * Chromium brings every CSS animation back to the main thread each time it
+ * loops, even one its compositor runs, so a page of spinners and working
+ * marks never leaves the main thread alone. Nothing here handles the event
+ * (lint refuses an `onAnimationIteration` prop), so its listeners are not
+ * added.
+ */
+// eslint-disable-next-line @typescript-eslint/unbound-method -- called below with the target as `this`
+const addEventListener = EventTarget.prototype.addEventListener
+EventTarget.prototype.addEventListener = function (this: EventTarget, type: string, ...rest: [EventListenerOrEventListenerObject | null, (AddEventListenerOptions | boolean)?]): void {
+  if (type !== 'animationiteration') addEventListener.call(this, type, ...rest)
+}
+
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>
     <QueryClientProvider client={queryClient}>
