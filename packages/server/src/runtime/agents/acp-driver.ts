@@ -60,6 +60,7 @@ import type {
   WatchedSession,
 } from './drivers'
 import { conversationIdSchema, type AgentTool, type PermissionMode } from '@yaac/shared/types'
+import type { AcpEventInit } from '@yaac/shared/acp'
 
 /**
  * One session's acpd socket inside the workspace, named for its tmux window
@@ -117,6 +118,30 @@ const SIGNED_OUT_NOTICE = '[yaac] the agent stopped: its tool is not signed in. 
 /** Every open connection, so a recorded posture change reaches the one
  *  driving that session. */
 const openConnections = new Set<AcpConnection>()
+
+/**
+ * A turn ending or an error in an `acp` conversation, with the session it
+ * belongs to. `conversationId` names its record (`acpRecord`), and is
+ * absent until the handshake has given one.
+ */
+export interface AcpConversationEvent {
+  projectId: string
+  workspaceId: string
+  sessionId: string
+  conversationId?: string
+  event: Extract<AcpEventInit, { type: 'turn-end' | 'error' }>
+}
+
+let conversationEventListener: ((event: AcpConversationEvent) => void) | undefined
+
+/**
+ * Register the handler fired as any `acp` conversation this server drives
+ * ends a turn or reports an error, including the notices a refused model,
+ * mode or effort switch raises. Single listener.
+ */
+export function onAcpConversationEvent(fn: (event: AcpConversationEvent) => void): void {
+  conversationEventListener = fn
+}
 
 /**
  * Wrap a streamd `ctrl` stream as the JSON-RPC peer's transport. `ctrl`
@@ -373,6 +398,16 @@ class AcpConnection extends ControlModeConnection {
         { maxAttempts: 1, timeout: this.commandTimeoutMs },
       )).stdout,
       permissionMode: () => entry.posture,
+      onEvent: (event) => {
+        if (event.type !== 'turn-end' && event.type !== 'error') return
+        conversationEventListener?.({
+          projectId: this.session.projectId,
+          workspaceId: this.session.workspaceId,
+          sessionId: entry.session.sessionId,
+          ...(entry.conversationId !== undefined ? { conversationId: entry.conversationId } : {}),
+          event,
+        })
+      },
       // Read at each handshake, from the session as last listed.
       effort: () => Promise.resolve(entry.session.effort),
       profile,

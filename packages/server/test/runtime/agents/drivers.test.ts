@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
@@ -13,7 +13,9 @@ import {
   type DrivenWorkspace,
 } from '#runtime/agents/drivers'
 // Imported so the test follows any change to the bound.
-import { MAX_FAST_ATTACH_ATTEMPTS, setAcpPermissionMode } from '#runtime/agents/acp-driver'
+import {
+  MAX_FAST_ATTACH_ATTEMPTS, onAcpConversationEvent, setAcpPermissionMode, type AcpConversationEvent,
+} from '#runtime/agents/acp-driver'
 import { OPENCODE_ACTIONS } from '#runtime/agents/agent-command'
 import {
   _resetAcpRegistryForTests,
@@ -3359,5 +3361,58 @@ describe('agentDriver', () => {
         expect(plain).not.toContain('agent')
       })
     })
+  })
+})
+
+describe('onAcpConversationEvent', () => {
+  it("hands over a conversation's turn ends, errors and notices with its session, not its turn starts", async () => {
+    const tapped: AcpConversationEvent[] = []
+    onAcpConversationEvent((e) => tapped.push(e))
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    const failing = new FakeStream()
+    const stream = new FakeStream()
+    const streams = [failing, stream]
+    tmuxWindows = 'claude\n'
+    const driver = agentDriver('acp')
+    connections.push(driver.connect(session, () => {}, withSessions(driver.mode, {
+      dial: acpDial(() => streams.shift()!), log: () => {},
+    })))
+
+    // A handshake that fails has no conversation yet.
+    await vi.waitFor(() => expect(acpConversationByHandle('demo', 'wt-1', 'claude')).toBeDefined())
+    failing.feed(helloLine(true))
+    await vi.waitFor(() => expect(failing.sent().some((m) => m.method === 'initialize')).toBe(true))
+    const refused = failing.sent().find((m) => m.method === 'initialize')!
+    failing.feed(`${JSON.stringify({ jsonrpc: '2.0', id: refused.id, error: { code: -32603, message: 'boom' } })}\n`)
+    await vi.waitFor(() => expect(tapped).toHaveLength(1))
+    expect(tapped[0]).toEqual({
+      projectId: 'demo', workspaceId: 'wt-1', sessionId: 'wt-1',
+      event: { type: 'error', message: expect.stringContaining('boom') as string },
+    })
+
+    // The re-dial's handshake names the conversation. Its turn's end is
+    // handed over, and so is the notice of a posture it would not take, but
+    // not the turn's start.
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(streams).toHaveLength(0)
+    stream.feed(helloLine(true))
+    await vi.waitFor(() => expect(stream.sent().some((m) => m.method === 'initialize')).toBe(true))
+    const init = stream.sent().find((m) => m.method === 'initialize')!
+    stream.feed(`${JSON.stringify({ jsonrpc: '2.0', id: init.id, result: { agentCapabilities: {} } })}\n`)
+    await vi.waitFor(() => expect(stream.sent().some((m) => m.method === 'session/new')).toBe(true))
+    const created = stream.sent().find((m) => m.method === 'session/new')!
+    stream.feed(`${JSON.stringify({ jsonrpc: '2.0', id: created.id, result: { sessionId: 'acp-1' } })}\n`)
+    await vi.waitFor(() => expect(acpConversation('demo', 'wt-1', 'acp-1')).toBeDefined())
+    await driver.deliverPrompt(session, 'claude', 'hello', { tool: 'claude', conversationId: 'acp-1' })
+    await vi.waitFor(() => expect(stream.sent().some((m) => m.method === 'session/prompt')).toBe(true))
+    const prompt = stream.sent().find((m) => m.method === 'session/prompt')!
+    stream.feed(`${JSON.stringify({ jsonrpc: '2.0', id: prompt.id, result: { stopReason: 'max_tokens' } })}\n`)
+    await vi.waitFor(() => expect(tapped.at(-1)?.event.type).toBe('turn-end'))
+    const conversation = { projectId: 'demo', workspaceId: 'wt-1', sessionId: 'wt-1', conversationId: 'acp-1' }
+    expect(tapped.slice(1)).toEqual([
+      { ...conversation, event: { type: 'error', message: expect.stringContaining('would not switch') as string } },
+      { ...conversation, event: { type: 'turn-end', stopReason: 'max_tokens' } },
+    ])
   })
 })

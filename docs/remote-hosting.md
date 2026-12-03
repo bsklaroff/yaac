@@ -309,6 +309,11 @@ allowlist names the node address can reach the endpoint through the egress
 proxy; a PAT there would widen it from its own project to all of its
 user's, at the token's ceiling. No agent can mint one itself.
 
+A backend that wants to know when its workspaces' turns end, without
+polling, sets its project's webhook (docs/webhooks.md) in person, and keeps
+to the workspaces it created by the `workspaceId`s its create calls
+returned.
+
 The `yaac` CLI, the desktop app and the browser are not token callers:
 they stay on loopback and the tailnet.
 

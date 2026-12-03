@@ -434,7 +434,7 @@ export const projectApp = new Hono<IdentityEnv>()
     await removeRunSecret(c.get('principal'), projectId, c.req.param('id'))
     return c.body(null, 204)
   })
-  // Where the project's agents' events are posted (docs/plans/webhooks.md):
+  // Where the project's agents' events are posted (docs/webhooks.md):
   // its owner's to set, and an admin's to read or remove. The secret is in
   // the PUT's answer only when that call made one.
   .get('/:projectId/webhook', async (c) =>

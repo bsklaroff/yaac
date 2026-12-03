@@ -29,7 +29,7 @@ export { attachAcp, type AcpSocket } from './acp-bridge'
 // The webapp's terminals hold their own control-mode client; the status
 // watcher lists the windows over its own.
 export { ControlModeClient, listWindows, type ControlModeNotification } from './control-mode'
-export { setAcpPermissionMode } from './acp-driver'
+export { onAcpConversationEvent, setAcpPermissionMode, type AcpConversationEvent } from './acp-driver'
 export { acpAdapterFor, acpLaunchModel } from './acp-adapters'
 // The status watcher discards a stopped workspace's queued messages.
 export { acpConversation, acpRefusal, dropAcpQueues, holdAcpHandshakes, whenAcpConversation } from './acp-registry'

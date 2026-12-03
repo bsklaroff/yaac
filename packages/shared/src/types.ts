@@ -17,6 +17,7 @@ import {
 } from '#tool-providers'
 import type { ModelEfforts } from '#tool-providers.generated'
 import type { ErrorCode } from '#errors'
+import type { AcpStopReason } from '#acp'
 
 export type { ModelEfforts }
 
@@ -2931,6 +2932,30 @@ export interface ProjectWebhookSet {
   webhook: ProjectWebhook
   secret?: string
 }
+
+/**
+ * The JSON body a project's webhook is sent (docs/webhooks.md "Events").
+ * `id` is the same across an event's retries and `at` is epoch ms.
+ * `conversationId` is absent for an error before the handshake gave one;
+ * `title` while the workspace has none; `excerpt`, the first 500
+ * characters of the turn's final agent message, when it ended with none.
+ */
+export type WebhookEvent = {
+  id: string
+  at: number
+  projectId: string
+  workspaceId: string
+  title?: string
+  /** The queue entry the workspace launched from
+   *  (`WorkspaceListEntry.queuedId`), and the routine it is a run of. */
+  queuedId?: string
+  routineId?: string
+  sessionId: string
+  conversationId?: string
+} & (
+  | { event: 'turn.ended'; stopReason: AcpStopReason; excerpt?: string }
+  | { event: 'error'; message: string }
+)
 
 /** How a token binding knows its caller (docs/remote-hosting.md "Token
  *  access"): a personal access token, or an OIDC identity. */
