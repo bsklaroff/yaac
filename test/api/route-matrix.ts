@@ -114,8 +114,6 @@ const ROUTE_MATRIX: RouteCase[] = [
   // ── health and identity ───────────────────────────────────────────────
   { method: 'GET', path: '/api/health', access: 'public', k8s: 200, containerless: 200 },
   { method: 'GET', path: '/api/whoami', access: 'reader', k8s: 200, containerless: 200 },
-  // Only a built server has the document; the tests run from source.
-  { method: 'GET', path: '/api/openapi.json', access: 'reader', k8s: MISSING, containerless: MISSING },
   // Off when YAAC_FEEDBACK_URL is empty (docs/feedback.md), as the test
   // setup sets it so no test reaches yaac.dev.
   { method: 'POST', path: '/api/feedback', body: { message: 'x' }, access: 'reader', callerScoped: true, k8s: UNSUPPORTED, containerless: UNSUPPORTED },

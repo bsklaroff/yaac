@@ -3,7 +3,8 @@
  * HTTP API, so a client in another language can generate typed models and
  * calls (docs/remote-hosting.md "Typed clients").
  *
- * Run with:  tsx scripts/gen-openapi.ts [out.json]   (part of `pnpm build`)
+ * Run with:  pnpm gen:openapi [out.json]   (`pnpm publish` runs it, so each
+ * release carries its own)
  *
  * Nothing is declared twice. The server's Hono `AppType` already holds,
  * for every route, the request its validators accept and the response its
@@ -13,8 +14,8 @@
  * types, converted the same way, is replaced by a reference to it under
  * that name.
  *
- * The build fails if the server registers a route the document leaves out,
- * other than `UNDESCRIBED`.
+ * It fails if the server registers a route the document leaves out, other
+ * than `UNDESCRIBED`.
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -28,15 +29,27 @@ const sharedTypes = path.join(repoRoot, 'packages/shared/src/types.ts')
 const namesEntry = path.join(repoRoot, 'packages/server/src/__openapi_names__.ts')
 
 /**
- * Routes outside the typed JSON API: yaac-mama's RPC, which only a
- * workspace calls, and the git smart-HTTP protocol a workspace's git
- * speaks.
+ * Routes left out of the document: yaac-mama's RPC, which only a workspace
+ * calls, and the git smart-HTTP protocol that git itself speaks.
  */
 const UNDESCRIBED = new Set([
   'POST /api/workspace/mama',
-  'GET /api/workspace/git/{repo}/info/refs',
-  'POST /api/workspace/git/{repo}/git-upload-pack',
-  'POST /api/workspace/git/{repo}/git-receive-pack',
+  ...['/api/workspace/git/{repo}', '/api/project/{projectId}/git', '/api/repo/{repoId}/git'].flatMap((base) => [
+    `GET ${base}/info/refs`,
+    `POST ${base}/git-upload-pack`,
+    `POST ${base}/git-receive-pack`,
+  ]),
+])
+
+/**
+ * Routes that answer a stream of JSON lines as they provision
+ * (`#routes/provisioned-stream`). Their handlers return a bare `Response`,
+ * which carries no type to read.
+ */
+const NDJSON = new Set([
+  'POST /api/workspace/create',
+  'POST /api/workspace/rerun',
+  'POST /api/workspace/restart',
 ])
 
 type JsonSchema = Record<string, unknown>
@@ -102,7 +115,10 @@ function schemaConverter(checker: ts.TypeChecker): (t: ts.Type) => JsonSchema {
     if (f & ts.TypeFlags.Boolean) return { type: 'boolean' }
     if (f & ts.TypeFlags.NonPrimitive) return { type: 'object' }
     if (t.isUnion()) return union(t.types.filter((p) => !(p.flags & absent)))
-    if (t.isIntersection()) return { allOf: t.types.map(convert) }
+    // The checker merges an intersection's properties, so one object says
+    // it; an `allOf` of objects would need every member to allow the
+    // others' fields.
+    if (t.isIntersection()) return t.types.every((m) => m.flags & ts.TypeFlags.Object) ? object(t) : { allOf: t.types.map(convert) }
     if (checker.isArrayType(t)) return { type: 'array', items: convert(checker.getTypeArguments(t as ts.TypeReference)[0]) }
     if (checker.isTupleType(t)) {
       const items = checker.getTypeArguments(t as ts.TypeReference)
@@ -136,11 +152,13 @@ function schemaConverter(checker: ts.TypeChecker): (t: ts.Type) => JsonSchema {
     }
     const index = checker.getIndexInfoOfType(t, ts.IndexKind.String)
     inProgress.delete(t)
+    // Open unless indexed, so a field the server adds later does not make
+    // an older client reject the response.
     return {
       type: 'object',
       properties,
       ...(required.length ? { required } : {}),
-      additionalProperties: index ? convert(index.type) : false,
+      ...(index ? { additionalProperties: convert(index.type) } : {}),
     }
   }
 
@@ -171,7 +189,10 @@ function nameable(s: JsonSchema): boolean {
 function hoistNamed(paths: unknown, named: Map<string, JsonSchema>): { paths: unknown; schemas: Record<string, JsonSchema> } {
   const byShape = new Map<string, string>()
   for (const [name, s] of named) {
-    if (nameable(s) && !byShape.has(canon(s))) byShape.set(canon(s), name)
+    if (!nameable(s)) continue
+    const other = byShape.get(canon(s))
+    if (other) throw new Error(`${other} and ${name} have the same shape, so a schema of it cannot be given one name`)
+    byShape.set(canon(s), name)
   }
   // Every route's default response refers to the error body.
   const reached = new Set<string>(['ServerErrorBody'])
@@ -212,6 +233,7 @@ function splitUnions(schemas: Record<string, JsonSchema>): void {
         const props = m.properties as Record<string, JsonSchema>
         const tag = (props.kind ?? props.type)?.const
         const member = `${name}_${typeof tag === 'string' ? tag.replace(/[^A-Za-z0-9]/g, '_') : i}`
+        if (schemas[member]) throw new Error(`${member} names two schemas: ${name} has two members tagged ${String(tag)}, or a type already has that name`)
         schemas[member] = m
         pending.push(member)
         return { $ref: `#/components/schemas/${member}` }
@@ -243,6 +265,8 @@ function describeRoutes(checker: ts.TypeChecker, program: ts.Program, convert: (
     const oaPath = `/api${pathSym.name.replace(/:([A-Za-z0-9_]+)/g, '{$1}')}`
     for (const methodSym of checker.getPropertiesOfType(checker.getTypeOfSymbol(pathSym))) {
       const method = methodSym.name.replace(/^\$/, '')
+      const route = `${method.toUpperCase()} ${oaPath}`
+      if (UNDESCRIBED.has(route)) continue
       const endpoint = checker.getTypeOfSymbol(methodSym)
       const variants = endpoint.isUnion() ? endpoint.types : [endpoint]
       const responses: Record<string, { description: string; content: Record<string, { schema: JsonSchema }> }> = {}
@@ -253,12 +277,7 @@ function describeRoutes(checker: ts.TypeChecker, program: ts.Program, convert: (
         const codes = status.isNumberLiteral() ? [String(status.value)]
           : status.isUnion() && status.types.length <= 5 ? status.types.map((s) => String((s as ts.NumberLiteralType).value))
             : ['200']
-        const format = prop(v, 'outputFormat')
-        const json = !format?.isStringLiteral() || format.value === 'json'
-        // `c.body` and `c.text` say nothing of their bytes, so a client
-        // takes them as a file.
-        const contentType = json ? 'application/json' : 'application/octet-stream'
-        const body = json ? convert(prop(v, 'output')!) : { type: 'string', format: 'binary' }
+        const [contentType, body] = responseBody(route, prop(v, 'outputFormat')!, () => convert(prop(v, 'output')!))
         for (const code of codes) {
           const slot = (responses[code] ??= { description: code, content: {} }).content
           if (code === '204') continue
@@ -289,6 +308,22 @@ function describeRoutes(checker: ts.TypeChecker, program: ts.Program, convert: (
     }
   }
   return paths
+}
+
+/**
+ * What a route answers. A handler returning a bare `Response` has no
+ * literal format and no output type, so it must be one the tables above
+ * name rather than be guessed at.
+ */
+function responseBody(route: string, format: ts.Type, output: () => JsonSchema): [string, JsonSchema] {
+  if (!format.isStringLiteral()) {
+    if (NDJSON.has(route)) return ['application/x-ndjson', { type: 'string' }]
+    throw new Error(`${route} returns a bare Response, whose body has no type: list it in NDJSON or UNDESCRIBED, or answer with c.json`)
+  }
+  if (format.value === 'json') return ['application/json', output()]
+  // `c.body` and `c.text` say nothing of their bytes, so a client takes
+  // them as a file.
+  return ['application/octet-stream', { type: 'string', format: 'binary' }]
 }
 
 function assertEveryRouteDescribed(paths: Record<string, Record<string, Operation>>): void {

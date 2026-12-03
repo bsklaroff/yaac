@@ -1,6 +1,5 @@
 import path from 'node:path'
 import { existsSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
 import { Hono } from 'hono'
 import type { Context } from 'hono'
 import { denyBrowserCors, requestLogger } from '#api/http/auth'
@@ -32,7 +31,6 @@ import { listUsers } from '#db'
 import { z } from 'zod'
 import { errorText, serverLog } from '#lib/log'
 import { env } from '@yaac/shared/env'
-import { ServerError } from '@yaac/shared/errors'
 
 export interface ServerAppDeps {
   buildId: string
@@ -193,14 +191,6 @@ function apiRoutes(
     .get('/whoami', async (c) => {
       const users = (await listUsers()).filter((u) => access() === 'local' || u.login !== null)
       return c.json({ ...c.get('principal'), users } satisfies Whoami)
-    })
-    // The OpenAPI document `pnpm build` writes beside the bundle, for
-    // clients in other languages (docs/remote-hosting.md "Typed clients").
-    // A server run from source has none.
-    .get('/openapi.json', async (c) => {
-      const text = await readFile(path.join(PACKAGE_ROOT, 'openapi.json'), 'utf8').catch(() => null)
-      if (text === null) throw new ServerError('NOT_FOUND', 'this server runs from source, so it has no OpenAPI document; `pnpm build` writes one')
-      return c.body(text, 200, { 'content-type': 'application/json' })
     })
     .post(
       '/feedback',
