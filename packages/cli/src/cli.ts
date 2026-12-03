@@ -69,6 +69,7 @@ import { configShow } from '#commands/config-show'
 import { configGitIdentity } from '#commands/config-git-identity'
 import { feedback } from '#commands/feedback'
 import { configWorkspaceAutoDelete } from '#commands/config-workspace-auto-delete'
+import { configWebhook } from '#commands/config-webhook'
 import { configScratchDirs } from '#commands/config-scratch-dirs'
 import { configInitWorkflows } from '#commands/config-init-workflows'
 import { configEnv } from '#commands/config-env'
@@ -1216,6 +1217,15 @@ config
   .argument('<project>', 'Project name, id, or id prefix')
   .argument('[days]', 'Days a workspace stays stopped before it is deleted, or off to keep stopped workspaces until deleted by hand')
   .action(configWorkspaceAutoDelete)
+
+config
+  .command('webhook')
+  .description('Show where a project\'s chat agents\' events (a turn ending, an error) are posted, signed, and how the last delivery went; or set the URL, give it a new signing secret, or remove it. Only the project\'s owner sets one; the secret is printed once')
+  .argument('<project>', 'Project name, id, or id prefix')
+  .argument('[url]', 'Where to POST each event: https, or http to localhost or a loopback address')
+  .option('--rotate-secret', 'Make a new signing secret, printing it once; the old one stops verifying at once')
+  .option('--unset', 'Remove the webhook, so events go nowhere')
+  .action(configWebhook)
 
 config
   .command('scratch-dirs')
