@@ -1366,7 +1366,7 @@ describe('write routes', () => {
     beforeEach(() => { vi.stubEnv('YAAC_ALLOWED_HOSTS', HOST) })
     afterEach(() => { vi.unstubAllEnvs() })
 
-    it('lets the owner set and rotate, an admin read and remove, and refuses a member and the owner\'s agent', async () => {
+    it('lets the owner set and rotate, an admin read and remove, and refuses a member and any delegate', async () => {
       const client = makeTestApiClient(buildApp({ buildId: 'test', access: () => 'tailnet' }))
       const as = (headers: Record<string, string>) => ({ headers })
       const alice = await seeTailnetUser('alice@example.com', 'alice')
@@ -1390,16 +1390,24 @@ describe('write routes', () => {
       expect((await hook.$put({ param, json: { rotateSecret: true } }, as(ADMIN))).status).toBe(403)
       expect((await hook.$get({ param }, as(MEMBER))).status).toBe(403)
       expect((await hook.$delete({ param }, as(MEMBER))).status).toBe(403)
-      const agent = delegateApp(() => Promise.resolve({
-        kind: 'delegate', userId: alice, login: 'alice@example.com', projectId: OWNED,
-        via: { kind: 'workspace', id: 'w', label: 'workspace w' }, ceiling: 'bypass',
-      } satisfies Delegate), { buildId: 'test' })
-      for (const method of ['GET', 'PUT', 'DELETE']) {
-        const res = await agent.request(`/api/project/${OWNED}/webhook`, rawInit({
-          method, ...(method === 'PUT' ? { body: JSON.stringify({ url: 'https://evil.example/' }) } : {}),
-        }))
-        expect(res.status, method).toBe(403)
+      // Nor may the admin's own delegates: a token (no project) or a
+      // workspace agent, since the admin role is a person's only.
+      const adminId = await seeTailnetUser('admin@example.com', 'admin')
+      const delegates: Delegate[] = [
+        { kind: 'delegate', userId: alice, login: 'alice@example.com', projectId: OWNED, via: { kind: 'workspace', id: 'w', label: 'workspace w' }, ceiling: 'bypass' },
+        { kind: 'delegate', userId: adminId, login: 'admin@example.com', via: { kind: 'token', id: 't', label: 'token t' }, ceiling: 'bypass' },
+        { kind: 'delegate', userId: adminId, login: 'admin@example.com', projectId: OWNED, via: { kind: 'workspace', id: 'w', label: 'workspace w' }, ceiling: 'bypass' },
+      ]
+      for (const delegate of delegates) {
+        const agent = delegateApp(() => Promise.resolve(delegate), { buildId: 'test' })
+        for (const method of ['GET', 'PUT', 'DELETE']) {
+          const res = await agent.request(`/api/project/${OWNED}/webhook`, rawInit({
+            method, ...(method === 'PUT' ? { body: JSON.stringify({ url: 'https://evil.example/' }) } : {}),
+          }))
+          expect(res.status, `${delegate.via.label} of ${delegate.login ?? ''}: ${method}`).toBe(403)
+        }
       }
+      expect(await (await hook.$get({ param }, as(ALICE))).json()).toMatchObject({ webhook: { url: 'https://example.com/hook' } })
 
       const rotated = await (await hook.$put({ param, json: { rotateSecret: true } }, as(ALICE))).json()
       expect(rotated.secret).toMatch(/^[0-9a-f]{64}$/)

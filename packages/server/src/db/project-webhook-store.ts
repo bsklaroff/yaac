@@ -32,24 +32,32 @@ export async function getProjectWebhook(projectId: string): Promise<ProjectWebho
     serverLog(`[secrets] the webhook secret of project ${projectId} could not be decrypted `
       + `(${err instanceof Error ? err.message : String(err)}); rotate it in project settings`)
   }
-  return { projectId, url: row.url, secret, createdAt: row.createdAt }
+  return { ...toRow(row), secret }
+}
+
+/** A row's plain fields; the caller fills in the secret. */
+function toRow(row: typeof projectWebhooks.$inferSelect): ProjectWebhookRow {
+  return { projectId: row.projectId, url: row.url, secret: undefined, createdAt: row.createdAt }
 }
 
 /**
- * Store a project's webhook URL, and its secret when one is given. A
- * project with no webhook yet must be given a secret.
+ * Store a project's webhook URL, and its secret when one is given, in one
+ * statement, answering the row it wrote. Without a secret only an existing
+ * row's URL changes, answered without its secret, and undefined means there
+ * was no row.
  */
-export async function saveProjectWebhook(projectId: string, url: string, secret?: string): Promise<void> {
+export async function saveProjectWebhook(projectId: string, url: string, secret?: string): Promise<ProjectWebhookRow | undefined> {
   const db = await getDb()
   if (secret === undefined) {
-    const rows = await db.update(projectWebhooks).set({ url })
-      .where(eq(projectWebhooks.projectId, projectId)).returning({ projectId: projectWebhooks.projectId })
-    if (!rows[0]) throw new Error(`project ${projectId} has no webhook to change`)
-    return
+    const [row] = await db.update(projectWebhooks).set({ url })
+      .where(eq(projectWebhooks.projectId, projectId)).returning()
+    return row && toRow(row)
   }
   const sealedSecret = await symmetricEncrypt({ key: await secretConfig(), data: secret })
-  await db.insert(projectWebhooks).values({ projectId, url, sealedSecret })
+  const [row] = await db.insert(projectWebhooks).values({ projectId, url, sealedSecret })
     .onConflictDoUpdate({ target: projectWebhooks.projectId, set: { url, sealedSecret } })
+    .returning()
+  return { ...toRow(row), secret }
 }
 
 /** Remove a project's webhook. False when it had none. */

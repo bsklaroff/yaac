@@ -101,9 +101,38 @@ describe('setWebhook', () => {
     for (const url of [
       'http://example.com/x', 'http://10.0.0.5/x', 'http://localhost.example.com/x', 'http://[::ffff:127.0.0.1]/x',
       'https://user:pass@example.com/x', 'https://user@example.com/x', 'ftp://example.com/x', 'not a url',
+      // Under 2048 characters as typed, over it once percent-encoded.
+      `https://example.com/${'é'.repeat(400)}`,
     ]) {
       expect(await codeOf(setWebhook(owner, PROJECT, { url })), url).toBe('VALIDATION')
     }
+  })
+
+  it('keeps what it answers when two changes race', async () => {
+    const both = await Promise.all([
+      setWebhook(owner, PROJECT, { url: 'https://example.com/a' }),
+      setWebhook(owner, PROJECT, { url: 'https://example.com/b' }),
+    ])
+    // Whichever ran first made the secret; the other only moved it.
+    const first = both.find((r) => r.secret !== undefined)
+    const second = both.find((r) => r.secret === undefined)
+    expect(first?.secret).toMatch(/^[0-9a-f]{64}$/)
+    expect(await getProjectWebhook(PROJECT)).toMatchObject({ url: second?.webhook.url, secret: first?.secret })
+
+    const [rotated, moved] = await Promise.all([
+      setWebhook(owner, PROJECT, { rotateSecret: true }),
+      setWebhook(owner, PROJECT, { url: 'https://example.com/c' }),
+    ])
+    expect(moved.webhook.url).toBe('https://example.com/c')
+    expect(await getProjectWebhook(PROJECT)).toMatchObject({ url: 'https://example.com/c', secret: rotated.secret })
+
+    // A URL change racing a remove either lands first, or finds no row and
+    // starts a new webhook with a secret of its own.
+    const [, set] = await Promise.all([
+      removeWebhook(owner, PROJECT),
+      setWebhook(owner, PROJECT, { url: 'https://example.com/d' }),
+    ])
+    expect((await getProjectWebhook(PROJECT))?.secret).toBe(set.secret)
   })
 
   it('refuses everyone but the owner in person, and a change that names nothing', async () => {

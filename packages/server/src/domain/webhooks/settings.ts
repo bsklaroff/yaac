@@ -4,6 +4,7 @@ import { deleteProjectWebhook, getProjectWebhook, saveProjectWebhook, type Proje
 import { ServerError } from '@yaac/shared/errors'
 import type { ProjectWebhook, ProjectWebhookResponse, ProjectWebhookSet } from '@yaac/shared/types'
 import { authorizeProject, requireAdmin, type Actor } from '#domain/access'
+import { createKeyedMutex } from '#lib/keyed-mutex'
 
 /*
  * A project's webhook setting (docs/plans/webhooks.md "Trust"). Only the
@@ -12,6 +13,10 @@ import { authorizeProject, requireAdmin, type Actor } from '#domain/access'
  * may read and remove any project's, so a departed user's feed can be cut
  * off without them.
  */
+
+/** Runs each project's changes one at a time, so a change decided on a
+ *  read is written before the next one reads. */
+const serially = createKeyedMutex()
 
 /** Fired after a webhook is removed, sent somewhere else or given a new
  *  secret, so events queued for the old target are dropped. */
@@ -49,6 +54,10 @@ function isLoopbackHost(hostname: string): boolean {
   return hostname === 'localhost' || hostname === '[::1]' || (isIPv4(hostname) && hostname.startsWith('127.'))
 }
 
+/** The longest URL kept, as stored: the parser percent-encodes what it
+ *  is given, so the input can grow several times over. */
+const MAX_URL_LENGTH = 2048
+
 /**
  * Check a webhook URL: `https` to anywhere, `http` only to loopback, and
  * no userinfo, since the URL is shown to admins and quoted in delivery
@@ -63,6 +72,9 @@ function checkUrl(raw: string): string {
   }
   if (url.username !== '' || url.password !== '') {
     throw new ServerError('VALIDATION', 'a webhook URL cannot carry a user name or password')
+  }
+  if (url.href.length > MAX_URL_LENGTH) {
+    throw new ServerError('VALIDATION', `a webhook URL is at most ${MAX_URL_LENGTH.toString()} characters once encoded`)
   }
   if (url.protocol === 'https:' || (url.protocol === 'http:' && isLoopbackHost(url.hostname))) return url.href
   throw new ServerError('VALIDATION', 'a webhook URL must be https, or http to localhost or a loopback address')
@@ -88,26 +100,30 @@ export async function setWebhook(
 ): Promise<ProjectWebhookSet> {
   await authorizeProject(actor, projectId)
   const url = change.url === undefined ? undefined : checkUrl(change.url)
-  const existing = await getProjectWebhook(projectId)
-  if (!existing && url === undefined) {
-    throw new ServerError('VALIDATION', 'this project has no webhook yet: give it a URL')
-  }
-  if (url === undefined && change.rotateSecret !== true) {
-    throw new ServerError('VALIDATION', 'give the webhook a URL, or ask for a new secret')
-  }
-  const secret = !existing || change.rotateSecret === true ? randomBytes(32).toString('hex') : undefined
-  const target = url ?? (existing as ProjectWebhookRow).url
-  await saveProjectWebhook(projectId, target, secret)
-  if (existing && (secret !== undefined || target !== existing.url)) changeListener?.(projectId)
-  const row = await getProjectWebhook(projectId) as ProjectWebhookRow
-  return { webhook: toWire(row), ...(secret !== undefined ? { secret } : {}) }
+  return serially(projectId, async () => {
+    const existing = await getProjectWebhook(projectId)
+    if (!existing && url === undefined) {
+      throw new ServerError('VALIDATION', 'this project has no webhook yet: give it a URL')
+    }
+    if (url === undefined && change.rotateSecret !== true) {
+      throw new ServerError('VALIDATION', 'give the webhook a URL, or ask for a new secret')
+    }
+    const secret = !existing || change.rotateSecret === true ? randomBytes(32).toString('hex') : undefined
+    const target = url ?? (existing as ProjectWebhookRow).url
+    const row = await saveProjectWebhook(projectId, target, secret)
+    if (!row) throw new ServerError('NOT_FOUND', `project ${projectId} has no webhook`)
+    if (existing && (secret !== undefined || target !== existing.url)) changeListener?.(projectId)
+    return { webhook: toWire(row), ...(secret !== undefined ? { secret } : {}) }
+  })
 }
 
 /** Remove a project's webhook, as its owner or an admin. */
 export async function removeWebhook(actor: Actor, projectId: string): Promise<void> {
   await authorizeOwnerOrAdmin(actor, projectId)
-  if (!await deleteProjectWebhook(projectId)) {
-    throw new ServerError('NOT_FOUND', `project ${projectId} has no webhook`)
-  }
-  changeListener?.(projectId)
+  await serially(projectId, async () => {
+    if (!await deleteProjectWebhook(projectId)) {
+      throw new ServerError('NOT_FOUND', `project ${projectId} has no webhook`)
+    }
+    changeListener?.(projectId)
+  })
 }

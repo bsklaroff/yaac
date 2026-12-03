@@ -441,7 +441,7 @@ export const projectApp = new Hono<IdentityEnv>()
     c.json(await readWebhook(c.get('principal'), await resolveProjectId(c.req.param('projectId')))))
   .put(
     '/:projectId/webhook',
-    zv('json', z.object({ url: z.string().max(2048).optional(), rotateSecret: z.boolean().optional() })),
+    zv('json', z.object({ url: z.string().optional(), rotateSecret: z.boolean().optional() })),
     async (c) => {
       const projectId = await resolveProjectId(c.req.param('projectId'))
       return c.json(await setWebhook(c.get('principal'), projectId, c.req.valid('json')))

@@ -32,13 +32,13 @@ beforeEach(async () => {
 })
 
 describe('saveProjectWebhook', () => {
-  it('seals the secret, changes the URL alone when given none, and needs one for a new row', async () => {
-    await expect(saveProjectWebhook(PROJ, 'https://a.example/')).rejects.toThrow(/no webhook/)
-    await saveProjectWebhook(PROJ, 'https://a.example/', 'secret-1')
+  it('seals the secret, changes the URL alone when given none, and answers what it wrote', async () => {
+    expect(await saveProjectWebhook(PROJ, 'https://a.example/')).toBeUndefined()
+    expect(await saveProjectWebhook(PROJ, 'https://a.example/', 'secret-1')).toMatchObject({ url: 'https://a.example/', secret: 'secret-1' })
     const [stored] = await (await getDb()).select().from(projectWebhooks).where(eq(projectWebhooks.projectId, PROJ))
     expect(stored.sealedSecret).not.toContain('secret-1')
 
-    await saveProjectWebhook(PROJ, 'https://b.example/')
+    expect(await saveProjectWebhook(PROJ, 'https://b.example/')).toMatchObject({ url: 'https://b.example/', secret: undefined })
     expect(await getProjectWebhook(PROJ)).toMatchObject({ url: 'https://b.example/', secret: 'secret-1', createdAt: stored.createdAt })
     await saveProjectWebhook(PROJ, 'https://b.example/', 'secret-2')
     expect((await getProjectWebhook(PROJ))?.secret).toBe('secret-2')

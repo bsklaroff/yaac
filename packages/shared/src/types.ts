@@ -2924,8 +2924,8 @@ export interface ProjectWebhookResponse {
 /**
  * `PUT /project/:projectId/webhook`'s answer: the webhook, and the signing
  * secret when this call made one (the first set, or a rotate), which is
- * shown this once. The secret is 64 hex characters, and the HMAC key is
- * that text as given.
+ * shown this once. The secret is 64 hex characters; the HMAC key is that
+ * string's ASCII bytes, not the bytes it hex-decodes to.
  */
 export interface ProjectWebhookSet {
   webhook: ProjectWebhook
