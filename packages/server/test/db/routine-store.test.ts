@@ -9,7 +9,6 @@ import {
   listRoutineRows,
   listRoutineRuns,
   listUnlaunchedRoutineRuns,
-  routineRunWorkspaces,
   setRoutinePaused,
   updateRoutine,
   type RoutineFields,
@@ -22,6 +21,7 @@ import {
   insertQueuedWorkspace,
   insertRoutineRun,
   listQueuedWorkspaceRows,
+  queuedLaunchesOf,
 } from '#db/queued-workspace-store'
 import { recordWorkspaceCreated, recordWorkspaceStopped } from '#db/workspace-store'
 import { createWorkspaceGroup, deleteWorkspaceGroup } from '#db/group-store'
@@ -136,7 +136,7 @@ describe('routine store', () => {
     expect(rest).toEqual([expect.objectContaining({ id: stopped.id, workspaceId: 'wt-1', deadline: days[1] })])
     expect(rest[0].stoppedAt).toBeInstanceOf(Date)
 
-    expect(await routineRunWorkspaces()).toEqual(new Map([['wt-1', r.id]]))
+    expect((await queuedLaunchesOf(['wt-1'])).get('wt-1')?.routineId).toBe(r.id)
     // Oldest first, so the newest of a routine's wins when keyed.
     expect((await listUnlaunchedRoutineRuns()).map((x) => x.id)).toEqual([failed.id, waiting.id])
 

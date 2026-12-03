@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { namedWorkflowFor } from '#test/support/workflows'
+import { recordQueuedLaunch } from '#test/support/queued-launch'
 import { createTempDataDir, cleanupTempDir } from '@yaac/test-utils/setup'
 import { handleFixture, installFakeWorkspaceDriver } from '#test/support/fake-driver'
 // Only the runtime is faked; the listing joins real rows with real status
@@ -313,6 +314,21 @@ describe('listActiveWorkspaces', () => {
     expect(bySession.get('rel-1')?.site).toBeUndefined()
     expect(bySession.get('rel-2')).toMatchObject({ release: true })
     expect(bySession.get('dev')?.release).toBeUndefined()
+  })
+
+  it('names the queue entry and routine a workspace launched from, which is how a caller that queued it recognises it', async () => {
+    await recordTestProject(DEMO_PROJECT_ID)
+    for (const id of ['queued', 'routine-run', 'direct']) await recordWorkspaceCreated({ projectId: DEMO_PROJECT_ID, workspaceId: id })
+    const queued = await recordQueuedLaunch(DEMO_PROJECT_ID, 'queued')
+    const run = await recordQueuedLaunch(DEMO_PROJECT_ID, 'routine-run', { routine: true })
+    running([live('queued'), live('routine-run'), live('direct')])
+    const byId = new Map((await listActiveWorkspaces(DEMO_PROJECT_ID)).workspaces.map((w) => [w.workspaceId, w]))
+    expect(byId.get('queued')).toMatchObject({ queuedId: queued.queuedId })
+    expect(byId.get('queued')).not.toHaveProperty('routineId')
+    expect(byId.get('routine-run')).toMatchObject(run)
+    expect(byId.get('direct')).toBeDefined()
+    expect(byId.get('direct')).not.toHaveProperty('queuedId')
+    expect(byId.get('direct')).not.toHaveProperty('routineId')
   })
 
   it('carries each workspace\'s forwarded ports', async () => {

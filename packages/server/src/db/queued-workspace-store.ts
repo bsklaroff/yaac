@@ -21,7 +21,7 @@ import type { AgentMode, AgentOptions, AgentTool, PermissionMode, RepoStart } fr
  *
  * A successful launch leaves the entry as a record, with
  * `launchedWorkspaceId` naming the workspace. It keeps its claim, so edits
- * skip it, and every read here filters it out.
+ * skip it, and every read here but `queuedLaunchesOf` filters it out.
  */
 
 /** What an entry waits on: a workspace, another entry, a time, or (`null`)
@@ -306,6 +306,35 @@ export async function listQueuedWorkspaceRows(projectId?: string): Promise<Queue
     .where(projectId === undefined ? pending : and(eq(queuedWorkspaces.projectId, projectId), pending))
     .orderBy(asc(queuedWorkspaces.createdAt))
   return rows.map(toRow)
+}
+
+/** The queue entry a workspace launched from, and the routine that entry
+ *  was a run of. */
+interface QueuedLaunch {
+  queuedId: string
+  routineId?: string
+}
+
+/** The entry behind each of these workspaces that came from the queue, by
+ *  workspace id: how a caller that queued work, or owns a routine,
+ *  recognises the workspace it became. Keyed on the claim rather than
+ *  `launchedWorkspaceId`, so the workspace is named from the moment its
+ *  launch starts, while it is already listed and its agent at work; a
+ *  failed launch drops its claim, and with it the name. */
+export async function queuedLaunchesOf(workspaceIds: string[]): Promise<Map<string, QueuedLaunch>> {
+  if (workspaceIds.length === 0) return new Map()
+  const db = await getDb()
+  const rows = await db.select({
+    workspaceId: queuedWorkspaces.launchWorkspaceId,
+    queuedId: queuedWorkspaces.id,
+    routineId: queuedWorkspaces.routineId,
+  })
+    .from(queuedWorkspaces)
+    .where(inArray(queuedWorkspaces.launchWorkspaceId, workspaceIds))
+  return new Map(rows.flatMap((r) => r.workspaceId === null ? [] : [[r.workspaceId, {
+    queuedId: r.queuedId,
+    ...(r.routineId !== null ? { routineId: r.routineId } : {}),
+  }]]))
 }
 
 /**

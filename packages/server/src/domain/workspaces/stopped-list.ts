@@ -8,6 +8,7 @@ import {
   listWorkspaceReposFor,
   conversationTitle,
   openingPrompt,
+  queuedLaunchesOf,
   siteNames,
   type ConversationLinkRow,
   type StoppedRowCursor,
@@ -88,12 +89,13 @@ export async function listStoppedWorkspaces(query: StoppedListQuery = {}): Promi
 /** Stopped rows in wire form, with their conversations. */
 export async function toStoppedEntries(rows: WorkspaceRow[]): Promise<StoppedWorkspaceEntry[]> {
   const ids = rows.map((r) => r.workspaceId)
-  const [linksByWorkspace, sessionsByWorkspace, closedByWorkspace, sitesById, reposByWorkspace] = await Promise.all([
+  const [linksByWorkspace, sessionsByWorkspace, closedByWorkspace, sitesById, reposByWorkspace, launches] = await Promise.all([
     getConversationsFor(rows),
     listOpenSessionsFor(ids),
     listClosedSessionTitlesFor(ids),
     siteNames([...new Set(rows.flatMap((r) => r.siteId ?? []))]),
     listWorkspaceReposFor(ids),
+    queuedLaunchesOf(ids),
   ])
   return rows.map((r) => {
     const links = linksByWorkspace.get(`${r.projectId}/${r.workspaceId}`) ?? []
@@ -122,6 +124,7 @@ export async function toStoppedEntries(rows: WorkspaceRow[]): Promise<StoppedWor
       ...(r.stepsOutcome !== undefined ? { stepsOutcome: r.stepsOutcome } : {}),
       ...(r.rerunOf !== undefined ? { rerunOf: r.rerunOf } : {}),
       ...(r.createdVia !== undefined ? { createdVia: r.createdVia } : {}),
+      ...launches.get(r.workspaceId),
       ...(r.siteId !== undefined && sitesById.has(r.siteId) ? { site: sitesById.get(r.siteId) } : {}),
     }
   })

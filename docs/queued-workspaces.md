@@ -166,13 +166,18 @@ and delivers the prompt like any create.
 
 - **Claim.** A compare-and-set on `launchWorkspaceId` before anything is
   provisioned. A double-clicked Run now, or a stop racing the reconcile step,
-  loses and does nothing.
+  loses and does nothing. The claim names the workspace from then on: its
+  list entries, running and stopped, carry the entry's id as `queuedId` (and
+  its `routineId`), so a caller whose queue call answered only the entry's
+  id recognises the workspace it became, even while it provisions and its
+  agent starts on the prompt.
 - **Success** sets `launchedWorkspaceId` (a foreign key to the new workspace)
   and keeps the entry as a record of what that workspace was queued as. It
-  keeps its claim, so no edit can reach it, and every store read filters it
-  out. It is deleted with the workspace's row (`ON DELETE CASCADE`) or its
-  project.
-- **Failure** clears the claim and release, records `launchError`, and
+  keeps its claim, so no edit can reach it and the workspace keeps its
+  `queuedId`, and every store read of the queue filters it out. It is
+  deleted with the workspace's row (`ON DELETE CASCADE`) or its project.
+- **Failure** clears the claim (so the workspace it was making loses its
+  `queuedId`) and release, records `launchError`, and
   removes the provisioning row, so the error shows once on the queued row
   with the prompt intact. A launch refused for want of a person's approval
   (`APPROVAL_REQUIRED`, docs/workflows.md "Approvals") also keeps what it

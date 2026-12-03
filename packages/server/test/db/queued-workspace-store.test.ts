@@ -10,6 +10,7 @@ import {
   getQueuedWorkspaceRow,
   insertQueuedWorkspace,
   listQueuedWorkspaceRows,
+  queuedLaunchesOf,
   releaseDueQueuedWorkspaces,
   releaseQueuedChildren,
   releaseQueuedWorkspace,
@@ -122,6 +123,8 @@ describe('queued workspace store', () => {
     expect(await claimQueuedLaunch(top.id, 'wt-new')).toBe(true)
     // The compare-and-set: a double-click or a racing reconcile pass loses.
     expect(await claimQueuedLaunch(top.id, 'wt-other')).toBe(false)
+    // The workspace is listed while it provisions, so the claim names it.
+    expect(await queuedLaunchesOf(['wt-new', 'wt-other'])).toEqual(new Map([['wt-new', { queuedId: top.id }]]))
     expect((await getQueuedWorkspaceRow(top.id))?.launchWorkspaceId).toBe('wt-new')
     expect(await parentOf(child.id)).toEqual({ parentWorkspaceId: 'wt-new' })
 
@@ -148,16 +151,15 @@ describe('queued workspace store', () => {
     expect(await parentOf(late.id)).toEqual({ parentWorkspaceId: 'wt-new' })
 
     // Launched, the entry stays on as a record of what that workspace was
-    // queued as — shut out of every write — until the workspace's row goes.
-    const launched = async () => (await (await getDb()).$client.query<{ launched_workspace_id: string }>(
-      'SELECT launched_workspace_id FROM queued_workspaces WHERE id = $1', [top.id],
-    )).rows
-    expect(await launched()).toEqual([{ launched_workspace_id: 'wt-new' }])
+    // queued as, which names the entry it launched from, shut out of every
+    // write until the workspace's row goes.
+    const launched = () => queuedLaunchesOf(['wt-new', 'wt-a'])
+    expect(await launched()).toEqual(new Map([['wt-new', { queuedId: top.id }]]))
     expect(await deleteQueuedWorkspace(top.id)).toBe(false)
     await failQueuedLaunch(top.id, 'wt-new', 'x')
-    expect(await launched()).toEqual([{ launched_workspace_id: 'wt-new' }])
+    expect(await launched()).toEqual(new Map([['wt-new', { queuedId: top.id }]]))
     await deleteProjectWorkspaces(PROJ)
-    expect(await launched()).toEqual([])
+    expect(await launched()).toEqual(new Map())
   })
 
   it('leaves a launched entry\'s record as it was queued when its old parent or group changes', async () => {

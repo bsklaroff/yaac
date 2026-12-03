@@ -1541,6 +1541,9 @@ export interface WorkspaceListEntry {
   /** When the server stops it (ISO), absent with no timeout
    *  (docs/routines.md "Timeouts"). */
   deadline?: string
+  /** The queue entry it launched from (`QueuedWorkspaceEntry.id`), which
+   *  is how a caller that queued it recognises it. */
+  queuedId?: string
   /** The routine it is a run of. */
   routineId?: string
 }
@@ -1967,6 +1970,10 @@ export interface StoppedWorkspaceEntry {
   rerunOf?: string
   /** The delegate that created it (`WorkspaceListEntry.createdVia`). */
   createdVia?: string
+  /** The queue entry it launched from (`WorkspaceListEntry.queuedId`). */
+  queuedId?: string
+  /** The routine it was a run of. */
+  routineId?: string
   /** The public site it was a release of. */
   site?: string
 }
