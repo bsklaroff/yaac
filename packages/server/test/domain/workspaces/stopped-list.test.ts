@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { namedWorkflowFor } from '#test/support/workflows'
+import { recordQueuedLaunch } from '#test/support/queued-launch'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { createTempDataDir, cleanupTempDir } from '@yaac/test-utils/setup'
@@ -134,6 +135,16 @@ describe('listStoppedWorkspaces', () => {
     await recordWorkspaceStopped(DEMO_PROJECT_ID, 'rel-1')
     await seedWorkspace(DEMO_PROJECT_ID, 'dev', { deleted: true })
     expect((await entries()).map((e) => [e.workspaceId, e.site])).toEqual(expect.arrayContaining([['rel-1', 'shop'], ['dev', undefined]]))
+  })
+
+  it('keeps naming the queue entry and routine a workspace launched from once it stops', async () => {
+    await seedWorkspace(DEMO_PROJECT_ID, 'routine-run')
+    const run = await recordQueuedLaunch(DEMO_PROJECT_ID, 'routine-run', { routine: true })
+    await recordWorkspaceStopped(DEMO_PROJECT_ID, 'routine-run')
+    await seedWorkspace(DEMO_PROJECT_ID, 'direct', { deleted: true })
+    const byId = new Map((await entries()).map((e) => [e.workspaceId, e]))
+    expect(byId.get('routine-run')).toMatchObject(run)
+    expect(byId.get('direct')?.queuedId).toBeUndefined()
   })
 
   it('carries the recorded death cause and who has seen it on the entry', async () => {

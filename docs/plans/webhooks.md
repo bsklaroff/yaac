@@ -90,7 +90,8 @@ dials a URL someone chose, which sets these rules:
 | `error` | the conversation emits `error`, for example a failed handshake, the agent process exiting, a prompt that could not be delivered or was refused, or a refused model, mode or effort switch | `message` |
 
 Every payload also carries `id` (unique per event, the same across retries),
-`event`, `at`, `projectId`, `workspaceId`, the workspace's `title` and
+`event`, `at`, `projectId`, `workspaceId`, the workspace's `title`,
+`queuedId` and `routineId` (when it launched from the queue) and
 `sessionId`, and, once the handshake has given one, `conversationId` (an
 `error` from a failed handshake has none). Anything fuller is read back
 through the API.
@@ -102,11 +103,13 @@ or a routine fired has none, a sibling a token's agent spawned names that
 workspace, and a label can name a deleted binding.
 
 A workspace that was queued, or that a routine fired on its schedule, is
-not covered: queuing answers the queue entry's id, and no route maps an
-entry to the workspace it launched. That is a separate issue from
-webhooks. Its likely fix is to expose the link the entry already records
-(`launchedWorkspaceId`, kept on the launched entry) as a `queuedId`, and a
-`routineId`, on the workspace, which the payload would then carry too.
+recognised by the queue entry it launched from. Queuing answers the entry's
+id, and once the entry launches, the workspace's list entries (running and
+stopped) carry it as `queuedId`, and the entry's routine as `routineId`,
+both read from the record the launched entry keeps
+(docs/queued-workspaces.md "Launching"). A payload carries the same two
+fields, looked up when the event is built, so a backend that queued work
+or owns a routine matches its events without a second call.
 
 `tui` agents are left out because their only turn signal is the status
 classifier reading a spinner in the terminal title, and their message text

@@ -8,7 +8,7 @@ import {
   listStepsFor,
   listWorkspaceReposFor,
   openingPrompt,
-  routineRunWorkspaces,
+  queuedLaunchesOf,
   siteNames,
   type ConversationLinkRow,
   type SessionRow,
@@ -108,7 +108,6 @@ async function listActiveWorkspacesImpl(projectFilter?: string): Promise<ActiveW
   ))
   const rowFor = (w: WorkspaceRuntimeReport): WorkspaceRow | undefined =>
     w.projectId && w.workspaceId ? rowsByProject.get(w.projectId)?.get(w.workspaceId) : undefined
-  const routineRuns = report.workspaces.length > 0 ? await routineRunWorkspaces() : new Map<string, string>()
   const siteIds = [...new Set(report.workspaces.flatMap((w) => rowFor(w)?.siteId ?? []))]
   const sitesById = await siteNames(siteIds)
 
@@ -126,8 +125,9 @@ async function listActiveWorkspacesImpl(projectFilter?: string): Promise<ActiveW
       ? agentsByProject.get(w.projectId)?.get(w.workspaceId)
       : undefined) ?? []
   const ids = report.workspaces.map((w) => w.workspaceId).filter((v) => !!v)
-  const [sessionsByWorkspace, closedByWorkspace, stepsByWorkspace, reposByWorkspace] = await Promise.all([
+  const [sessionsByWorkspace, closedByWorkspace, stepsByWorkspace, reposByWorkspace, launches] = await Promise.all([
     listOpenSessionsFor(ids), listClosedSessionTitlesFor(ids), listStepsFor(ids), listWorkspaceReposFor(ids),
+    queuedLaunchesOf(ids),
   ])
 
   const workspaces = report.workspaces.map((w): WorkspaceListEntry => {
@@ -146,7 +146,7 @@ async function listActiveWorkspacesImpl(projectFilter?: string): Promise<ActiveW
       groupId: row?.groupId,
       conversations: links.map((l) => toConversationEntry(l, named)),
       ...(row?.deadline !== undefined ? { deadline: row.deadline.toISOString() } : {}),
-      ...(routineRuns.has(w.workspaceId) ? { routineId: routineRuns.get(w.workspaceId) } : {}),
+      ...launches.get(w.workspaceId),
       ...(row?.nonInteractive === true ? { nonInteractive: true as const } : {}),
       ...(row?.createdVia !== undefined ? { createdVia: row.createdVia } : {}),
       ...(row?.siteId !== undefined && sitesById.has(row.siteId) ? { site: sitesById.get(row.siteId) } : {}),

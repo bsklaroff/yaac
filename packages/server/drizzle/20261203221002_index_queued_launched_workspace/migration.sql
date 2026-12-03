@@ -1,0 +1,1 @@
+CREATE INDEX "queued_workspaces_launched_workspace_id_index" ON "queued_workspaces" ("launched_workspace_id");

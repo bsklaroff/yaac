@@ -176,7 +176,8 @@ without catching up. An edit re-reads it only when the cron or zone changes.
 
 A run's entry stays as a record once it launches (docs/queued-workspaces.md
 "Launching"), so a routine's entries are its run history, and
-`WorkspaceListEntry.routineId` comes from the same join. Deleting a run's
+a workspace's list entries, running and stopped, carry `routineId` (and
+`queuedId`) from the same join. Deleting a run's
 workspace deletes its record too, so the history holds only runs whose
 workspaces still exist: with a project's stopped-workspace retention set,
 it reaches back only that many days.

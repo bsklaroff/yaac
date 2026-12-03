@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, isNotNull, isNull, lt, or } from 'drizzle-orm'
+import { and, asc, desc, eq, isNull, lt, or } from 'drizzle-orm'
 import { getDb } from './client'
 import { releaseOwnedGroups } from './group-store'
 import { queuedWorkspaces, routines, workspaceLives, workspaces } from './schema'
@@ -194,15 +194,6 @@ export async function listRoutineRuns(
     .orderBy(desc(queuedWorkspaces.startAt), desc(queuedWorkspaces.id))
     .limit(limit)
   return rows.map((r) => nullsToUndefined(r))
-}
-
-/** The routine each launched workspace is a run of, by workspace id. */
-export async function routineRunWorkspaces(): Promise<Map<string, string>> {
-  const db = await getDb()
-  const rows = await db.select({ workspaceId: queuedWorkspaces.launchedWorkspaceId, routineId: queuedWorkspaces.routineId })
-    .from(queuedWorkspaces)
-    .where(and(isNotNull(queuedWorkspaces.routineId), isNotNull(queuedWorkspaces.launchedWorkspaceId)))
-  return new Map(rows.flatMap((r) => r.workspaceId !== null && r.routineId !== null ? [[r.workspaceId, r.routineId]] : []))
 }
 
 /** The newest run of each routine that has not launched, with its error:
