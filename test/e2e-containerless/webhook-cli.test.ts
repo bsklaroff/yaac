@@ -4,6 +4,7 @@ import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { runYaac, setTestGitIdentity } from '#support/cli'
 import {
+  CAN_RUN,
   CAN_RUN_ACP,
   NAME,
   REPLY_WITH,
@@ -34,7 +35,6 @@ let secret: string
 
 beforeAll(async () => {
   await startRig()
-  if (CAN_RUN_ACP) await setTestGitIdentity(serverEnv)
   receiver = http.createServer((req, res) => {
     const chunks: Buffer[] = []
     req.on('data', (c: Buffer) => chunks.push(c))
@@ -61,7 +61,7 @@ function printedSecret(stdout: string): string {
   return found
 }
 
-describe.skipIf(!CAN_RUN_ACP)('yaac config webhook (real CLI + real server)', () => {
+describe.skipIf(!CAN_RUN)('yaac config webhook (real CLI + real server)', () => {
   it('shows none, refuses what it must, sets a loopback URL printing the secret once, and lists it', async () => {
     expect((await webhook()).stdout).toContain(`${NAME} has no webhook.`)
 
@@ -90,7 +90,8 @@ describe.skipIf(!CAN_RUN_ACP)('yaac config webhook (real CLI + real server)', ()
     expect((await runYaac(serverEnv, 'config', 'show', NAME)).stdout).toMatch(new RegExp(`webhook\\s+${hookUrl}`))
   }, 60_000)
 
-  it('delivers a chat agent\'s ended turn, signed, with the start of its reply', async () => {
+  it.skipIf(!CAN_RUN_ACP)('delivers a chat agent\'s ended turn, signed, with the start of its reply', async () => {
+    await setTestGitIdentity(serverEnv)
     const reply = `Done. ${'The parser now handles nested quotes. '.repeat(20)}`
     const { workspaceId } = await createWorkspaceFrom(
       '--tool', 'claude', '--mode', 'acp', '--prompt', `${REPLY_WITH}${reply}`,

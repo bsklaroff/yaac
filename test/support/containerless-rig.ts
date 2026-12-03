@@ -231,7 +231,7 @@ export const ENTER_PLAN_MODE = 'enter plan mode'
  * streamed as `agent_message_chunk`s of a few characters each, as a real
  * agent's reply arrives, before ending the turn.
  */
-export const REPLY_WITH = 'reply with '
+export const REPLY_WITH = 'fake-reply: '
 
 /**
  * A fake ACP adapter: line-delimited JSON-RPC on stdio that answers the
