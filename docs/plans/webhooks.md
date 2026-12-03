@@ -101,6 +101,13 @@ it is set only on a delegate's direct start, so a workspace a token queued
 or a routine fired has none, a sibling a token's agent spawned names that
 workspace, and a label can name a deleted binding.
 
+A workspace that was queued, or that a routine fired on its schedule, is
+not covered: queuing answers the queue entry's id, and no route maps an
+entry to the workspace it launched. That is a separate issue from
+webhooks. Its likely fix is to expose the link the entry already records
+(`launchedWorkspaceId`, kept on the launched entry) as a `queuedId`, and a
+`routineId`, on the workspace, which the payload would then carry too.
+
 `tui` agents are left out because their only turn signal is the status
 classifier reading a spinner in the terminal title, and their message text
 would have to be parsed from each tool's transcript files. Each message as
