@@ -123,6 +123,8 @@ describe('queued workspace store', () => {
     expect(await claimQueuedLaunch(top.id, 'wt-new')).toBe(true)
     // The compare-and-set: a double-click or a racing reconcile pass loses.
     expect(await claimQueuedLaunch(top.id, 'wt-other')).toBe(false)
+    // The workspace is listed while it provisions, so the claim names it.
+    expect(await queuedLaunchesOf(['wt-new', 'wt-other'])).toEqual(new Map([['wt-new', { queuedId: top.id }]]))
     expect((await getQueuedWorkspaceRow(top.id))?.launchWorkspaceId).toBe('wt-new')
     expect(await parentOf(child.id)).toEqual({ parentWorkspaceId: 'wt-new' })
 

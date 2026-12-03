@@ -310,24 +310,27 @@ export async function listQueuedWorkspaceRows(projectId?: string): Promise<Queue
 
 /** The queue entry a workspace launched from, and the routine that entry
  *  was a run of. */
-export interface QueuedLaunch {
+interface QueuedLaunch {
   queuedId: string
   routineId?: string
 }
 
-/** The launched entry behind each of these workspaces that came from the
- *  queue, by workspace id: how a caller that queued work, or owns a
- *  routine, recognises the workspace it became. */
+/** The entry behind each of these workspaces that came from the queue, by
+ *  workspace id: how a caller that queued work, or owns a routine,
+ *  recognises the workspace it became. Keyed on the claim rather than
+ *  `launchedWorkspaceId`, so the workspace is named from the moment its
+ *  launch starts, while it is already listed and its agent at work; a
+ *  failed launch drops its claim, and with it the name. */
 export async function queuedLaunchesOf(workspaceIds: string[]): Promise<Map<string, QueuedLaunch>> {
   if (workspaceIds.length === 0) return new Map()
   const db = await getDb()
   const rows = await db.select({
-    workspaceId: queuedWorkspaces.launchedWorkspaceId,
+    workspaceId: queuedWorkspaces.launchWorkspaceId,
     queuedId: queuedWorkspaces.id,
     routineId: queuedWorkspaces.routineId,
   })
     .from(queuedWorkspaces)
-    .where(inArray(queuedWorkspaces.launchedWorkspaceId, workspaceIds))
+    .where(inArray(queuedWorkspaces.launchWorkspaceId, workspaceIds))
   return new Map(rows.flatMap((r) => r.workspaceId === null ? [] : [[r.workspaceId, {
     queuedId: r.queuedId,
     ...(r.routineId !== null ? { routineId: r.routineId } : {}),

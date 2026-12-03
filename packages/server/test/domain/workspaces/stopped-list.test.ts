@@ -138,13 +138,18 @@ describe('listStoppedWorkspaces', () => {
   })
 
   it('keeps naming the queue entry and routine a workspace launched from once it stops', async () => {
-    await seedWorkspace(DEMO_PROJECT_ID, 'routine-run')
+    for (const id of ['queued', 'routine-run']) await seedWorkspace(DEMO_PROJECT_ID, id)
+    const queued = await recordQueuedLaunch(DEMO_PROJECT_ID, 'queued')
     const run = await recordQueuedLaunch(DEMO_PROJECT_ID, 'routine-run', { routine: true })
-    await recordWorkspaceStopped(DEMO_PROJECT_ID, 'routine-run')
+    for (const id of ['queued', 'routine-run']) await recordWorkspaceStopped(DEMO_PROJECT_ID, id)
     await seedWorkspace(DEMO_PROJECT_ID, 'direct', { deleted: true })
     const byId = new Map((await entries()).map((e) => [e.workspaceId, e]))
+    expect(byId.get('queued')).toMatchObject({ queuedId: queued.queuedId })
+    expect(byId.get('queued')).not.toHaveProperty('routineId')
     expect(byId.get('routine-run')).toMatchObject(run)
-    expect(byId.get('direct')?.queuedId).toBeUndefined()
+    expect(byId.get('direct')).toBeDefined()
+    expect(byId.get('direct')).not.toHaveProperty('queuedId')
+    expect(byId.get('direct')).not.toHaveProperty('routineId')
   })
 
   it('carries the recorded death cause and who has seen it on the entry', async () => {

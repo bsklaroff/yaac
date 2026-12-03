@@ -324,10 +324,11 @@ describe('listActiveWorkspaces', () => {
     running([live('queued'), live('routine-run'), live('direct')])
     const byId = new Map((await listActiveWorkspaces(DEMO_PROJECT_ID)).workspaces.map((w) => [w.workspaceId, w]))
     expect(byId.get('queued')).toMatchObject({ queuedId: queued.queuedId })
-    expect(byId.get('queued')?.routineId).toBeUndefined()
+    expect(byId.get('queued')).not.toHaveProperty('routineId')
     expect(byId.get('routine-run')).toMatchObject(run)
-    expect(byId.get('direct')?.queuedId).toBeUndefined()
-    expect(byId.get('direct')?.routineId).toBeUndefined()
+    expect(byId.get('direct')).toBeDefined()
+    expect(byId.get('direct')).not.toHaveProperty('queuedId')
+    expect(byId.get('direct')).not.toHaveProperty('routineId')
   })
 
   it('carries each workspace\'s forwarded ports', async () => {

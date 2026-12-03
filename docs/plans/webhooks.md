@@ -104,9 +104,9 @@ workspace, and a label can name a deleted binding.
 
 A workspace that was queued, or that a routine fired on its schedule, is
 recognised by the queue entry it launched from. Queuing answers the entry's
-id, and once the entry launches, the workspace's list entries (running and
-stopped) carry it as `queuedId`, and the entry's routine as `routineId`,
-both read from the record the launched entry keeps
+id, and from the moment the entry claims its launch, before the workspace's
+agent starts, the workspace's list entries (running and stopped) carry it
+as `queuedId`, and the entry's routine as `routineId`
 (docs/queued-workspaces.md "Launching"). A payload carries the same two
 fields, looked up when the event is built, so a backend that queued work
 or owns a routine matches its events without a second call.

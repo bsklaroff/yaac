@@ -1970,9 +1970,9 @@ export interface StoppedWorkspaceEntry {
   rerunOf?: string
   /** The delegate that created it (`WorkspaceListEntry.createdVia`). */
   createdVia?: string
-  /** The queue entry it launched from, and that entry's routine
-   *  (`WorkspaceListEntry.queuedId`, `routineId`). */
+  /** The queue entry it launched from (`WorkspaceListEntry.queuedId`). */
   queuedId?: string
+  /** The routine it was a run of. */
   routineId?: string
   /** The public site it was a release of. */
   site?: string

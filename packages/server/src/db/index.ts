@@ -137,7 +137,6 @@ export {
   releaseQueuedWorkspace,
   setQueuedWorkspaceTitle,
   updateQueuedWorkspace,
-  type QueuedLaunch,
   type QueuedParent,
   type QueuedWorkspaceRow,
   type QueuedWorkspaceSettings,

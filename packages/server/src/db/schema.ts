@@ -1110,7 +1110,7 @@ export const queuedWorkspaces = snakeCase.table('queued_workspaces', {
   index().on(t.projectId, t.parentWorkspaceId),
   index().on(t.parentQueuedId),
   index().on(t.routineId),
-  index().on(t.launchedWorkspaceId),
+  uniqueIndex().on(t.launchWorkspaceId),
 ])
 
 /**
