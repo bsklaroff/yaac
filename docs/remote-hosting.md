@@ -330,7 +330,10 @@ openapi-python-client generate --path yaac-openapi.json   # or any OpenAPI gener
 
 `pnpm gen:openapi [out.json]` writes it (`scripts/gen-openapi.ts`), and
 `pnpm publish` runs it, so a release's document is made from the code it
-ships. For an unreleased commit, run it in that checkout. It reads the
+ships. A server run from source answers `version: null`, and one built
+from an unreleased commit has no release document, so generate from that
+checkout instead. `pnpm lint` runs it too, writing nothing, so a route it
+cannot describe fails there rather than at the next release. It reads the
 types the routes already carry, so nothing describes the API twice: the
 TypeScript checker reads Hono's `AppType`, and a schema equal to one of
 `@yaac/shared/types`' named types becomes a component under that name. It

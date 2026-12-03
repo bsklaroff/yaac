@@ -4,7 +4,8 @@
  * calls (docs/remote-hosting.md "Typed clients").
  *
  * Run with:  pnpm gen:openapi [out.json]   (`pnpm publish` runs it, so each
- * release carries its own)
+ * release carries its own; `pnpm lint` runs it with `--check`, which writes
+ * nothing, so a route that breaks it fails where it is made)
  *
  * Nothing is declared twice. The server's Hono `AppType` already holds,
  * for every route, the request its validators accept and the response its
@@ -359,6 +360,7 @@ function main(): void {
     components: { securitySchemes: { bearer: { type: 'http', scheme: 'bearer' } }, schemas: hoisted.schemas },
     paths: hoisted.paths,
   }
+  if (process.argv[2] === '--check') return
   const outFile = process.argv[2] ?? path.join(repoRoot, 'dist/openapi.json')
   fs.mkdirSync(path.dirname(outFile), { recursive: true })
   fs.writeFileSync(outFile, JSON.stringify(doc))

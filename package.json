@@ -31,7 +31,7 @@
     "gen:openapi": "tsx scripts/gen-openapi.ts",
     "gen:providers": "tsx scripts/gen-tool-providers.ts",
     "watch": "tsx watch --clear-screen=false --include 'packages/**/src/**' --include 'packages/server/drizzle/**' --include 'dockerfiles/**' --include 'daemons/**' --include 'k8s/**' --include 'builtin-skills/**' --include 'workspace-bin/**' --include package.json --include 'packages/*/package.json' --include pnpm-lock.yaml --include tsup.config.ts --include 'packages/frontend/vite.config.ts' --exclude '**/node_modules/**' --exclude 'k8s/proxy/test/**' --exclude 'daemons/*/bin/**' --exclude 'packages/desktop/**' scripts/dev-watch.ts",
-    "lint": "tsc --noEmit && tsc --noEmit -p packages/frontend/tsconfig.json && eslint .",
+    "lint": "tsc --noEmit && tsc --noEmit -p packages/frontend/tsconfig.json && eslint . && tsx scripts/gen-openapi.ts --check",
     "test": "vitest run",
     "test:unit": "vitest run --project 'unit:*'",
     "test:e2e": "vitest run --project e2e",
