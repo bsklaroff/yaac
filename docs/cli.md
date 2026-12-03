@@ -551,7 +551,7 @@ yaac config                     Each setting prints given no value, and is
                                 are posted, signed, and the last delivery, or
                                 set the URL (owner only; https, or http to
                                 loopback); the first set prints the secret
-                                once (docs/plans/webhooks.md)
+                                once (docs/webhooks.md)
     --rotate-secret             Make a new secret, printing it once
     --unset                     Remove the webhook
   scratch-dirs <project> [dirs...]

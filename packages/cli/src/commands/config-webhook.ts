@@ -5,7 +5,7 @@ import { api, resolveProject } from '#commands/api'
  * `yaac config webhook <project> [url] [--rotate-secret] [--unset]`: show
  * where the project's agents' events are posted and how the last delivery
  * went, point them at a URL, give the webhook a new signing secret, or
- * remove it (docs/plans/webhooks.md). The secret is printed alone on its
+ * remove it (docs/webhooks.md). The secret is printed alone on its
  * own line, and only by the call that made it: the first set, or a rotate.
  */
 export async function configWebhook(

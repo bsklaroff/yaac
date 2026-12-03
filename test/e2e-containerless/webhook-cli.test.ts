@@ -19,7 +19,7 @@ import {
  * `yaac config webhook` through the real binary, on the containerless rig
  * (test/support/containerless-rig.ts): set a loopback receiver, see it in
  * `config show`, have a chat agent's turn delivered to it signed, then
- * rotate the secret and unset it (docs/plans/webhooks.md). The cases run
+ * rotate the secret and unset it (docs/webhooks.md). The cases run
  * in order, each on the webhook the one before left.
  */
 
