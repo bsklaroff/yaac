@@ -1,9 +1,9 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "c8e9ccf6-45b7-4c1d-9fe6-8861f6525c59",
+  "id": "fd4d6394-2558-4235-9cd3-a1a7c9decdd6",
   "prevIds": [
-    "d2705a8d-9f59-4ba9-a92c-f9e4719bb663"
+    "6efea761-5a03-4d50-8612-e667e458c1eb"
   ],
   "ddl": [
     {
@@ -6296,6 +6296,27 @@
       "method": "btree",
       "concurrently": false,
       "name": "queued_workspaces_routine_id_index",
+      "entityType": "indexes",
+      "schema": "public",
+      "table": "queued_workspaces"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        {
+          "value": "launch_workspace_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "queued_workspaces_launch_workspace_id_index",
       "entityType": "indexes",
       "schema": "public",
       "table": "queued_workspaces"
