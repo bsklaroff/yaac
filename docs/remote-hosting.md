@@ -312,6 +312,29 @@ user's, at the token's ceiling. No agent can mint one itself.
 The `yaac` CLI, the desktop app and the browser are not token callers:
 they stay on loopback and the tailnet.
 
+### Typed clients
+
+`GET /api/openapi.json` answers an OpenAPI 3.1 document of every HTTP
+route: path and query parameters, request bodies, and responses, with the
+shared error body as each route's `default`. A program in another language
+generates its models and calls from it:
+
+```sh
+curl --pinnedpubkey 'sha256//…' -H "Authorization: Bearer $TOKEN" \
+  https://10.0.1.2:8443/api/openapi.json > yaac-openapi.json
+openapi-python-client generate --path yaac-openapi.json   # or any OpenAPI generator
+```
+
+`pnpm build` writes it (`scripts/gen-openapi.ts`) from the types the
+server's routes already carry, so nothing describes the API twice: the
+TypeScript checker reads Hono's `AppType`, and a schema equal to one of
+`@yaac/shared/types`' named types becomes a component under that name.
+The build fails on a route the document leaves out, other than yaac-mama's
+RPC and the git smart-HTTP routes, which no token caller speaks. The
+document belongs to the build, so regenerate a client when `buildId` on
+`/api/health` changes. A server run from source has no document and
+answers 404.
+
 ## Client setup
 
 ```sh
