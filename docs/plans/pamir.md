@@ -349,8 +349,10 @@ and no other: nothing is read across versions. A release that leaves
 the formats as they were restarts only the service whose code changed,
 and replacing pamird is then a restart of it alone, which stops no pod,
 no connection and no push. A release that changes a format restarts
-both sides of it: both are stopped, pamird is started and writes its
-files in the new version, and the other is started. A change to the
+both sides of it, in either order: a service reads each file when it is
+written again and refuses one of another version, so a relay started
+ahead of pamird holds nothing until pamird has written, and then holds
+each pod as its file arrives. A change to the
 relay's format therefore ends every connection the relay carries, as
 any restart of it does. What an upgrade does to learn that a format
 changed, and what a service does with a file of another version that
