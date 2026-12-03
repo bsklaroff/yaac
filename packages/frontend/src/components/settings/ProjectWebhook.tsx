@@ -1,0 +1,164 @@
+import { useState, type FormEvent, type JSX } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { api } from '#lib/api'
+import { CheckIcon, CopyIcon } from '#lib/icons'
+import { relativeAge } from '#lib/time'
+import type { ProjectWebhookResponse, WebhookDelivery } from '@yaac/shared/types'
+import { YButton, YConfirm, YInput, YSettingRow } from '#ui'
+
+const webhook = api.project[':projectId'].webhook
+
+/**
+ * A project's webhook (docs/plans/webhooks.md): the URL the server posts
+ * its chat agents' signed events to, and how the last delivery went. Only
+ * the owner sets it or rotates its secret; an admin looking at a
+ * teammate's project may see and remove it (`readOnly` then marks the
+ * teammate's view). The secret is answered only by the call that made it,
+ * so it is shown here once and lost when the page is left.
+ */
+export function ProjectWebhook({ projectId, readOnly }: { projectId: string; readOnly: boolean }): JSX.Element {
+  const queryClient = useQueryClient()
+  const queryKey = ['project-webhook', projectId]
+  const { data, error: loadError } = useQuery({
+    queryKey,
+    queryFn: () => webhook.$get({ param: { projectId } }),
+    staleTime: 0,
+  })
+  const current = data?.webhook ?? null
+  const [draft, setDraft] = useState<string | null>(null)
+  const [secret, setSecret] = useState<string | null>(null)
+  const [confirming, setConfirming] = useState<'rotate' | 'remove' | null>(null)
+  const url = draft ?? current?.url ?? ''
+
+  const set = useMutation({
+    mutationFn: (change: { url?: string; rotateSecret?: boolean }) => webhook.$put({ param: { projectId }, json: change }),
+    onSuccess: (answer) => {
+      queryClient.setQueryData<ProjectWebhookResponse>(queryKey, { webhook: answer.webhook })
+      setDraft(null)
+      setConfirming(null)
+      if (answer.secret !== undefined) setSecret(answer.secret)
+    },
+  })
+  const remove = useMutation({
+    mutationFn: () => webhook.$delete({ param: { projectId } }),
+    onSuccess: () => {
+      queryClient.setQueryData<ProjectWebhookResponse>(queryKey, { webhook: null })
+      setDraft(null)
+      setSecret(null)
+      setConfirming(null)
+    },
+  })
+  const busy = set.isPending || remove.isPending
+
+  const submit = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault()
+    remove.reset()
+    set.mutate({ url: url.trim() })
+  }
+
+  return (
+    <YSettingRow
+      stacked
+      label="Webhook"
+      hint={'When a chat agent in this project ends a turn or hits an error, the server posts a signed JSON event '
+        + 'to this URL. It must be https, or http to localhost. Terminal agents send nothing.'}
+    >
+      {current !== null && <dl className="mb-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-md">
+        {readOnly && <>
+          <dt className="text-subtle">URL</dt>
+          <dd className="min-w-0 break-all font-mono text-text">{current.url}</dd>
+        </>}
+        <dt className="text-subtle">Last delivery</dt>
+        <dd><DeliveryOutcome delivery={current.lastDelivery} /></dd>
+      </dl>}
+
+      {readOnly && data !== undefined && current === null && <p className="text-md text-subtle">None set.</p>}
+
+      {!readOnly && <form onSubmit={submit} className="flex flex-wrap items-center gap-2">
+        <YInput
+          value={url}
+          onChange={(e) => setDraft(e.target.value)}
+          placeholder="https://example.com/yaac-events"
+          aria-label="Webhook URL"
+          disabled={data === undefined}
+          className="min-w-64 flex-1 font-mono"
+        />
+        <YButton type="submit" size="sm" disabled={busy || data === undefined || url.trim() === '' || url.trim() === current?.url}>
+          {current === null ? 'Set URL' : 'Save URL'}
+        </YButton>
+        {current !== null && (
+          <YButton variant="secondary" size="sm" onClick={() => setConfirming('rotate')} disabled={busy}>
+            Rotate secret
+          </YButton>
+        )}
+      </form>}
+
+      {current !== null && (
+        <YButton variant="danger" size="sm" className="mt-2" onClick={() => setConfirming('remove')} disabled={busy}>
+          Remove webhook
+        </YButton>
+      )}
+
+      {secret !== null && <OnceSecret secret={secret} onDismiss={() => setSecret(null)} />}
+
+      {(set.error ?? loadError) && confirming === null && (
+        <p className="mt-2 text-md text-danger">{(set.error ?? loadError)?.message}</p>
+      )}
+
+      <YConfirm
+        open={confirming === 'rotate'}
+        onOpenChange={(open) => { if (!open) setConfirming(null) }}
+        title="Rotate the signing secret?"
+        description={'Events are signed with the new secret from now on, so a receiver still checking the old one '
+          + 'rejects them until you give it the new one. Events not yet sent are dropped.'}
+        confirmLabel="Rotate"
+        busy={set.isPending}
+        error={set.error?.message}
+        onConfirm={() => set.mutate({ rotateSecret: true })}
+      />
+      <YConfirm
+        open={confirming === 'remove'}
+        onOpenChange={(open) => { if (!open) setConfirming(null) }}
+        title="Remove this project's webhook?"
+        description="No more events are sent, those not yet sent included. Setting a URL again makes a new secret."
+        confirmLabel="Remove"
+        busy={remove.isPending}
+        error={remove.error?.message}
+        onConfirm={() => remove.mutate()}
+      />
+    </YSettingRow>
+  )
+}
+
+/** How the last delivery went: the receiver's status, or why none came. */
+function DeliveryOutcome({ delivery }: { delivery: WebhookDelivery | null }): JSX.Element {
+  if (delivery === null) return <span className="text-subtle">None since the server started</span>
+  const age = relativeAge(new Date(delivery.at).toISOString())
+  if ('error' in delivery) return <span className="text-danger">Failed: {delivery.error} · {age}</span>
+  const ok = delivery.status >= 200 && delivery.status < 300
+  return <span className={ok ? 'text-text' : 'text-danger'}>HTTP {delivery.status} · {age}</span>
+}
+
+/** A signing secret just made, which no later read answers. */
+function OnceSecret({ secret, onDismiss }: { secret: string; onDismiss: () => void }): JSX.Element {
+  const [copied, setCopied] = useState(false)
+  const copy = (): void => {
+    void navigator.clipboard?.writeText(secret)
+    setCopied(true)
+  }
+  return (
+    <div role="status" className="mt-3 rounded-md border border-line bg-sunken p-3">
+      <p className="text-md font-medium text-text">Signing secret</p>
+      <p className="mt-0.5 text-sm text-muted">
+        Copy it now: it will not be shown again. A receiver checks each event&apos;s <code>X-Yaac-Signature</code> with it.
+      </p>
+      <div className="mt-2 flex items-center gap-2">
+        <code className="min-w-0 flex-1 select-all break-all font-mono text-md text-text">{secret}</code>
+        <YButton variant="secondary" size="sm" icon={copied ? CheckIcon : CopyIcon} onClick={copy}>
+          {copied ? 'Copied' : 'Copy'}
+        </YButton>
+        <YButton variant="ghost" size="sm" onClick={onDismiss}>Done</YButton>
+      </div>
+    </div>
+  )
+}
