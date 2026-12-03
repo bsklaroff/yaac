@@ -345,18 +345,28 @@ The three are restarted apart, the formats of those files being all they
 share while they run. There are two formats: the relay's, which its
 three kinds of file and the status share, and the registry's. Each file
 carries the version of its format, and a service reads its own version
-and no other: nothing is read across versions. A release that leaves
-the formats as they were restarts only the service whose code changed,
-and replacing pamird is then a restart of it alone, which stops no pod,
-no connection and no push. A release that changes a format restarts
-both sides of it, in either order: a service reads each file when it is
-written again and refuses one of another version, so a relay started
-ahead of pamird holds nothing until pamird has written, and then holds
-each pod as its file arrives. A change to the
-relay's format therefore ends every connection the relay carries, as
-any restart of it does. What an upgrade does to learn that a format
-changed, and what a service does with a file of another version that
-it meets meanwhile, are not settled.
+and no other: nothing is read across versions.
+
+- **An upgrade restarts the services whose code changed, and no
+  others.** It keeps the version of each one's code, pamird's, the
+  relay's and the registry's, and restarts those whose version is new,
+  in no prescribed order. Replacing pamird alone is then a restart of
+  it alone, which stops no pod, no connection and no push.
+- **A change to a format changes the code of both services that touch
+  it**, since each has to write or read the new version. So both are
+  among those restarted, and nothing compares the versions of files to
+  know it. A change to the relay's format therefore ends every
+  connection the relay carries, as any restart of it does.
+- **A service checks the version of every file it reads.** One of
+  another version it ignores, changing nothing it holds, and it waits
+  for the right one to be written. So the order of two restarts does
+  not matter: a relay started ahead of pamird holds nothing until
+  pamird has written, and then holds each pod as its file arrives.
+- **pamird clears out old files when it starts.** A file keeps its name
+  across versions, so writing it again replaces the old one. What is
+  left is a name pamird would no longer write, which its start removes
+  with whatever else no record names ("What a start makes, something
+  always unmakes").
 
 ## Pods
 
