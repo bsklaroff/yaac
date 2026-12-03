@@ -2899,6 +2899,39 @@ export interface Delegate {
   ceiling: PermissionMode
 }
 
+/**
+ * How the last attempt to deliver a project's webhook event ended: the
+ * receiver's HTTP status, or why no status came back. `at` is epoch ms.
+ */
+export type WebhookDelivery = { at: number } & ({ status: number } | { error: string })
+
+/**
+ * A project's webhook as its owner, or an admin, sees it: where events go
+ * and how the last delivery went, never the secret. Times are epoch ms.
+ */
+export interface ProjectWebhook {
+  url: string
+  createdAt: number
+  /** Null until an event has been sent since the server started. */
+  lastDelivery: WebhookDelivery | null
+}
+
+/** `GET /project/:projectId/webhook`: null when the project has none. */
+export interface ProjectWebhookResponse {
+  webhook: ProjectWebhook | null
+}
+
+/**
+ * `PUT /project/:projectId/webhook`'s answer: the webhook, and the signing
+ * secret when this call made one (the first set, or a rotate), which is
+ * shown this once. The secret is 64 hex characters, and the HMAC key is
+ * that text as given.
+ */
+export interface ProjectWebhookSet {
+  webhook: ProjectWebhook
+  secret?: string
+}
+
 /** How a token binding knows its caller (docs/remote-hosting.md "Token
  *  access"): a personal access token, or an OIDC identity. */
 export type TokenBindingKind = 'pat' | 'oidc'

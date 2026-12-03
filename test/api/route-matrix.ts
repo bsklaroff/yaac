@@ -185,6 +185,10 @@ const ROUTE_MATRIX: RouteCase[] = [
   { method: 'GET', path: '/api/project/:projectId/run-secrets', request: `${P}/run-secrets`, access: 'reader', k8s: MISSING, containerless: MISSING },
   { method: 'PUT', path: '/api/project/:projectId/run-secrets', request: `${P}/run-secrets`, body: { name: 'A', value: '1' }, access: 'owner', k8s: MISSING, containerless: MISSING },
   { method: 'DELETE', path: '/api/project/:projectId/run-secrets/:id', request: `${P}/run-secrets/abc`, access: 'owner', k8s: MISSING, containerless: MISSING },
+  // The admin who may also read and remove one is write-routes.test.ts's.
+  { method: 'GET', path: '/api/project/:projectId/webhook', request: `${P}/webhook`, access: 'owner', k8s: MISSING, containerless: MISSING },
+  { method: 'PUT', path: '/api/project/:projectId/webhook', request: `${P}/webhook`, body: { url: 'https://example.com/hook' }, access: 'owner', k8s: MISSING, containerless: MISSING },
+  { method: 'DELETE', path: '/api/project/:projectId/webhook', request: `${P}/webhook`, access: 'owner', k8s: MISSING, containerless: MISSING },
   { method: 'GET', path: '/api/project/:projectId/allowlist', request: `${P}/allowlist`, access: 'reader', why: 'mediates no egress', k8s: MISSING, containerless: UNSUPPORTED },
   { method: 'PUT', path: '/api/project/:projectId/allowlist', request: `${P}/allowlist`, body: { hosts: [], defaults: true }, access: 'owner', why: 'mediates no egress', k8s: MISSING, containerless: UNSUPPORTED },
   // Which tools its owner is signed in to, for an agent that cannot tell.

@@ -12,7 +12,7 @@ import { addHttpsCredential, listCredentialSummaries } from '@yaac/server/domain
 import { assignRepoCredential } from '@yaac/server/domain/repos/credentials'
 import { MAX_ICON_BYTES } from '@yaac/server/domain/projects/icon'
 import { getToolCredential, setToolCredential } from '@yaac/server/db/tool-credential-store'
-import { seeTailnetUser } from '@yaac/server/db/user-store'
+import { seeTailnetUser, setUserRole } from '@yaac/server/db/user-store'
 import { getProjectWorkspaceRows, recordWorkspaceCreated, recordWorkspaceStopped } from '@yaac/server/db/workspace-store'
 import { getProjectRow } from '@yaac/server/db/project-store'
 import { getRepo, linkProjectRepo } from '@yaac/server/db/repo-store'
@@ -1353,6 +1353,60 @@ describe('write routes', () => {
 
       expect((await icon.$delete({ param: { projectId: DEMO } })).status).toBe(204)
       expect((await icon.$get({ param: { projectId: DEMO } })).status).toBe(404)
+    })
+  })
+
+  describe('project webhook routes', () => {
+    const HOST = 'srv.tailnet.ts.net'
+    const ALICE = asTailnet('alice@example.com', HOST)
+    const ADMIN = asTailnet('admin@example.com', HOST)
+    const MEMBER = asTailnet('member@example.com', HOST)
+    const OWNED = '1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d'
+
+    beforeEach(() => { vi.stubEnv('YAAC_ALLOWED_HOSTS', HOST) })
+    afterEach(() => { vi.unstubAllEnvs() })
+
+    it('lets the owner set and rotate, an admin read and remove, and refuses a member and the owner\'s agent', async () => {
+      const client = makeTestApiClient(buildApp({ buildId: 'test', access: () => 'tailnet' }))
+      const as = (headers: Record<string, string>) => ({ headers })
+      const alice = await seeTailnetUser('alice@example.com', 'alice')
+      await setUserRole(await seeTailnetUser('admin@example.com', 'admin'), 'admin')
+      await seeTailnetUser('member@example.com', 'member')
+      await recordTestProject(OWNED, { owner: alice })
+      const hook = client.project[':projectId'].webhook
+      const param = { projectId: OWNED }
+
+      expect(await (await hook.$get({ param }, as(ALICE))).json()).toEqual({ webhook: null })
+      const set = await (await hook.$put({ param, json: { url: 'https://example.com/hook' } }, as(ALICE))).json()
+      expect(set).toEqual({
+        webhook: { url: 'https://example.com/hook', createdAt: expect.any(Number) as number, lastDelivery: null },
+        secret: expect.stringMatching(/^[0-9a-f]{64}$/) as string,
+      })
+      expect((await hook.$put({ param, json: { url: 'http://example.com/hook' } }, as(ALICE))).status).toBe(400)
+
+      // An admin may read and remove it, but not point it elsewhere; a
+      // member may do none of it, nor may the owner's own agent.
+      expect(await (await hook.$get({ param }, as(ADMIN))).json()).toMatchObject({ webhook: { url: 'https://example.com/hook' } })
+      expect((await hook.$put({ param, json: { rotateSecret: true } }, as(ADMIN))).status).toBe(403)
+      expect((await hook.$get({ param }, as(MEMBER))).status).toBe(403)
+      expect((await hook.$delete({ param }, as(MEMBER))).status).toBe(403)
+      const agent = delegateApp(() => Promise.resolve({
+        kind: 'delegate', userId: alice, login: 'alice@example.com', projectId: OWNED,
+        via: { kind: 'workspace', id: 'w', label: 'workspace w' }, ceiling: 'bypass',
+      } satisfies Delegate), { buildId: 'test' })
+      for (const method of ['GET', 'PUT', 'DELETE']) {
+        const res = await agent.request(`/api/project/${OWNED}/webhook`, rawInit({
+          method, ...(method === 'PUT' ? { body: JSON.stringify({ url: 'https://evil.example/' }) } : {}),
+        }))
+        expect(res.status, method).toBe(403)
+      }
+
+      const rotated = await (await hook.$put({ param, json: { rotateSecret: true } }, as(ALICE))).json()
+      expect(rotated.secret).toMatch(/^[0-9a-f]{64}$/)
+      expect(rotated.secret).not.toBe(set.secret)
+      expect((await hook.$delete({ param }, as(ADMIN))).status).toBe(204)
+      expect(await (await hook.$get({ param }, as(ALICE))).json()).toEqual({ webhook: null })
+      expect((await hook.$delete({ param }, as(ALICE))).status).toBe(404)
     })
   })
 
