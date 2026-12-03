@@ -3,7 +3,7 @@
 ## Goal
 
 Let a program learn what a project's agents are doing without polling: when
-a chat-mode agent finishes a turn, finishes a message, or hits an error, the
+a chat-mode agent finishes a turn or hits an error, the
 server POSTs a signed JSON event to a URL the project's owner configured.
 The main caller in mind is a backend that starts workspaces through a token
 on the token listener (docs/remote-hosting.md "Token access") and wants to
@@ -16,7 +16,8 @@ Decisions (confirmed with the user):
 - **Only the project's owner, in person, configures it.** No delegate does:
   not a workspace's `yaac-mama`, not a token.
 - **ACP only.** `tui` agents send nothing.
-- **Three events, kept minimal**: `turn.ended`, `message`, `error`.
+- **Two events, kept minimal**: `turn.ended`, carrying an excerpt of the
+  turn's final message, and `error`.
 - **Payloads are thin**: ids and a short excerpt, never a whole transcript.
 - **Every request is signed** with HMAC-SHA256 under a secret the server
   generates.
@@ -85,8 +86,7 @@ dials a URL someone chose, which sets these rules:
 
 | Event | Sent when | Adds |
 |---|---|---|
-| `turn.ended` | the conversation emits `turn-end` | `stopReason` |
-| `message` | a main-thread agent message is complete ("Messages") | `excerpt`, its first 500 characters |
+| `turn.ended` | the conversation emits `turn-end` | `stopReason`, and `excerpt`: the first 500 characters of the turn's final agent message ("The excerpt") |
 | `error` | the conversation emits `error`, for example a failed handshake, the agent process exiting, a prompt that could not be delivered or was refused, or a refused model, mode or effort switch | `message` |
 
 Every payload also carries `id` (unique per event, the same across retries),
@@ -103,38 +103,25 @@ workspace, and a label can name a deleted binding.
 
 `tui` agents are left out because their only turn signal is the status
 classifier reading a spinner in the terminal title, and their message text
-would have to be parsed from each tool's transcript files. User prompts,
-permission asks and workspace deaths are not events yet; each is a later
-addition to the table.
+would have to be parsed from each tool's transcript files. Each message as
+it completes, user prompts, permission asks and workspace deaths are not
+events yet; each is a later addition to the table.
 
-### Messages
+### The excerpt
 
 The conversation's live socket carries only turn boundaries, errors and
-notices (`AcpConversation.emit`); content reaches the server through acpd's
-record, followed by `tailAcpLog`, which runs today only while a pane is
-attached. So each running ACP conversation in a project with a webhook gets
-a tail of its own, pane or not:
+notices (`AcpConversation.emit`); its content is in acpd's record. So when
+`turn-end` arrives, the sender reads the record's last page once and takes
+the turn's final agent message: the main thread's (no `thread`) last run
+of `agent` chunks after its last other content event (`user`, `thought`,
+`tool`, `plan`). Subagents' chunks and bookkeeping kinds (`usage`,
+`tool-output`, `commands` and the like) are skipped.
 
-- **It polls once a second**, a `stat` of the record per pass. That is the
-  whole cost while nothing is written.
-- **It skips every first delivery** (`reset`). That is the record's whole
-  last page, sent again on each new agent life, `session/load` replay and
-  server restart, so sending it would repeat old messages. A message
-  written between a new life starting and the tail's next pass is lost with
-  it.
-- **It is flushed before `turn.ended` goes out.** `turn-end` arrives on the
-  socket while the turn's last chunks are still in the record, so without
-  `flush()` the turn would end before its last message.
-- **It stops past `MAX_ACP_SCAN_BYTES`**, as a pane's does. The
-  conversation then sends no more `message` events; `turn.ended` and
-  `error` still go out.
-
-Chunks are grouped by `thread`. Only the main thread (no `thread`) sends
-`message`; a subagent's chunks send nothing. A main-thread message is
-complete at the next content event in that thread (`user`, `thought`,
-`tool`, `plan`) or at the turn's end. Bookkeeping kinds (`usage`,
-`tool-output`, `commands`, `models`, `task` and the like) neither end a
-message nor split it.
+acpd writes each line to the record before relaying it, so the turn's
+chunks are there by the time `turn-end` is. A turn that ends with no agent
+text (a cancel, a refusal, a tool call last), or a record past
+`MAX_ACP_SCAN_BYTES`, sends no `excerpt`. Nothing follows the record
+between turns, so a webhook costs nothing while its agents are idle.
 
 ## Delivery
 
@@ -207,12 +194,10 @@ drop a repeat.
   in the house style (`onWaitingEnded`), fired as an ACP conversation
   connects and closes. It hands over the identity the construction site in
   `acp-driver.ts` holds (`projectId`, `workspaceId`, `sessionId`, then
-  `conversationId` once `onSessionId` fires) and a follower that merges the
-  conversation's `emit` (filtered to `turn-end` and `error`; the notices go
-  through it too) with its record tail under the rules above. The
-  composition root registers the sender, which follows a conversation when
-  its project has a webhook, and starts following those already open when
-  a webhook is first set.
+  `conversationId` once `onSessionId` fires) and its record, and passes on
+  its `emit` (filtered to `turn-end` and `error`; the notices go through it
+  too). The composition root registers the sender, which acts on a
+  conversation's events only while its project has a webhook.
 - **Routes**: `GET /project/:projectId/webhook` (URL and last outcome),
   `PUT` with `{ url?, rotateSecret? }` (answers the secret when it made
   one), `DELETE`. Each has a row in `test/api/route-matrix.ts`, the same
@@ -234,12 +219,12 @@ drop a repeat.
    tests under `packages/server/test/domain/webhooks/`, faking `fetch` at
    the process boundary: the signature, retries, the queue bound and its
    drop on change, refused redirects and URLs, a loopback name resolving
-   elsewhere, message grouping across interleaved events and threads, the
-   skipped first delivery, and a delegate refused. `write-routes.test.ts`
+   elsewhere, the excerpt across interleaved events and threads, and a
+   delegate refused. `write-routes.test.ts`
    for who may call each route.
 3. **CLI**: the command, its unit matrix against the fake API, and an e2e
    journey in `test/e2e-containerless/` with a receiver on loopback that
-   checks a signed `turn.ended` and `message` arrive, then rotates and
+   checks a signed `turn.ended` with its excerpt arrives, then rotates and
    unsets. The fake ACP adapter (`fakeAcpAdapter` in
    `test/support/containerless-rig.ts`) is extended to stream a reply as
    `agent_message_chunk`s, which it does not today.
