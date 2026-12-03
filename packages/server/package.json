@@ -14,6 +14,7 @@
     "#domain/repos": "./src/domain/repos/index.js",
     "#domain/sites": "./src/domain/sites/index.js",
     "#domain/skills": "./src/domain/skills/index.js",
+    "#domain/webhooks": "./src/domain/webhooks/index.js",
     "#domain/workspaces": "./src/domain/workspaces/index.js",
     "#drivers/containerless": "./src/drivers/containerless/index.js",
     "#drivers/k8s": "./src/drivers/k8s/index.js",

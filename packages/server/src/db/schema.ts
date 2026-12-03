@@ -323,6 +323,19 @@ export const projectIcons = snakeCase.table('project_icons', {
 })
 
 /**
+ * A project's webhook (#domain/webhooks): the URL the server posts its
+ * agents' events to, and the secret it signs them with, encrypted with the
+ * key from `secret-key.ts`. Only project-webhook-store.ts reads
+ * `sealedSecret`.
+ */
+export const projectWebhooks = snakeCase.table('project_webhooks', {
+  projectId: uuid().primaryKey().references(() => projects.id, { onDelete: 'cascade' }),
+  url: text().notNull(),
+  sealedSecret: text().notNull(),
+  createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+})
+
+/**
  * Every workspace yaac has created (see workspace-store.ts). The runtime is
  * authoritative for whether it is running; this table for whether it exists.
  * A stop never deletes the row. A row matches a checkout that stays on disk

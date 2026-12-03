@@ -41,6 +41,7 @@ import { AGENT_TOOLS } from '@yaac/shared/types'
 import { serveHostedRepo } from '#domain/repos'
 import { getProjectRow, setProjectOrder } from '#db'
 import { getProjectSkills, getSkillDetail } from '#domain/skills'
+import { readWebhook, removeWebhook, setWebhook } from '#domain/webhooks'
 import { DEFAULT_ALLOWED_HOSTS, missingCriticalHosts } from '@yaac/shared/allowed-hosts'
 import { ServerError } from '@yaac/shared/errors'
 import { MAX_PROJECT_REPOS } from '@yaac/shared/types'
@@ -431,6 +432,23 @@ export const projectApp = new Hono<IdentityEnv>()
   .delete('/:projectId/run-secrets/:id', async (c) => {
     const projectId = await resolveProjectId(c.req.param('projectId'))
     await removeRunSecret(c.get('principal'), projectId, c.req.param('id'))
+    return c.body(null, 204)
+  })
+  // Where the project's agents' events are posted (docs/plans/webhooks.md):
+  // its owner's to set, and an admin's to read or remove. The secret is in
+  // the PUT's answer only when that call made one.
+  .get('/:projectId/webhook', async (c) =>
+    c.json(await readWebhook(c.get('principal'), await resolveProjectId(c.req.param('projectId')))))
+  .put(
+    '/:projectId/webhook',
+    zv('json', z.object({ url: z.string().optional(), rotateSecret: z.boolean().optional() })),
+    async (c) => {
+      const projectId = await resolveProjectId(c.req.param('projectId'))
+      return c.json(await setWebhook(c.get('principal'), projectId, c.req.valid('json')))
+    },
+  )
+  .delete('/:projectId/webhook', async (c) => {
+    await removeWebhook(c.get('principal'), await resolveProjectId(c.req.param('projectId')))
     return c.body(null, 204)
   })
   // The project's egress allowlist, with the install's defaults so a client
