@@ -1,8 +1,9 @@
 # Compose projects on Pamir
 
 A proposal, not built, and nothing in it has been run. It builds on
-docs/plans/pamir.md, starts once Pamir runs one node, and asks two
-rules of Pamir that its plan does not have ("What it asks of Pamir").
+docs/plans/pamir.md, starts once Pamir runs one node, and asks of Pamir
+a root that outlives a restart and more of a restart rule than its plan
+has ("What it asks of Pamir").
 
 `pamir-compose` runs a Compose project as Pamir pods. It reads the file
 with `compose-go`, the Compose specification's own Go library, and turns
@@ -30,7 +31,7 @@ calls; this turns one into pods.
 | Part | What it is | Why it exists |
 |---|---|---|
 | The CLI | `pamir-compose` on the host, a client of the controller | Users type Compose commands |
-| The controller | A static pod, one for each namespace, under gVisor with `egress` | Compose's start order, healthchecks and service names need something that stays up |
+| The controller | An operator pod with `restart: always`, one for each namespace, under gVisor with `egress` | Compose's start order, healthchecks and service names need something that stays up |
 | The shim | A small container added to every service pod | Services reach each other on ports nobody declared |
 
 The controller is several jobs in one program, each forced by a Compose
@@ -47,65 +48,72 @@ feature:
   through which `ports:` are forwarded ("Reaching services from the
   host").
 
-It is a static pod rather than a program on the host because a host
+It is a pod rather than a program on the host because a host
 program reaches no pod's socket except through a published port, and
 both published ports and upstreams for a host program are root's to set up
-or "not planned" ("On the host, a socket is a published port"). As a
-static pod it names what it needs as upstreams, is restarted by Pamir when it
-fails, and comes back with the machine, by which time Pamir has started
-again the service pods whose restart rule says so.
+or "not planned" ("On the host, a socket is a published port"). As an
+operator pod with `restart: always` it names what it needs as upstreams,
+is restarted by Pamir when it fails, and comes back with the machine, by
+which time Pamir has started again the service pods whose `restart` says
+so.
 
 ## What it asks of Pamir
 
 Two rules decide whether a Compose user loses data or a service stays
-down, and docs/plans/pamir.md has neither. Both are general: neither
-knows of Compose, and a CI pool or a notebook host would use them the
-same way.
+down. docs/plans/pamir.md has part of the first and none of the second.
+Both are general: neither knows of Compose, and a CI pool or a notebook
+host would use them the same way.
 
-**A restart rule for dynamic pods.** Pamir restarts a static pod
-whenever one of its containers exits, and never restarts a dynamic one
-("Pods are of two kinds"). A dynamic pod's spec gets a `restart` field:
+**More of the restart rule.** Every pod is given a `restart`, `always`
+or `never`, a tenant pod as much as an operator pod ("Either kind is
+restarted or not, as its `restart` says"). One with `always` is
+restarted when any of its containers exits, after a wait that doubles
+from a second to a minute while it keeps failing, and is started again
+after a reboot. Each restart is a new run under the same id, with the
+same spec, mounts and listeners and new containers, and is an event on
+the watch ("An id names one pod, and a number each run of it"). One
+with `never` is left to its caller. Compose needs three things more:
 
-- **`never`, `on-failure` with an optional number of attempts, or
-  `always`.** A spec without the field behaves as today, so yaac's
-  workspaces, whose restarts are its server's own act, are unchanged.
-- **A restart is a static pod's**: the same id, spec, mounts and
-  listeners, new containers, after the wait a static pod's
-  restart has (a second, doubling to a minute while the pod keeps
-  failing, and back to a second once it has run ten minutes). Each is an
-  event on the watch, and the worker database already counts a pod's
-  restarts.
-- **A pod that names a rule ends its run when any of its caller's
-  containers exits**, as a static pod does, and `on-failure` restarts it
-  when that container's status is not 0. So a helper beside the
-  workload, such as this plan's shim, never holds a pod up after its
-  workload has gone.
-- **A caller's stop is final**, whatever the rule. After a reboot pamird
-  starts again every pod whose rule is `always` and which its caller has
-  not stopped, as it starts static pods, instead of reporting it died
-  with the machine. That is Docker's `unless-stopped`.
-- **A pod is restarted on its own node and nowhere else.** One whose
-  node is lost is reported as died, since Pamir moves no pod, and its
-  host-path data is on that node anyway.
-- **"An id names one run of a pod" becomes "an id names one pod, which
-  its rule may run again."** A start sent twice still runs it once.
+- **`on-failure`, with an optional number of attempts**, beside `never`
+  and `always`: the pod is restarted only when the container whose exit
+  ended its run exited with a status other than 0.
+- **A run that ends when any of its caller's containers exits**,
+  whatever the pod's `restart`. Pamir ends one that way under `always`,
+  and under `never` waits for every container ("A pod is over when every
+  container of its caller's has exited"). So a helper beside the
+  workload, such as this plan's shim, would hold a `never` pod up after
+  its workload has gone. A spec asks for it, so a pod that does not,
+  such as a yaac workspace, is unchanged.
+- **A caller's stop that lasts through a reboot.** A stopped pod with
+  `restart: always` stays stopped until it is restarted or removed, and
+  a reboot starts again the pods whose `restart` is `always`;
+  docs/plans/pamir.md does not say which holds for a pod stopped before
+  the reboot. Compose needs the stop to hold, which is Docker's
+  `unless-stopped`.
+
+docs/plans/pamir.md already has the rest this plan relies on. A pod is
+restarted on its own node and nowhere else, since Pamir moves no pod:
+one whose node is lost is reported as died with it
+(docs/plans/pamir-multi-node.md "A pod id runs in at most one place"),
+and its host-path data is on that node anyway. A start sent twice still
+makes one pod and runs it once.
 
 This is systemd's `Restart=` and Docker's `--restart` for one pod on one
 machine, not the replicas, rollouts and probes the plan refuses as
-growing into Kubernetes. The plan already names what it needs: "a node
-that holds each one's spec is what a rule to keep one alive would need"
-("A node is the record of its pods"). It spares this plan a restart
-loop and reboot recovery of its own, and services go on being restarted
-while the controller is down or being upgraded.
+growing into Kubernetes, and the plan already keeps a pod with
+`restart: always` as desired state, a tenant's as an operator's. It
+spares this plan a restart loop and reboot recovery of its own, and
+services go on being restarted while the controller is down or being
+upgraded.
 
-**A root that outlives a restart.** A static pod's restart puts each
-container on a fresh writable layer, "since runsc refuses to start a
+**A root that outlives a restart.** A restart puts each of a pod's
+containers on a fresh writable layer, "since runsc refuses to start a
 container again on a layer it has run on". Docker's restart keeps a
 container's layer, and Compose users rely on it for whatever a service
 writes outside its volumes. A pod's spec gets `root: persistent`:
 
 - **Its containers' snapshots are kept with the pod's record**, through
-  its restarts and the machine's, until the pod is removed. pamird's
+  its restarts and the machine's, until the pod goes. pamird's
   start, which removes whatever no record names ("What a start makes,
   something always unmakes"), counts them as named. A restart prepares
   each new container on its kept snapshot.
@@ -145,17 +153,18 @@ An operator runs `sudo pamir-compose install --namespace <name> --group
 - makes the namespace, with limits ("A namespace's pods are held to its
   limits"): the `gvisor` runtime alone, host paths beneath `<dir>` and
   any project roots the operator names, the `none` network mode alone
-  (the controller's `egress` is its declaration's, not the namespace's
-  leave), a builder's capabilities, and room for each pod's connections
-  above the relay's default of 1,024, which a busy database or the
-  controller's own load could pass ("The relay caps what it carries");
-- declares the controller as a static pod in that namespace, with its
-  state directory under `<dir>`;
+  (the controller's `egress` is its own as an operator pod, not the
+  namespace's leave), a builder's capabilities, and room for each pod's
+  connections above the relay's default of 1,024, which a busy database
+  or the controller's own load could pass ("The relay caps what it carries");
+- makes the controller an operator pod in that namespace, with
+  `restart: always` and its state directory under `<dir>`;
 - adds a public key to the namespace's registry config, whose private
   half only the controller holds ("Every request carries a signed token,
   and the registry checks it itself");
-- names the controller in the caller lists of `api.sock` and
-  `registry.sock`, and builder pods, by label, in `registry.sock`'s;
+- names the controller, as an operator pod by its id, in the caller
+  lists of `api.sock` and `registry.sock`, and builder pods, as tenant
+  pods by label, in `registry.sock`'s;
 - publishes one loopback port to the controller's `api` socket;
 - writes a token file readable by `<group>`, which the CLI sends on
   every request, since any local user can reach a loopback port.
@@ -168,7 +177,7 @@ own.
 
 ## One pod for each service
 
-**Each replica of each service is a dynamic pod.** Compose's semantics
+**Each replica of each service is a tenant pod.** Compose's semantics
 are per service: each service restarts on its own, has its own memory
 limit, and may share its ports with another. Pamir holds a memory limit
 for a pod and not for a container ("A pod's memory limit is on a cgroup
@@ -188,19 +197,23 @@ The one shared pod is the one Compose asks for: services with
 with it, and share its limit.
 
 - **A pod's id names its project, service and replica.** A restart
-  keeps it, and what the containers printed stays with the pod across
-  restarts. Recreating a service, as `up` does when its image or config
-  has changed, removes the pod and starts one under the same id with a
-  fresh root, as Docker's recreate makes a new container. Ids are kept
-  short, long names hashed, since each becomes a socket file's name
-  under `/run/pod/compose-in/` and a socket's path has 107 bytes.
-- **Every service pod names a restart rule and a persistent root**
-  ("What it asks of Pamir"). The rule is the service's `restart:`, and
-  naming one, `never` included, means the service container's exit ends
-  the pod's run whatever the shim is doing. The root is persistent unless
-  the file opts out with `x-pamir: {root: ephemeral}`, which gives the
-  service gVisor's faster root and Docker's recreate behaviour on every
-  restart. Spike 5 may move the default.
+  keeps it, and what each run's containers printed is kept for as long
+  as the namespace keeps a run that has ended ("Each run is kept for a
+  while, and then all of it goes"), where Docker keeps all of it until
+  the container is removed. Recreating a service, as `up` does when its
+  image or config has changed, removes the pod and starts one under the
+  same id with a fresh root, as Docker's recreate makes a new
+  container. Ids are kept short, long names hashed, since each becomes a
+  socket file's name under `/run/pod/compose-in/` and a socket's path
+  has 107 bytes.
+- **Every service pod is given its `restart`, asks that any container's
+  exit end its run, and names a persistent root** ("What it asks of
+  Pamir"). Its `restart` is the service's `restart:`, and the service
+  container's exit ends the pod's run whatever the shim is doing. The
+  root is persistent unless the file opts out with
+  `x-pamir: {root: ephemeral}`, which gives the service gVisor's faster
+  root and Docker's recreate behaviour on every restart. Spike 5 may
+  move the default.
 - **Its labels name the project, the service and the replica**, by which
   caller lists admit it and the controller finds it on the watch.
 - **Its spec comes from the service:** image by digest, command and
@@ -245,7 +258,7 @@ pamir.md "`egress` is the kernel's forwarding").
 
 - **One upstream, fixed at the controller's start.** `compose-in` is one
   name, so the controller's upstream to every socket of it is in its
-  declaration and needs no change as projects come and go: netshim
+  spec and needs no change as projects come and go: netshim
   keeps one file for each service pod, `/run/pod/compose-in/<pod>.sock`.
 - **Replicas are load-balanced** by the controller, across the files of
   that service's running pods.
@@ -337,14 +350,14 @@ under rootful Docker. Rootless Podman has the same trait.
 - **A healthcheck is an exec** of its `CMD` or `CMD-SHELL` at its
   interval, as Docker runs it inside the container, so it needs what
   Docker's needs: the command, or `sh`, in the image.
-- **`restart:` is Pamir's**, through the pod's rule: `no` is `never`,
+- **`restart:` is Pamir's**, through the pod's `restart`: `no` is `never`,
   `on-failure[:n]` is `on-failure` with `n` attempts, and `always` and
   `unless-stopped` are both `always`. Docker's one difference between the
   last two, that `always` comes back after a reboot even when stopped by
   hand, is dropped: a stop is final. The controller does not restart
   anything; it reads restarts off the watch for `ps`.
 - **A service with `restart: no`** still ends when its container does,
-  since naming `never` makes any exit end the run, and
+  since its pod asks that any exit end the run, and
   `service_completed_successfully` reads that exit's status.
 - **`down` stops and removes a project's pods**, and its volumes only
   with `-v`.
@@ -394,10 +407,10 @@ What a user meets that Docker does not do:
 - **The memory limit is the pod's**, so with `network_mode: service:`
   services share one.
 - **The controller carries every connection.** While it restarts, is
-  upgraded or has its declaration changed, every project's connections
+  upgraded or has its spec changed, every project's connections
   between services and outward are cut, and new ones are refused, where
   Docker's bridge carries on without its daemon. Splitting the broker
-  into a static pod of its own, which changes far less often than the
+  into an operator pod of its own, which changes far less often than the
   controller, is the way out if that matters.
 
 ## What it refuses
@@ -433,10 +446,10 @@ Each is worth having if the next never comes.
    `forward` and `config`. Named volumes, the volumes images declare,
    bind mounts, environment, and `depends_on` at `service_started`.
    Spike 2 says how many of the corpus's projects that covers.
-2. **Lifecycle**, once Pamir has the restart rule and the persistent
-   root. Restart policies, starts after a reboot, a root kept across
-   restarts, healthchecks, the other `depends_on` conditions, `configs`
-   and `secrets`.
+2. **Lifecycle**, once Pamir has what this plan asks of its restart
+   rule, and the persistent root. Restart policies, starts after a
+   reboot, a root kept across restarts, healthchecks, the other
+   `depends_on` conditions, `configs` and `secrets`.
 3. **Builds.** `build:` through a BuildKit pod.
 4. **The rest of Compose's surface.** Replicas and `scale`, networks as
    policy, `network_mode: service:`, the `.localhost` HTTP routes, the

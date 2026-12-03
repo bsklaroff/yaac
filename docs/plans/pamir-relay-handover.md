@@ -83,8 +83,10 @@ which the new relay reads the same.
   list until its targets have reported (docs/plans/pamir.md "The relay
   makes the control connection");
 - the watches on pamird's directory and on the host's `resolv.conf`;
-- each container's FIFOs, opened again from the pod's file. The shim
-  holds a reading end, so nothing a container printed is lost;
+- each container's FIFOs, opened again where the names and the start in
+  the pod's file say they are (docs/plans/pamir.md "pamird is the only
+  writer"). The shim holds a reading end, so nothing a container printed
+  is lost;
 - a DNS query sent on and not yet answered. The pod's resolver asks
   again. The resolver's own sockets are systemd's and stay bound;
 - locked memory, which the new relay locks again.
@@ -124,6 +126,13 @@ version, and a relay reads the versions it knows. That decides how far
 apart two relays may be for a handover, older to newer and back. Beyond
 it the relay is restarted.
 
+**A release that changes the format of pamird's files restarts the
+relay.** A relay reads its own version of those files and no other, and
+such a release restarts pamird and the relay both (docs/plans/pamir.md
+"What a restart costs"). So a handover is for a release that leaves
+that format as it was, and one that changes it ends every connection,
+as a restart does now.
+
 ## A fix for the relay's own security is a restart
 
 A handover keeps what the old relay set up. A relay that was taken over
@@ -139,7 +148,8 @@ upgrade is to do.
 ## What it changes in docs/plans/pamir.md
 
 - "What a restart costs": a relay that is replaced stops nothing but for
-  the length of the change. One that dies, or is ended by the watchdog,
+  the length of the change, where the release leaves the format of
+  pamird's files as it was. One that dies, or is ended by the watchdog,
   is as that table has it.
 - "Not planned, for now" loses this.
 - "Testing" gains the cases the spikes below become.
