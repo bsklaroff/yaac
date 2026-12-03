@@ -63,7 +63,7 @@ describe('ProjectWebhook', () => {
     expect(within(shown).getByText(/will not be shown again/)).toBeTruthy()
     fireEvent.click(within(shown).getByRole('button', { name: 'Copy' }))
     expect(writeText).toHaveBeenCalledWith(SECRET_1)
-    expect(within(shown).getByRole('button', { name: 'Copied' })).toBeTruthy()
+    expect(await within(shown).findByRole('button', { name: 'Copied' })).toBeTruthy()
     expect(screen.getByText('None since the server started')).toBeTruthy()
     fireEvent.click(within(shown).getByRole('button', { name: 'Done' }))
     expect(screen.queryByText(SECRET_1)).toBeNull()
@@ -116,6 +116,53 @@ describe('ProjectWebhook', () => {
     mockFetch({ 'GET /api/project/id-alpha/webhook': { webhook: hook({ lastDelivery: { at: NOW, status: 503 } }) } })
     renderGeneral('alpha', TEST_USER_ID, TEST_WHOAMI)
     expect((await screen.findByText('HTTP 503 · 0s ago')).className).toContain('text-danger')
+  })
+
+  it('keeps each action\'s error to itself, an unsaved URL through a rotate, and refetches after a failure', async () => {
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: vi.fn(() => Promise.reject(new Error('denied'))) } })
+    let current: ProjectWebhook | null = hook()
+    const refuse = (message: string): Response =>
+      new Response(JSON.stringify({ error: { code: 'VALIDATION', message } }), { status: 400, headers: { 'content-type': 'application/json' } })
+    const server = mockFetch({
+      'GET /api/project/id-alpha/webhook': () => ({ webhook: current }),
+      'PUT /api/project/id-alpha/webhook': ({ body }: FetchCall) => {
+        if ((body as { url?: string }).url !== undefined) return refuse('a webhook URL must be https')
+        return current === null ? refuse('this project has no webhook yet') : { webhook: current, secret: SECRET_2 }
+      },
+    })
+    renderGeneral('alpha', TEST_USER_ID, TEST_WHOAMI)
+    const input = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Webhook URL' })
+    await waitFor(() => expect(input.disabled).toBe(false))
+
+    // A refused save's error stays under the row, and is gone once the
+    // Rotate dialog opens; the rotate keeps the unsaved URL in the field.
+    fireEvent.change(input, { target: { value: 'http://example.com' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save URL' }))
+    expect(await screen.findByText('a webhook URL must be https')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Rotate secret' }))
+    await screen.findByRole('alertdialog')
+    expect(screen.queryByText('a webhook URL must be https')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Rotate' }))
+    expect(await screen.findByText(SECRET_2)).toBeTruthy()
+    expect(input.value).toBe('http://example.com')
+
+    // A copy the clipboard refused never says Copied.
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+    expect(await screen.findByText(/Could not copy it here/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Copied' })).toBeNull()
+
+    // Removed behind the page: the rotate's error stays in its dialog, and
+    // the refetch takes the row's controls away.
+    current = null
+    const reads = server.called('GET /api/project/id-alpha/webhook').length
+    fireEvent.click(screen.getByRole('button', { name: 'Rotate secret' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Rotate' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(await within(dialog).findByText('this project has no webhook yet')).toBeTruthy()
+    await waitFor(() => expect(server.called('GET /api/project/id-alpha/webhook').length).toBe(reads + 1))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove webhook' })).toBeNull())
+    expect(screen.queryByText('this project has no webhook yet')).toBeNull()
   })
 
   it('lets an admin see and remove a teammate\'s webhook, and hides it from other teammates', async () => {

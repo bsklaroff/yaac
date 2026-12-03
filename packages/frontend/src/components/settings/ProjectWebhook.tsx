@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '#lib/api'
 import { CheckIcon, CopyIcon } from '#lib/icons'
 import { relativeAge } from '#lib/time'
-import type { ProjectWebhookResponse, WebhookDelivery } from '@yaac/shared/types'
+import type { ProjectWebhookResponse, ProjectWebhookSet, WebhookDelivery } from '@yaac/shared/types'
 import { YButton, YConfirm, YInput, YSettingRow } from '#ui'
 
 const webhook = api.project[':projectId'].webhook
@@ -30,15 +30,24 @@ export function ProjectWebhook({ projectId, readOnly }: { projectId: string; rea
   const [confirming, setConfirming] = useState<'rotate' | 'remove' | null>(null)
   const url = draft ?? current?.url ?? ''
 
-  const set = useMutation({
-    mutationFn: (change: { url?: string; rotateSecret?: boolean }) => webhook.$put({ param: { projectId }, json: change }),
-    onSuccess: (answer) => {
-      queryClient.setQueryData<ProjectWebhookResponse>(queryKey, { webhook: answer.webhook })
-      setDraft(null)
-      setConfirming(null)
-      if (answer.secret !== undefined) setSecret(answer.secret)
-    },
+  // Each action gets its own mutation, so one's error shows only where that
+  // action was taken. A failure refetches, since it often means the webhook
+  // changed elsewhere. The answers carry the secret, so none is kept cached.
+  const refetch = (): Promise<void> => queryClient.invalidateQueries({ queryKey })
+  const put = (change: { url?: string; rotateSecret?: boolean }): Promise<ProjectWebhookSet> =>
+    webhook.$put({ param: { projectId }, json: change })
+  const answered = (answer: ProjectWebhookSet): void => {
+    queryClient.setQueryData<ProjectWebhookResponse>(queryKey, { webhook: answer.webhook })
+    setConfirming(null)
+    if (answer.secret !== undefined) setSecret(answer.secret)
+  }
+  const save = useMutation({
+    mutationFn: put,
+    onSuccess: (answer) => { answered(answer); setDraft(null) },
+    onError: refetch,
+    gcTime: 0,
   })
+  const rotate = useMutation({ mutationFn: put, onSuccess: answered, onError: refetch, gcTime: 0 })
   const remove = useMutation({
     mutationFn: () => webhook.$delete({ param: { projectId } }),
     onSuccess: () => {
@@ -47,13 +56,24 @@ export function ProjectWebhook({ projectId, readOnly }: { projectId: string; rea
       setSecret(null)
       setConfirming(null)
     },
+    onError: refetch,
   })
-  const busy = set.isPending || remove.isPending
+  const busy = save.isPending || rotate.isPending || remove.isPending
 
+  /** Clear every action's last error before another starts. */
+  const resetAll = (): void => {
+    save.reset()
+    rotate.reset()
+    remove.reset()
+  }
+  const ask = (action: 'rotate' | 'remove'): void => {
+    resetAll()
+    setConfirming(action)
+  }
   const submit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault()
-    remove.reset()
-    set.mutate({ url: url.trim() })
+    resetAll()
+    save.mutate({ url: url.trim() })
   }
 
   return (
@@ -87,22 +107,22 @@ export function ProjectWebhook({ projectId, readOnly }: { projectId: string; rea
           {current === null ? 'Set URL' : 'Save URL'}
         </YButton>
         {current !== null && (
-          <YButton variant="secondary" size="sm" onClick={() => setConfirming('rotate')} disabled={busy}>
+          <YButton variant="secondary" size="sm" onClick={() => ask('rotate')} disabled={busy}>
             Rotate secret
           </YButton>
         )}
       </form>}
 
       {current !== null && (
-        <YButton variant="danger" size="sm" className="mt-2" onClick={() => setConfirming('remove')} disabled={busy}>
+        <YButton variant="danger" size="sm" className="mt-2" onClick={() => ask('remove')} disabled={busy}>
           Remove webhook
         </YButton>
       )}
 
       {secret !== null && <OnceSecret secret={secret} onDismiss={() => setSecret(null)} />}
 
-      {(set.error ?? loadError) && confirming === null && (
-        <p className="mt-2 text-md text-danger">{(set.error ?? loadError)?.message}</p>
+      {(save.error ?? loadError) && (
+        <p className="mt-2 text-md text-danger">{(save.error ?? loadError)?.message}</p>
       )}
 
       <YConfirm
@@ -112,9 +132,9 @@ export function ProjectWebhook({ projectId, readOnly }: { projectId: string; rea
         description={'Events are signed with the new secret from now on, so a receiver still checking the old one '
           + 'rejects them until you give it the new one. Events not yet sent are dropped.'}
         confirmLabel="Rotate"
-        busy={set.isPending}
-        error={set.error?.message}
-        onConfirm={() => set.mutate({ rotateSecret: true })}
+        busy={rotate.isPending}
+        error={rotate.error?.message}
+        onConfirm={() => rotate.mutate({ rotateSecret: true })}
       />
       <YConfirm
         open={confirming === 'remove'}
@@ -139,12 +159,14 @@ function DeliveryOutcome({ delivery }: { delivery: WebhookDelivery | null }): JS
   return <span className={ok ? 'text-text' : 'text-danger'}>HTTP {delivery.status} · {age}</span>
 }
 
-/** A signing secret just made, which no later read answers. */
+/** A signing secret just made, which no later read answers. The button
+ *  says Copied only once the clipboard took it, since this is the one
+ *  value that cannot be fetched again. */
 function OnceSecret({ secret, onDismiss }: { secret: string; onDismiss: () => void }): JSX.Element {
-  const [copied, setCopied] = useState(false)
-  const copy = (): void => {
-    void navigator.clipboard?.writeText(secret)
-    setCopied(true)
+  const [copy, setCopy] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const write = (): void => {
+    const done = navigator.clipboard?.writeText(secret) ?? Promise.reject(new Error('no clipboard'))
+    done.then(() => setCopy('copied'), () => setCopy('failed'))
   }
   return (
     <div role="status" className="mt-3 rounded-md border border-line bg-sunken p-3">
@@ -154,11 +176,14 @@ function OnceSecret({ secret, onDismiss }: { secret: string; onDismiss: () => vo
       </p>
       <div className="mt-2 flex items-center gap-2">
         <code className="min-w-0 flex-1 select-all break-all font-mono text-md text-text">{secret}</code>
-        <YButton variant="secondary" size="sm" icon={copied ? CheckIcon : CopyIcon} onClick={copy}>
-          {copied ? 'Copied' : 'Copy'}
+        <YButton variant="secondary" size="sm" icon={copy === 'copied' ? CheckIcon : CopyIcon} onClick={write}>
+          {copy === 'copied' ? 'Copied' : 'Copy'}
         </YButton>
         <YButton variant="ghost" size="sm" onClick={onDismiss}>Done</YButton>
       </div>
+      {copy === 'failed' && (
+        <p className="mt-2 text-sm text-danger">Could not copy it here. Select the secret and copy it yourself before you leave.</p>
+      )}
     </div>
   )
 }
