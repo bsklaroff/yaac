@@ -27,7 +27,7 @@ own pods' records and runs them with the control node out of reach (docs/plans/p
 pods, and the control half of what was asked").
 
 **The control half's database is what several machines add most to.**
-On one machine it holds Pamir's config and each dynamic pod's spec and
+On one machine it holds Pamir's config and each pod's spec and
 placement. Here it also holds the node list and every join token, spent
 or not, and a placement names a node.
 
@@ -59,7 +59,7 @@ or not, and a placement names a node.
 same pamird and relay (docs/plans/pamir.md "Three programs"), and its
 config says which of its halves pamird runs, as `k3s server` and `k3s
 agent` or Nomad's server and client do. The control node's runs both: the
-worker half for its own pods, among them the static pods scoped to it
+worker half for its own pods, among them the operator pods placed on it
 (yaac's server, proxy, router and tunnels), and the control half, and it
 alone runs the registry. A worker is a machine whose pamird runs only
 the worker half: it dials the control node with its join token and
@@ -229,6 +229,17 @@ is not a stamp. A relay writes stamps and parses none, and the spike
 sent one here. Which stamps carry the calling node's field, and what a
 node's name is held to, are settled with those kinds. Not designed.
 
+A relay decides a connection from its files (docs/plans/pamir.md "pamird
+is the only writer"), so a relay that carries for a namespace's pods on
+other nodes needs something of those pods. It needs only what others
+match against and reach: whether a pod is an operator pod or a tenant
+pod, its labels, its listeners with who may open each, and its node. Its
+broker, its upstreams and its containers are its own node's alone. So a
+pod's file comes apart here into the part every such node holds and the
+rest, and a caller list by label stays a rule and not a list of pods,
+across nodes as on one: ten thousand pods are a few megabytes of that
+part on each node that holds it. Not designed.
+
 The connection between pamirds carries control messages only, as the pipe
 does on one machine. So a restart of either pamird stops no flow
 between machines and no new one, as it stops none on one.
@@ -241,7 +252,9 @@ site router are there already.
 Each node renders its own floor from Pamir's config and its own
 settings. It keeps the last of that config it was sent in its
 `worker.db`, so a node that boots with the control node out of reach still
-has its floor and starts its static pods. Its `nodeaddrs` set, which on one machine holds the host's own
+has its floor and starts again the pods whose `restart` is `always`,
+whose records it holds (docs/plans/pamir.md "Pods are of two kinds").
+Its `nodeaddrs` set, which on one machine holds the host's own
 addresses (docs/plans/pamir.md "The floor has a network namespace of its
 own"), gains every other node's, public ones included, which no host's
 `input` rule covers. The control half sends them to each node and
@@ -252,9 +265,18 @@ rewrites them as nodes join and leave.
 A function, not a service: given a request, pick the node with room that
 matches its labels. A caller may use it or name a node itself. Two callers
 placing at once can both pick the last free node; one is refused and tries
-again. A static pod is scoped to every node (yaac's mountd and memory
-pod), handed to each node as it joins, or to the control node alone
+again. The control node's own operator pods are placed there by name
 (yaac's server, proxy, router and tunnels).
+
+**One request may ask for a pod on every node**, as yaac's mountd and
+memory pod are wanted: a pod on each node, handed to each as it joins.
+That is for an operator pod and for a tenant pod alike, with whatever
+`restart` it was given. docs/plans/pamir.md has every pod as one record
+under one id of its namespace ("Every pod is one kind of record"), and
+what such a request is there is not designed: what each node's pod is
+called, how a restart, a new spec or a removal reaches all of them, what
+a caller list by id makes of them, and what a node that joins later is
+handed.
 
 ## Providers
 
