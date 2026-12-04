@@ -98,14 +98,19 @@ deadline with `stopWorkspace`, as the system:
 - **A restart replaces the deadline.** Without a timeout of its own it
   clears it: a workspace the user brings back is theirs to stop, and a past
   deadline would stop it again at once.
-- **Agents set timeouts as the user does, short of a running one's.**
-  `/workspace/timeout` sets a running workspace's deadline from now or
-  clears it, and no `yaac-mama` verb reaches it. Everywhere else an agent
-  may give any length or none: `edit-queued --timeout <d|none>`,
+- **Agents set timeouts exactly as the user does.** `/workspace/timeout`
+  sets a running workspace's deadline from now or clears it, for any
+  delegate of the project; `yaac-mama timeout [<workspace>] <d|none>` is
+  its verb, and reaches the caller's own deadline too. A deadline is a
+  budget, not a boundary against the project's agents. Elsewhere an agent
+  gives any length or none: `edit-queued --timeout <d|none>`,
   `routine edit --timeout <d|next>`, and `yaac-mama restart`, which gives a
   workspace that had a timeout the same length again unless `--timeout`
   names another or `none`. Agents read deadlines, their own included, from
-  `yaac-mama list`.
+  `yaac-mama list`. So under `k8s` as much as `containerless`, a
+  workspace's own agent can extend or clear its deadline without a
+  restart, and so can any token of the owner, in every project the owner
+  has: a timeout does not stop an agent that misbehaves.
 
 ## Routines
 
@@ -214,7 +219,8 @@ routine form says so beside the permission mode.
   `workspace list` and discarded by `workspace delete`, and `yaac routine
   create|list|edit|pause|resume|run|delete` (docs/cli.md).
 - **yaac-mama.** `create`, `queue`, `edit-queued` and `restart` take
-  `--timeout` (`none` clears one on `edit-queued` and `restart`); `queue`
+  `--timeout` (`none` clears one on `edit-queued` and `restart`), and
+  `timeout [<workspace>] <d|none>` moves a running one's deadline; `queue`
   and `edit-queued` take `--start-at`/`--start-in`; `list` shows deadlines
   (STOPS), scheduled entries under their time, the project's routines, and
   `timed out`. `routine create|edit|pause|resume|run|delete` manage

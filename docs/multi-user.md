@@ -217,7 +217,10 @@ There are four access levels:
   throttles every user of the install together when one of them floods it.
 - **`delegate`**: the resource's owner, or a delegate of theirs in its own
   project. The verbs an agent reaches: a workspace's create, stop,
-  restart and rerun; opening and closing sessions; adding steps; its title
+  restart and rerun, and a running one's deadline (`/workspace/timeout`,
+  its own included, so under `k8s` too an agent can extend or clear its
+  own deadline and a token can move any in its user's projects: a deadline
+  is a budget, not a boundary against the project's agents); opening and closing sessions; adding steps; its title
   and base branch; messaging it (`/workspace/:id/send`), and its own repo's
   `GH_TOKEN` for the workspace itself; its step logs; which tools the
   project's owner is signed in to (`/project/:projectId/models`), a

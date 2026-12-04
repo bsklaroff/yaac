@@ -39,7 +39,9 @@ export async function reconcileWorkspaceTimeouts(snapshot: RuntimeSnapshot): Pro
 
 /**
  * Give a running workspace a timeout counted from now, or clear it with
- * null. No `yaac-mama` verb reaches this. Returns the new deadline.
+ * null. Delegates may, the workspace's own agents included: a deadline is a
+ * budget, not a boundary against the project's agents (docs/routines.md
+ * "Timeouts"). Returns the new deadline.
  */
 export async function setWorkspaceTimeout(
   principal: Actor,
@@ -49,7 +51,7 @@ export async function setWorkspaceTimeout(
   const workspaceId = await resolveWorkspaceId(idOrPrefix)
   const row = await findWorkspaceRow(workspaceId)
   if (!row) throw new ServerError('NOT_FOUND', `workspace ${workspaceId.slice(0, 8)} has no record`)
-  await authorizeProject(principal, row.projectId)
+  await authorizeProject(principal, row.projectId, 'delegate')
   // A timeout's stop is the server's, which a release lets through.
   if (row.siteId !== undefined) {
     throw new ServerError('CONFLICT', `workspace ${workspaceId.slice(0, 8)} is a site's release, which runs until its site stops it`)

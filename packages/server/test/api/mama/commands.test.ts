@@ -1795,6 +1795,58 @@ describe('runMamaCommand', () => {
     })
   })
 
+  describe('timeout', () => {
+    const NOW = Date.UTC(2026, 11, 4, 9, 0)
+    beforeEach(async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(NOW)
+      await setTimeZone(BUILT_IN_USER_ID, 'Asia/Tokyo', true)
+      await recordWorkspaceCreated({ projectId: PROJ, workspaceId: 'caller-workspace', deadline: new Date(NOW + 10 * 60_000) })
+      await recordWorkspaceCreated({ projectId: PROJ, workspaceId: 'sibling-workspace' })
+    })
+    afterEach(() => { vi.useRealTimers() })
+
+    const deadlineOf = async (id: string): Promise<number | undefined> =>
+      (await getWorkspaceRow(PROJ, id))?.deadline?.getTime()
+
+    it('moves or clears a running deadline, the caller\'s own by default, and prints the new one', async () => {
+      // The caller extends its own 10-minute deadline to 2h from now.
+      const own = await output('timeout', '2h')
+      expect(await deadlineOf('caller-workspace')).toBe(NOW + 120 * 60_000)
+      expect(own).toBe(`caller-w stops at ${formatInZone(new Date(NOW + 120 * 60_000), 'Asia/Tokyo')} (in 2h).`)
+
+      // A sibling with none gets one, then has it cleared again.
+      await output('timeout', '1h30m', { workspace: 'sibling' })
+      expect(await deadlineOf('sibling-workspace')).toBe(NOW + 90 * 60_000)
+      expect(await output('timeout', 'none', { workspace: 'sibling' }))
+        .toBe('sibling- has no timeout now; it runs until it is stopped.')
+      expect(await deadlineOf('sibling-workspace')).toBeUndefined()
+      expect(await deadlineOf('caller-workspace')).toBe(NOW + 120 * 60_000)
+    })
+
+    it('refuses a bad duration, a stopped workspace, a site\'s release and another project\'s', async () => {
+      expect(await run('timeout', 'soon')).toEqual({
+        ok: false, error: "invalid timeout 'soon' (whole minutes or more, like 45m, 2h or 1h30m, or none for no timeout)",
+      })
+      expect(await run('timeout')).toEqual({ ok: false, error: 'timeout needs a duration, or none' })
+
+      await recordWorkspaceStopped(PROJ, 'sibling-workspace')
+      expect(await run('timeout', '1h', { workspace: 'sibling' }))
+        .toMatchObject({ ok: false, error: expect.stringContaining('is stopped; restart it with a timeout instead') as string })
+
+      const site = await insertSite({ projectId: PROJ, repos: [{ repo: PROJ, branch: 'main' }], follow: false, name: 'shop', port: 3000, namedWorkflowId: await namedWorkflowFor(PROJ) })
+      await recordWorkspaceCreated({ projectId: PROJ, workspaceId: 'release-workspace', siteId: site.id })
+      expect(await run('timeout', '1h', { workspace: 'release' }))
+        .toMatchObject({ ok: false, error: expect.stringContaining("is a site's release") as string })
+
+      await recordWorkspaceCreated({ projectId: OTHER, workspaceId: 'foreign-workspace' })
+      expect(await run('timeout', '1h', { workspace: 'foreign-workspace' }))
+        .toMatchObject({ ok: false, error: expect.stringContaining('may read and act only in its own project') as string })
+      expect((await getWorkspaceRow(OTHER, 'foreign-workspace'))?.deadline).toBeUndefined()
+      expect(await deadlineOf('caller-workspace')).toBe(NOW + 10 * 60_000)
+    })
+  })
+
   describe('send', () => {
     let first: SessionRow
     let second: SessionRow
