@@ -1,11 +1,8 @@
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach, afterAll } from 'vitest'
 import { createHmac } from 'node:crypto'
-import fs from 'node:fs/promises'
-import path from 'node:path'
 import { lookup } from 'node:dns/promises'
 import { createTempDataDir, cleanupTempDir } from '@yaac/test-utils/setup'
 import { recordTestProject } from '@yaac/test-utils/project-fixture'
-import { acpLogDir } from '@yaac/shared/project-paths'
 import type { WebhookEvent } from '@yaac/shared/types'
 import type { ServerError } from '@yaac/shared/errors'
 import { closeDb, getDb } from '#db/client'
@@ -17,19 +14,22 @@ import type { AcpConversationEvent } from '#runtime/agents'
 import {
   dropWebhookQueue, onWebhookChanged, readWebhook, removeWebhook, sendWebhookEvent, setWebhook,
 } from '#domain/webhooks'
-import { QUEUE_LIMIT } from '#domain/webhooks/delivery'
+import { QUEUE_LIMIT } from '#domain/webhooks/limits'
 import { workspaceDelegate } from '#test/support/delegate'
 import { recordQueuedLaunch } from '#test/support/queued-launch'
-import { installFakeWorkspaceDriver } from '#test/support/fake-driver'
 
 /**
- * Delivering a project's webhook: what is sent and how it is signed, the
- * excerpt read from the conversation's record, retries, the queue's bound,
- * and the queue dropped when the webhook changes. `fetch` and DNS are
- * faked; the database and the record are real.
+ * Delivering a project's webhook: what is sent and how it is signed,
+ * retries, the queue's bound, and the queue dropped when the webhook
+ * changes. `fetch` and DNS are faked; the database is real. The excerpt is
+ * the tap's (drivers.test.ts, `onAcpConversationEvent`).
  */
 
 vi.mock('node:dns/promises', () => ({ lookup: vi.fn() }))
+vi.mock('#domain/webhooks/limits', async (importOriginal) => ({
+  ...await importOriginal<object>(),
+  QUEUE_LIMIT: 3,
+}))
 
 const PROJECT = 'b6c1f0b4-6f63-4c43-8d3c-0f5b8d2b5f10'
 const WS = 'ws-hooks'
@@ -74,22 +74,6 @@ async function settle(): Promise<void> {
   for (let i = 0; i < 200; i++) await new Promise((r) => setImmediate(r))
 }
 
-const update = (u: Record<string, unknown>): unknown => ({
-  jsonrpc: '2.0', method: 'session/update', params: { sessionId: CONVERSATION, update: u },
-})
-const chunk = (kind: string, text: string, thread?: string): unknown => update({
-  sessionUpdate: kind,
-  content: { type: 'text', text },
-  ...(thread !== undefined ? { _meta: { claudeCode: { parentToolUseId: thread } } } : {}),
-})
-
-/** Write the record acpd would have, as it relays. */
-async function record(lines: unknown[]): Promise<void> {
-  const dir = acpLogDir(PROJECT, WS)
-  await fs.mkdir(dir, { recursive: true })
-  await fs.writeFile(path.join(dir, `${CONVERSATION}.jsonl`), lines.map((l) => JSON.stringify(l)).join('\n') + '\n')
-}
-
 function verify(call: Call, key: string): boolean {
   const [t, v1] = call.headers['x-yaac-signature'].split(',').map((p) => p.slice(p.indexOf('=') + 1))
   return createHmac('sha256', key).update(`${t}.${call.init.body as string}`).digest('hex') === v1
@@ -121,8 +105,6 @@ afterAll(async () => {
 })
 
 beforeEach(async () => {
-  // The record is read through the driver's sandbox confinement.
-  installFakeWorkspaceDriver()
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: NOW })
   calls = []
   answer = () => Promise.resolve(new Response(null, { status: 204 }))
@@ -140,7 +122,6 @@ beforeEach(async () => {
   vi.mocked(lookup).mockRejectedValue(new Error('no name resolves in a unit test'))
   dropWebhookQueue(PROJECT)
   await (await getDb()).delete(projectWebhooks)
-  await fs.rm(acpLogDir(PROJECT, WS), { recursive: true, force: true })
   secret = (await setWebhook(owner, PROJECT, { url: 'https://hooks.example.com/yaac' })).secret!
 })
 
@@ -149,24 +130,8 @@ afterEach(() => {
 })
 
 describe('sendWebhookEvent', () => {
-  it("posts a signed turn.ended carrying the start of the turn's final main-thread message", async () => {
-    const long = 'é'.repeat(600)
-    await record([
-      { jsonrpc: '2.0', id: 1, method: 'session/prompt', params: { sessionId: CONVERSATION, prompt: [{ type: 'text', text: 'fix it' }] } },
-      chunk('agent_message_chunk', 'Looking at the test first.'),
-      update({ sessionUpdate: 'tool_call', toolCallId: 'toolu_sub', title: 'Explore', kind: 'other', status: 'in_progress' }),
-      chunk('agent_message_chunk', 'a subagent thinking aloud', 'toolu_sub'),
-      update({ sessionUpdate: 'tool_call', toolCallId: 'toolu_run', title: 'pnpm test', kind: 'execute', status: 'completed' }),
-      chunk('agent_thought_chunk', 'it passes now'),
-      chunk('agent_message_chunk', 'Fixed: '),
-      // A subagent still talking, and bookkeeping, between the final
-      // message's chunks, neither of which breaks it.
-      chunk('agent_message_chunk', 'the subagent again', 'toolu_sub'),
-      update({ sessionUpdate: 'usage_update', used: 100, size: 1000 }),
-      chunk('agent_message_chunk', long),
-      { jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn' } },
-    ])
-    sendWebhookEvent(turnEnded())
+  it("posts a signed turn.ended carrying the turn's excerpt", async () => {
+    sendWebhookEvent(turnEnded({ excerpt: 'Fixed the parser.' }))
     await until(() => calls.length === 1)
 
     const [call] = calls
@@ -182,7 +147,7 @@ describe('sendWebhookEvent', () => {
       sessionId: 'session-1',
       conversationId: CONVERSATION,
       stopReason: 'end_turn',
-      excerpt: `Fixed: ${'é'.repeat(493)}`,
+      excerpt: 'Fixed the parser.',
     })
     expect(call.headers).toMatchObject({
       'content-type': 'application/json',
@@ -196,15 +161,10 @@ describe('sendWebhookEvent', () => {
     expect((await readWebhook(owner, PROJECT)).webhook?.lastDelivery).toEqual({ at: NOW, status: 204 })
   })
 
-  it('sends no excerpt when the turn ended on anything but agent text, and an error with its message and launch', async () => {
-    await record([
-      chunk('user_message_chunk', 'run the build'),
-      chunk('agent_message_chunk', 'Running it.'),
-      update({ sessionUpdate: 'tool_call', toolCallId: 'toolu_run', title: 'pnpm build', kind: 'execute', status: 'completed' }),
-    ])
+  it('sends a turn.ended without an excerpt, and an error with its message, capped, and its launch', async () => {
     sendWebhookEvent(turnEnded({ event: { type: 'turn-end', stopReason: 'cancelled' } }))
     // A failed handshake has no conversation yet.
-    sendWebhookEvent({ ...failed('ACP handshake failed: boom'), workspaceId: ROUTINE_WS })
+    sendWebhookEvent({ ...failed(`ACP handshake failed: ${'é'.repeat(600)}`), workspaceId: ROUTINE_WS })
     await until(() => calls.length === 2)
     expect(calls[0].payload).toMatchObject({ event: 'turn.ended', stopReason: 'cancelled' })
     expect(calls[0].payload).not.toHaveProperty('excerpt')
@@ -219,7 +179,7 @@ describe('sendWebhookEvent', () => {
       queuedId: launch.queuedId,
       routineId: launch.routineId,
       sessionId: 'session-1',
-      message: 'ACP handshake failed: boom',
+      message: `ACP handshake failed: ${'é'.repeat(478)}`,
     })
     expect(launch.routineId).toBeDefined()
     expect(calls[1].payload.id).not.toBe(calls[0].payload.id)
@@ -295,13 +255,17 @@ describe('sendWebhookEvent', () => {
     )
   })
 
-  it('dials an http URL only at a loopback address it resolved itself, at every attempt', async () => {
+  it('dials an http URL only at loopback addresses it resolved itself, each in turn, at every attempt', async () => {
     await setWebhook(owner, PROJECT, { url: 'http://localhost:8080/hook' })
-    // A name answering elsewhere is refused before anything is sent; the
-    // retry resolves it again.
+    // A name with any answer elsewhere is refused before anything is sent;
+    // the retry resolves it again. A receiver bound to one address family
+    // is reached at the other.
     vi.mocked(lookup)
-      .mockResolvedValueOnce({ address: '10.0.0.5', family: 4 })
-      .mockResolvedValueOnce({ address: '::1', family: 6 })
+      .mockResolvedValueOnce([{ address: '127.0.0.1', family: 4 }, { address: '10.0.0.5', family: 4 }] as never)
+      .mockResolvedValueOnce([{ address: '::1', family: 6 }, { address: '127.0.0.1', family: 4 }] as never)
+    answer = (call) => call.url.includes('[::1]')
+      ? Promise.reject(new TypeError('fetch failed', { cause: new Error('connect ECONNREFUSED ::1:8080') }))
+      : Promise.resolve(new Response(null, { status: 204 }))
     sendWebhookEvent(failed('local'))
     await until(() => vi.mocked(lookup).mock.calls.length === 1)
     await settle()
@@ -310,9 +274,12 @@ describe('sendWebhookEvent', () => {
       at: NOW, error: 'localhost resolves to 10.0.0.5, which is not a loopback address',
     })
     await vi.advanceTimersByTimeAsync(1_000)
-    await until(() => calls.length === 1)
-    expect(calls[0].url).toBe('http://[::1]:8080/hook')
-    expect(vi.mocked(lookup)).toHaveBeenCalledWith('localhost')
+    await until(() => calls.length === 2)
+    await settle()
+    expect(calls.map((c) => c.url)).toEqual(['http://[::1]:8080/hook', 'http://127.0.0.1:8080/hook'])
+    expect(calls[0].headers['x-yaac-signature']).toBe(calls[1].headers['x-yaac-signature'])
+    expect(vi.mocked(lookup)).toHaveBeenCalledWith('localhost', { all: true })
+    expect((await readWebhook(owner, PROJECT)).webhook?.lastDelivery).toEqual({ at: NOW + 1_000, status: 204 })
   })
 })
 

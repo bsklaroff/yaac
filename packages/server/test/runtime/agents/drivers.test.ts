@@ -3404,15 +3404,58 @@ describe('onAcpConversationEvent', () => {
     const created = stream.sent().find((m) => m.method === 'session/new')!
     stream.feed(`${JSON.stringify({ jsonrpc: '2.0', id: created.id, result: { sessionId: 'acp-1' } })}\n`)
     await vi.waitFor(() => expect(acpConversation('demo', 'wt-1', 'acp-1')).toBeDefined())
+    const line = (msg: unknown): string => `${JSON.stringify(msg)}\n`
+    const update = (u: Record<string, unknown>, thread?: string): string => line({
+      jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp-1', update: {
+        ...u, ...(thread !== undefined ? { _meta: { claudeCode: { parentToolUseId: thread } } } : {}),
+      } },
+    })
+    const say = (text: string, thread?: string, kind = 'agent_message_chunk'): string =>
+      update({ sessionUpdate: kind, content: { type: 'text', text } }, thread)
+    const prompts = (): Array<{ id?: unknown }> => stream.sent().filter((m) => m.method === 'session/prompt')
     await driver.deliverPrompt(session, 'claude', 'hello', { tool: 'claude', conversationId: 'acp-1' })
-    await vi.waitFor(() => expect(stream.sent().some((m) => m.method === 'session/prompt')).toBe(true))
-    const prompt = stream.sent().find((m) => m.method === 'session/prompt')!
-    stream.feed(`${JSON.stringify({ jsonrpc: '2.0', id: prompt.id, result: { stopReason: 'max_tokens' } })}\n`)
+    await vi.waitFor(() => expect(prompts()).toHaveLength(1))
+    stream.feed(say('Looking at the test first.'))
+    stream.feed(update({ sessionUpdate: 'tool_call', toolCallId: 'toolu_sub', title: 'Explore', kind: 'other', status: 'in_progress' }))
+    stream.feed(say('a subagent thinking aloud', 'toolu_sub'))
+    stream.feed(say('it passes now', undefined, 'agent_thought_chunk'))
+    stream.feed(say('Fixed: '))
+    // A subagent still talking, and bookkeeping, between the final
+    // message's chunks, neither of which breaks it.
+    stream.feed(say('the subagent again', 'toolu_sub'))
+    stream.feed(update({ sessionUpdate: 'usage_update', used: 100, size: 1000 }))
+    stream.feed(say('é'.repeat(600)))
+    // A follow-up waits for the turn's end, then goes out at once.
+    await driver.deliverPrompt(session, 'claude', 'and the docs', { tool: 'claude', conversationId: 'acp-1' })
+    // The reply arrives in one piece with what follows it, which the turn
+    // ending after it must not take in.
+    stream.feed(line({ jsonrpc: '2.0', id: prompts()[0].id, result: { stopReason: 'max_tokens' } })
+      + update({ sessionUpdate: 'tool_call', toolCallId: 'toolu_next', title: 'next', kind: 'read', status: 'pending' }))
     await vi.waitFor(() => expect(tapped.at(-1)?.event.type).toBe('turn-end'))
     const conversation = { projectId: 'demo', workspaceId: 'wt-1', sessionId: 'wt-1', conversationId: 'acp-1' }
     expect(tapped.slice(1)).toEqual([
       { ...conversation, event: { type: 'error', message: expect.stringContaining('would not switch') as string } },
-      { ...conversation, event: { type: 'turn-end', stopReason: 'max_tokens' } },
+      { ...conversation, event: { type: 'turn-end', stopReason: 'max_tokens' }, excerpt: `Fixed: ${'é'.repeat(493)}` },
     ])
+
+    // The follow-up's turn ends on a tool call, so it has no excerpt.
+    await vi.waitFor(() => expect(prompts()).toHaveLength(2))
+    stream.feed(update({ sessionUpdate: 'tool_call', toolCallId: 'toolu_docs', title: 'edit docs', kind: 'edit', status: 'completed' }))
+    stream.feed(line({ jsonrpc: '2.0', id: prompts()[1].id, result: { stopReason: 'end_turn' } }))
+    await vi.waitFor(() => expect(tapped).toHaveLength(4))
+    expect(tapped[3]).toEqual({ ...conversation, event: { type: 'turn-end', stopReason: 'end_turn' } })
+
+    // A run the agent starts by itself is its own message, not more of the
+    // reply before it.
+    const state = (s: string): string => line({
+      jsonrpc: '2.0', method: '_claude/sdkMessage',
+      params: { sessionId: 'acp-1', message: { type: 'system', subtype: 'session_state_changed', state: s } },
+    })
+    stream.feed(say('Started the build. '))
+    stream.feed(state('running'))
+    stream.feed(say('The build passed.'))
+    stream.feed(state('idle'))
+    await vi.waitFor(() => expect(tapped).toHaveLength(5))
+    expect(tapped[4]).toEqual({ ...conversation, event: { type: 'turn-end', stopReason: 'end_turn' }, excerpt: 'The build passed.' })
   })
 })

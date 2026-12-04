@@ -36,6 +36,7 @@ import { AcpConversation } from './acp-client'
 import { readAcpRecovery, readRecordedSessionNew } from './acp-log'
 import { type JsonRpcTransport } from './acp-jsonrpc'
 import { ControlModeConnection } from './control-mode'
+import { TurnExcerpt } from './acp-excerpt'
 import {
   acpHandshakeHold,
   acpRefusal,
@@ -121,8 +122,9 @@ const openConnections = new Set<AcpConnection>()
 
 /**
  * A turn ending or an error in an `acp` conversation, with the session it
- * belongs to. `conversationId` names its record (`acpRecord`), and is
- * absent until the handshake has given one.
+ * belongs to. `conversationId` is absent until the handshake has given
+ * one. A turn's end carries the start of its final agent message as
+ * `excerpt` (`TurnExcerpt`), absent when it ended on anything else.
  */
 export interface AcpConversationEvent {
   projectId: string
@@ -130,6 +132,7 @@ export interface AcpConversationEvent {
   sessionId: string
   conversationId?: string
   event: Extract<AcpEventInit, { type: 'turn-end' | 'error' }>
+  excerpt?: string
 }
 
 let conversationEventListener: ((event: AcpConversationEvent) => void) | undefined
@@ -145,17 +148,27 @@ export function onAcpConversationEvent(fn: (event: AcpConversationEvent) => void
 
 /**
  * Wrap a streamd `ctrl` stream as the JSON-RPC peer's transport. `ctrl`
- * carries newline-delimited JSON with no framing of its own.
+ * carries newline-delimited JSON with no framing of its own. `excerpt`
+ * follows every line in both directions, each received line as soon as
+ * the peer has taken it.
  */
-function ctrlTransport(child: StreamChild): JsonRpcTransport {
+function ctrlTransport(child: StreamChild, excerpt: TurnExcerpt): JsonRpcTransport {
   // Chunks split on TCP boundaries, possibly mid-character. Decoding each
   // chunk alone would silently corrupt multi-byte characters inside JSON
   // strings; StringDecoder holds the incomplete tail.
   const decoder = new StringDecoder('utf8')
   return {
-    write: (data) => child.stdin?.write(data),
-    onData: (cb) => child.stdout?.on('data', (chunk) =>
-      cb(typeof chunk === 'string' ? chunk : decoder.write(chunk))),
+    write: (data) => {
+      excerpt.sent(data)
+      child.stdin?.write(data)
+    },
+    onData: (cb) => child.stdout?.on('data', (chunk) => {
+      const text = typeof chunk === 'string' ? chunk : decoder.write(chunk)
+      for (const piece of text.split(/(?<=\n)/)) {
+        cb(piece)
+        excerpt.received(piece)
+      }
+    }),
     onClose: (cb) => {
       child.on('exit', () => cb('ctrl stream closed'))
       child.on('error', (err) => cb(`ctrl stream error: ${String(err)}`))
@@ -382,12 +395,13 @@ class AcpConnection extends ControlModeConnection {
     const panePid = pane.pid !== '' ? { panePid: pane.pid } : {}
     this.attached.set(handle, entry)
     const profile = acpAdapterFor(tool)
+    const excerpt = new TurnExcerpt()
     // Messages the previous connection to this conversation still had queued.
     const queue = resumeSessionId === undefined
       ? []
       : takeAcpQueue(this.session.projectId, this.session.workspaceId, resumeSessionId)
     entry.conversation = new AcpConversation({
-      transport: ctrlTransport(child),
+      transport: ctrlTransport(child, excerpt),
       setupHold: () => acpHandshakeHold(this.session.projectId, this.session.workspaceId),
       queue,
       cwd: path.posix.join(workspaceDriver().workspacePaths(this.session.jobName).workspaceDir, session.cwd),
@@ -406,6 +420,7 @@ class AcpConnection extends ControlModeConnection {
           sessionId: entry.session.sessionId,
           ...(entry.conversationId !== undefined ? { conversationId: entry.conversationId } : {}),
           event,
+          ...(event.type === 'turn-end' && excerpt.excerpt !== undefined ? { excerpt: excerpt.excerpt } : {}),
         })
       },
       // Read at each handshake, from the session as last listed.

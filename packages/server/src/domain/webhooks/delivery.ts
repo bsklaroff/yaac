@@ -2,10 +2,10 @@ import { createHmac, randomUUID } from 'node:crypto'
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { conversationTitle, getProjectConversations, getProjectWebhook, getWorkspaceRow, queuedLaunchesOf } from '#db'
-import { readAcpPage, type AcpConversationEvent } from '#runtime/agents'
+import type { AcpConversationEvent } from '#runtime/agents'
 import { errorText, serverLog } from '#lib/log'
-import type { AcpEvent } from '@yaac/shared/acp'
 import type { WebhookDelivery, WebhookEvent } from '@yaac/shared/types'
+import { ATTEMPT_TIMEOUT_MS, MESSAGE_CHARS, QUEUE_LIMIT, RETRY_DELAYS_MS } from './limits'
 
 /*
  * Sends a project's webhook its agents' events (docs/webhooks.md
@@ -14,18 +14,10 @@ import type { WebhookDelivery, WebhookEvent } from '@yaac/shared/types'
  * a restart.
  */
 
-/** Events a project's queue holds beyond the one being sent. */
-export const QUEUE_LIMIT = 100
-/** How long one attempt may take, headers and all. */
-const ATTEMPT_TIMEOUT_MS = 10_000
-/** The waits before the second and third attempts. */
-const RETRY_DELAYS_MS = [1_000, 5_000]
-const EXCERPT_CHARS = 500
-
 interface ProjectQueue {
-  /** Each payload is built as its event arrives, so it reads the record
-   *  then rather than once the agent has moved on, and is awaited in
-   *  order. Undefined when there is nothing to send. */
+  /** Each payload is built as its event arrives, so it names the
+   *  workspace as it was then, and is awaited in order. Undefined when
+   *  there is nothing to send. */
   pending: Promise<WebhookEvent | undefined>[]
   sending: boolean
   /** Aborted when the queue is dropped, which abandons the attempt in
@@ -77,12 +69,9 @@ export function dropWebhookQueue(projectId: string): void {
 }
 
 async function buildPayload(e: AcpConversationEvent, at: number): Promise<WebhookEvent> {
-  const [title, launches, excerpt] = await Promise.all([
+  const [title, launches] = await Promise.all([
     workspaceTitle(e.projectId, e.workspaceId),
     queuedLaunchesOf([e.workspaceId]),
-    e.event.type === 'turn-end' && e.conversationId !== undefined
-      ? turnExcerpt({ projectId: e.projectId, workspaceId: e.workspaceId, conversationId: e.conversationId })
-      : undefined,
   ])
   return {
     id: randomUUID(),
@@ -94,8 +83,9 @@ async function buildPayload(e: AcpConversationEvent, at: number): Promise<Webhoo
     sessionId: e.sessionId,
     ...(e.conversationId !== undefined ? { conversationId: e.conversationId } : {}),
     ...(e.event.type === 'turn-end'
-      ? { event: 'turn.ended' as const, stopReason: e.event.stopReason, ...(excerpt !== undefined ? { excerpt } : {}) }
-      : { event: 'error' as const, message: e.event.message }),
+      ? { event: 'turn.ended' as const, stopReason: e.event.stopReason, ...(e.excerpt !== undefined ? { excerpt: e.excerpt } : {}) }
+      // By code point, so a character outside the BMP is never cut in half.
+      : { event: 'error' as const, message: [...e.event.message].slice(0, MESSAGE_CHARS).join('') }),
   }
 }
 
@@ -106,30 +96,6 @@ async function workspaceTitle(projectId: string, workspaceId: string): Promise<s
   if (row === undefined) return undefined
   const links = (await getProjectConversations(projectId, [workspaceId])).get(workspaceId) ?? []
   return row.title ?? conversationTitle(links) ?? row.generatedTitle
-}
-
-/** Content kinds that end the agent's message before them. */
-const MESSAGE_BREAKS = new Set<AcpEvent['type']>(['user', 'thought', 'tool', 'plan'])
-
-/**
- * The start of the turn's final agent message (docs/webhooks.md "The
- * excerpt"), read from the last page of the conversation's record: the
- * main thread's last run of agent text after its last other content.
- */
-async function turnExcerpt(record: { projectId: string; workspaceId: string; conversationId: string }): Promise<string | undefined> {
-  const { events } = await readAcpPage(record)
-  let message = ''
-  for (const e of events) {
-    if ('thread' in e && e.thread !== undefined) continue
-    if (e.type === 'agent') {
-      for (const c of e.content) if (c.type === 'text') message += c.text
-    } else if (MESSAGE_BREAKS.has(e.type)) {
-      message = ''
-    }
-  }
-  const trimmed = message.trim()
-  // By code point, so a character outside the BMP is never cut in half.
-  return trimmed === '' ? undefined : [...trimmed].slice(0, EXCERPT_CHARS).join('')
 }
 
 async function drain(projectId: string, queue: ProjectQueue): Promise<void> {
@@ -156,7 +122,11 @@ async function deliver(projectId: string, payload: WebhookEvent, dropped: AbortS
     // Read at each attempt rather than held, so a project deleted under its
     // queue (which fires no change) stops here.
     const row = await getProjectWebhook(projectId)
-    if (dropped.aborted || row === undefined) return
+    if (dropped.aborted) return
+    if (row === undefined) {
+      lastDeliveries.delete(projectId)
+      return
+    }
     if (row.secret === undefined) {
       lastDeliveries.set(projectId, { at: Date.now(), error: 'the webhook secret could not be decrypted; rotate it' })
       return
@@ -191,20 +161,29 @@ async function post(
   try {
     const t = String(Math.floor(Date.now() / 1000))
     const signature = createHmac('sha256', secret).update(`${t}.${body}`).digest('hex')
-    const res = await fetch(await dialUrl(url), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Yaac-Event': payload.event,
-        'X-Yaac-Delivery': payload.id,
-        'X-Yaac-Signature': `t=${t},v1=${signature}`,
-      },
-      body,
-      redirect: 'manual',
-      signal: AbortSignal.any([dropped, timeout.signal]),
-    })
-    await res.body?.cancel()
-    return { status: res.status }
+    const targets = await dialUrls(url)
+    for (const [i, target] of targets.entries()) {
+      try {
+        const res = await fetch(target, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Yaac-Event': payload.event,
+            'X-Yaac-Delivery': payload.id,
+            'X-Yaac-Signature': `t=${t},v1=${signature}`,
+          },
+          body,
+          redirect: 'manual',
+          signal: AbortSignal.any([dropped, timeout.signal]),
+        })
+        await res.body?.cancel()
+        return { status: res.status }
+      } catch (err) {
+        // The next address, as `fetch` itself falls back across them.
+        if (i === targets.length - 1 || timeout.signal.aborted || dropped.aborted) throw err
+      }
+    }
+    throw new Error('no address to dial')
   } catch (err) {
     if (timeout.signal.aborted) return { error: `no answer within ${String(ATTEMPT_TIMEOUT_MS / 1000)} s` }
     // fetch says only "fetch failed"; its cause says why.
@@ -216,20 +195,22 @@ async function post(
 }
 
 /**
- * The URL to dial. An `http` one may go only to loopback, so its host is
- * resolved here at every attempt and the address checked is the one
- * dialed: `fetch` resolving the name itself could reach somewhere else.
+ * The URLs to try in turn. An `http` one may go only to loopback, so its
+ * host is resolved here at every attempt, refused if any address it has is
+ * outside loopback, and dialed at each checked address: `fetch` resolving
+ * the name itself could reach somewhere else.
  */
-async function dialUrl(raw: string): Promise<string> {
+async function dialUrls(raw: string): Promise<string[]> {
   const url = new URL(raw)
-  if (url.protocol !== 'http:') return raw
+  if (url.protocol !== 'http:') return [raw]
   const host = url.hostname.replace(/^\[(.*)\]$/, '$1')
-  const { address } = await lookup(host)
-  if (!isLoopbackAddress(address)) {
-    throw new Error(`${host} resolves to ${address}, which is not a loopback address`)
-  }
-  url.hostname = isIP(address) === 6 ? `[${address}]` : address
-  return url.href
+  const addresses = (await lookup(host, { all: true })).map((a) => a.address)
+  const outside = addresses.find((a) => !isLoopbackAddress(a))
+  if (outside !== undefined) throw new Error(`${host} resolves to ${outside}, which is not a loopback address`)
+  return addresses.map((address) => {
+    url.hostname = isIP(address) === 6 ? `[${address}]` : address
+    return url.href
+  })
 }
 
 function isLoopbackAddress(address: string): boolean {
