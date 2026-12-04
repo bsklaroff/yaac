@@ -1,6 +1,6 @@
 import { workspaceDriver } from '#drivers/driver'
 import { StatusWatcherManager, onLiveAgentsChanged, onStreamHealthLost, onWaitingEnded, onWindowsChanged } from '#runtime/status'
-import { acpLaunchModel } from '#runtime/agents'
+import { acpLaunchModel, onAcpConversationEvent } from '#runtime/agents'
 import { startUsageSampler, stopUsageSampler } from '#runtime/usage'
 import { loadToolAuthEntry } from '#domain/auth'
 import { restoreAllWorkspaceForwarders } from '#main/restore-forwarders'
@@ -8,6 +8,7 @@ import { applyWorkspaceEvent, findWorkspaceRow, getProjectRow, listWorkspaceSess
 import { offeredForwards, onReleaseStepChanged, propagateOrigin } from '#domain/workspaces'
 import { onSiteTimer } from '#domain/sites'
 import { onOriginFetched } from '#domain/repos'
+import { dropWebhookQueue, onWebhookChanged, sendWebhookEvent } from '#domain/webhooks'
 import { errorText, serverLog } from '#lib/log'
 import type { ReconcileTrigger, RuntimeHandle } from '#drivers/contract'
 
@@ -103,6 +104,10 @@ export async function attachConvergence(opts: {
     applyWorkspaceEvent({ type: 'waiting-ended', projectId, workspaceId, window })
       .catch((err: unknown) => serverLog(`[server] record waiting end failed: ${errorText(err)}`))
   })
+  // A chat agent's turn ending or failing goes to its project's webhook,
+  // whose queue a change of target drops.
+  onAcpConversationEvent(sendWebhookEvent)
+  onWebhookChanged(dropWebhookQueue)
 
   await workspaceDriver().start({
     trigger: fireChange,

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
@@ -13,7 +13,9 @@ import {
   type DrivenWorkspace,
 } from '#runtime/agents/drivers'
 // Imported so the test follows any change to the bound.
-import { MAX_FAST_ATTACH_ATTEMPTS, setAcpPermissionMode } from '#runtime/agents/acp-driver'
+import {
+  MAX_FAST_ATTACH_ATTEMPTS, onAcpConversationEvent, setAcpPermissionMode, type AcpConversationEvent,
+} from '#runtime/agents/acp-driver'
 import { OPENCODE_ACTIONS } from '#runtime/agents/agent-command'
 import {
   _resetAcpRegistryForTests,
@@ -3359,5 +3361,161 @@ describe('agentDriver', () => {
         expect(plain).not.toContain('agent')
       })
     })
+  })
+})
+
+describe('onAcpConversationEvent', () => {
+  it("hands over a conversation's turn ends, errors and notices with its session, not its turn starts", async () => {
+    const tapped: AcpConversationEvent[] = []
+    onAcpConversationEvent((e) => tapped.push(e))
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    const failing = new FakeStream()
+    const stream = new FakeStream()
+    const streams = [failing, stream]
+    tmuxWindows = 'claude\n'
+    const driver = agentDriver('acp')
+    connections.push(driver.connect(session, () => {}, withSessions(driver.mode, {
+      dial: acpDial(() => streams.shift()!), log: () => {},
+    })))
+
+    // A handshake that fails has no conversation yet.
+    await vi.waitFor(() => expect(acpConversationByHandle('demo', 'wt-1', 'claude')).toBeDefined())
+    failing.feed(helloLine(true))
+    await vi.waitFor(() => expect(failing.sent().some((m) => m.method === 'initialize')).toBe(true))
+    const refused = failing.sent().find((m) => m.method === 'initialize')!
+    failing.feed(`${JSON.stringify({ jsonrpc: '2.0', id: refused.id, error: { code: -32603, message: 'boom' } })}\n`)
+    await vi.waitFor(() => expect(tapped).toHaveLength(1))
+    expect(tapped[0]).toEqual({
+      projectId: 'demo', workspaceId: 'wt-1', sessionId: 'wt-1',
+      event: { type: 'error', message: expect.stringContaining('boom') as string },
+    })
+
+    // The re-dial's handshake names the conversation. Its turn's end is
+    // handed over, and so is the notice of a posture it would not take, but
+    // not the turn's start.
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(streams).toHaveLength(0)
+    stream.feed(helloLine(true))
+    await vi.waitFor(() => expect(stream.sent().some((m) => m.method === 'initialize')).toBe(true))
+    const init = stream.sent().find((m) => m.method === 'initialize')!
+    stream.feed(`${JSON.stringify({ jsonrpc: '2.0', id: init.id, result: { agentCapabilities: {} } })}\n`)
+    await vi.waitFor(() => expect(stream.sent().some((m) => m.method === 'session/new')).toBe(true))
+    const created = stream.sent().find((m) => m.method === 'session/new')!
+    stream.feed(`${JSON.stringify({ jsonrpc: '2.0', id: created.id, result: { sessionId: 'acp-1' } })}\n`)
+    await vi.waitFor(() => expect(acpConversation('demo', 'wt-1', 'acp-1')).toBeDefined())
+    const line = (msg: unknown): string => `${JSON.stringify(msg)}\n`
+    const update = (u: Record<string, unknown>, thread?: string): string => line({
+      jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp-1', update: {
+        ...u, ...(thread !== undefined ? { _meta: { claudeCode: { parentToolUseId: thread } } } : {}),
+      } },
+    })
+    const say = (text: string, thread?: string, kind = 'agent_message_chunk'): string =>
+      update({ sessionUpdate: kind, content: { type: 'text', text } }, thread)
+    const prompts = (): Array<{ id?: unknown }> => stream.sent().filter((m) => m.method === 'session/prompt')
+    await driver.deliverPrompt(session, 'claude', 'hello', { tool: 'claude', conversationId: 'acp-1' })
+    await vi.waitFor(() => expect(prompts()).toHaveLength(1))
+    stream.feed(say('Looking at the test first.'))
+    stream.feed(update({ sessionUpdate: 'tool_call', toolCallId: 'toolu_sub', title: 'Explore', kind: 'other', status: 'in_progress' }))
+    stream.feed(say('a subagent thinking aloud', 'toolu_sub'))
+    stream.feed(say('it passes now', undefined, 'agent_thought_chunk'))
+    stream.feed(say('Fixed: '))
+    // A subagent still talking, in this session or its own, and
+    // bookkeeping, between the final message's chunks, none of which
+    // breaks it.
+    stream.feed(say('the subagent again', 'toolu_sub'))
+    stream.feed(line({ jsonrpc: '2.0', method: 'session/update', params: {
+      sessionId: 'acp-sub', update: { sessionUpdate: 'tool_call', toolCallId: 'sub-call', title: 'grep', kind: 'search', status: 'completed' },
+    } }))
+    stream.feed(update({ sessionUpdate: 'usage_update', used: 100, size: 1000 }))
+    stream.feed(say('é'.repeat(600)))
+    // A follow-up waits for the turn's end, then goes out at once.
+    await driver.deliverPrompt(session, 'claude', 'and the docs', { tool: 'claude', conversationId: 'acp-1' })
+    // The reply arrives in one piece with what follows it, which the turn
+    // ending after it must not take in.
+    stream.feed(line({ jsonrpc: '2.0', id: prompts()[0].id, result: { stopReason: 'max_tokens' } })
+      + update({ sessionUpdate: 'tool_call', toolCallId: 'toolu_next', title: 'next', kind: 'read', status: 'pending' }))
+    await vi.waitFor(() => expect(tapped.at(-1)?.event.type).toBe('turn-end'))
+    const conversation = { projectId: 'demo', workspaceId: 'wt-1', sessionId: 'wt-1', conversationId: 'acp-1' }
+    expect(tapped.slice(1)).toEqual([
+      { ...conversation, event: { type: 'error', message: expect.stringContaining('would not switch') as string } },
+      { ...conversation, event: { type: 'turn-end', stopReason: 'max_tokens' }, excerpt: `Fixed: ${'é'.repeat(493)}` },
+    ])
+
+    // The follow-up's turn ends on a tool call, so it has no excerpt.
+    await vi.waitFor(() => expect(prompts()).toHaveLength(2))
+    stream.feed(update({ sessionUpdate: 'tool_call', toolCallId: 'toolu_docs', title: 'edit docs', kind: 'edit', status: 'completed' }))
+    stream.feed(line({ jsonrpc: '2.0', id: prompts()[1].id, result: { stopReason: 'end_turn' } }))
+    await vi.waitFor(() => expect(tapped).toHaveLength(4))
+    expect(tapped[3]).toEqual({ ...conversation, event: { type: 'turn-end', stopReason: 'end_turn' } })
+
+    // A run the agent starts by itself is its own message, not more of the
+    // reply before it.
+    const state = (s: string): string => line({
+      jsonrpc: '2.0', method: '_claude/sdkMessage',
+      params: { sessionId: 'acp-1', message: { type: 'system', subtype: 'session_state_changed', state: s } },
+    })
+    stream.feed(say('Started the build. '))
+    stream.feed(state('running'))
+    stream.feed(say('The build passed.'))
+    stream.feed(state('idle'))
+    await vi.waitFor(() => expect(tapped).toHaveLength(5))
+    expect(tapped[4]).toEqual({ ...conversation, event: { type: 'turn-end', stopReason: 'end_turn' }, excerpt: 'The build passed.' })
+  })
+
+  it('knows a reattached conversation from its subagents before anything is sent on it', async () => {
+    const tapped: AcpConversationEvent[] = []
+    onAcpConversationEvent((e) => tapped.push(e))
+    const { stream } = await attachedUnder('bypass', 'acp-live')
+    const sdk = (state: string): string => `${JSON.stringify({
+      jsonrpc: '2.0', method: '_claude/sdkMessage',
+      params: { sessionId: 'acp-live', message: { type: 'system', subtype: 'session_state_changed', state } },
+    })}\n`
+    const say = (sessionId: string, text: string): string => `${JSON.stringify({
+      jsonrpc: '2.0', method: 'session/update',
+      params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } },
+    })}\n`
+    stream.feed(sdk('running'))
+    stream.feed(say('acp-live', 'Woke up and checked the build.'))
+    stream.feed(say('acp-sub', ' a subagent on its own session'))
+    stream.feed(sdk('idle'))
+    await vi.waitFor(() => expect(tapped.some((e) => e.event.type === 'turn-end')).toBe(true))
+    expect(tapped.find((e) => e.event.type === 'turn-end')).toMatchObject({
+      conversationId: 'acp-live', excerpt: 'Woke up and checked the build.',
+    })
+  })
+
+  // The order a real claude turn waiting on a background subagent records.
+  it('starts a new message at a run claude begins while still running, as a background subagent ends', async () => {
+    const tapped: AcpConversationEvent[] = []
+    onAcpConversationEvent((e) => tapped.push(e))
+    const { stream } = await attachedUnder('bypass', 'acp-live')
+    const line = (msg: unknown): string => `${JSON.stringify(msg)}\n`
+    const sdk = (message: Record<string, unknown>): string => line({
+      jsonrpc: '2.0', method: '_claude/sdkMessage', params: { sessionId: 'acp-live', message: { type: 'system', ...message } },
+    })
+    const update = (u: Record<string, unknown>): string => line({
+      jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp-live', update: u },
+    })
+    const say = (text: string): string => update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
+    const runEnd = (kind: string): string => update({ sessionUpdate: 'usage_update', used: 1, size: 10, _meta: { '_claude/origin': { kind } } })
+    await agentDriver('acp').deliverPrompt(session, 'claude', 'ask a subagent', { tool: 'claude', conversationId: 'acp-live' })
+    await vi.waitFor(() => expect(stream.sent().some((m) => m.method === 'session/prompt')).toBe(true))
+    const prompt = stream.sent().find((m) => m.method === 'session/prompt')!
+    stream.feed(sdk({ subtype: 'session_state_changed', state: 'running' }))
+    stream.feed(say('The subagent is still running; I will summarize when it ends.'))
+    stream.feed(runEnd('human'))
+    stream.feed(update({
+      sessionUpdate: 'tool_call', toolCallId: 'toolu_read', title: 'Read README', kind: 'read', status: 'completed',
+      _meta: { claudeCode: { toolName: 'Read', parentToolUseId: 'toolu_sub' } },
+    }))
+    stream.feed(sdk({ subtype: 'task_notification', task_id: 't1', tool_use_id: 'toolu_sub', status: 'completed' }))
+    stream.feed(update({ sessionUpdate: 'usage_update', used: 2, size: 10 }))
+    stream.feed(say('Summary: the first line is "Hello World!"'))
+    stream.feed(runEnd('task-notification'))
+    stream.feed(line({ jsonrpc: '2.0', id: prompt.id, result: { stopReason: 'end_turn' } }))
+    stream.feed(sdk({ subtype: 'session_state_changed', state: 'idle' }))
+    await vi.waitFor(() => expect(tapped.some((e) => e.event.type === 'turn-end')).toBe(true))
+    expect(tapped.find((e) => e.event.type === 'turn-end')?.excerpt).toBe('Summary: the first line is "Hello World!"')
   })
 })

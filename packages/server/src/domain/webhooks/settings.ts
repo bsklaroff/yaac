@@ -5,9 +5,10 @@ import { ServerError } from '@yaac/shared/errors'
 import type { ProjectWebhook, ProjectWebhookResponse, ProjectWebhookSet } from '@yaac/shared/types'
 import { authorizeProject, requireAdmin, type Actor } from '#domain/access'
 import { createKeyedMutex } from '#lib/keyed-mutex'
+import { lastWebhookDelivery } from './delivery'
 
 /*
- * A project's webhook setting (docs/plans/webhooks.md "Trust"). Only the
+ * A project's webhook setting (docs/webhooks.md "Trust"). Only the
  * project's owner, in person, sets or rotates it, since a delegate that
  * could would have the server post its conversation anywhere. An admin
  * may read and remove any project's, so a departed user's feed can be cut
@@ -43,7 +44,7 @@ async function authorizeOwnerOrAdmin(actor: Actor, projectId: string): Promise<v
 }
 
 function toWire(row: ProjectWebhookRow): ProjectWebhook {
-  return { url: row.url, createdAt: row.createdAt.getTime(), lastDelivery: null }
+  return { url: row.url, createdAt: row.createdAt.getTime(), lastDelivery: lastWebhookDelivery(row.projectId) }
 }
 
 /**

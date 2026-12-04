@@ -1,0 +1,213 @@
+# Project webhooks
+
+A project's webhook lets a program learn what the project's agents are
+doing without polling: when a chat-mode (`acp`) agent finishes a turn or
+hits an error, the server POSTs a signed JSON event to a URL the project's
+owner set. The caller in mind is a backend that starts workspaces through
+a token (docs/remote-hosting.md "Token access") and acts when their turns
+end, but a webhook does not depend on tokens.
+
+In short: one webhook per project, set only by the project's owner in
+person; two events, `turn.ended` and `error`, with thin payloads; every
+request signed with HMAC-SHA256; `https` only, except `http` to loopback;
+delivery in memory and best effort.
+
+## Why a project
+
+A project has exactly one owner, who alone starts workspaces in it, and
+everything inside it is theirs (docs/multi-user.md "Users and owners"). A
+webhook on the project therefore covers one person's workspaces and never
+crosses users, so it raises no consent question on a shared server. It
+covers every workspace in the project however it was started (in person,
+by an agent through `yaac-mama`, by a token, by a routine or the queue),
+under every access mode and both drivers.
+
+It is not on a token binding: that would tie notifications to holding a
+token with real API access, a URL and secret change more often than a
+token, and an OIDC binding names a short-lived CI identity with nothing
+listening. A per-user setting covering all of someone's projects would be
+a project webhook on each. An install-wide feed would send teammates'
+activity to a URL they did not choose.
+
+## Trust
+
+A webhook reveals no more than a token already can, since a token reads
+what any user reads. What it adds is that the server dials a URL someone
+chose, which sets these rules:
+
+- **A person sets it, never a delegate.** An agent that could set one could
+  have the server post its conversation to any public URL, around its
+  workspace's egress allowlist under `k8s`. Set and rotate take
+  `authorizeProject(actor, id, 'owner')`, which refuses every delegate, as
+  the token binding routes are a person's.
+- **An admin can see and delete any project's webhook**, as they can any
+  token binding, so a departed user's feed can be cut off without them.
+- **The owner sees where events go**: the URL and the last delivery's
+  outcome. The secret is shown once.
+- **Private addresses are allowed, and give no one new reach.** Under
+  `containerless` the server can be pointed at anything the host reaches,
+  but that substrate already gives a workspace the server's own reach
+  (docs/multi-user.md "Trust model"). Under `k8s` the server pod's egress
+  policy (docs/server-in-cluster.md "The server's own egress") drops
+  private, node and metadata addresses. The in-cluster peers it does open
+  (the proxy's control port, netd's stream port, mountd, the disk probes,
+  the main registry and the apiserver) each authenticate the caller, answer
+  reads only, or serve TLS the server does not trust, and a git remote URL
+  can already dial every one of them. Loopback under `k8s` is the server
+  pod itself: its main port takes a loopback request as the built-in user
+  only in `local` mode, where that user is the owner, and its mama port
+  wants the proxy's token. The sender sets every header itself, so a URL
+  cannot forge an identity.
+
+## Events
+
+| Event | Sent when | Adds |
+|---|---|---|
+| `turn.ended` | the conversation emits `turn-end` | `stopReason`, and `excerpt`: the first 500 characters of the turn's final agent message ("The excerpt") |
+| `error` | the conversation emits `error`, for example a failed handshake, the agent process exiting, a prompt that could not be delivered or was refused, or a refused model, mode or effort switch | `message`, its first 500 characters |
+
+An `error` that ends a turn follows that turn's `turn.ended`: a refused
+prompt sends `turn.ended` with `stopReason: "end_turn"` and then the
+`error`, and an agent exiting sends `turn.ended` (`cancelled`) and then
+the `error`. A receiver that acts on a finished turn should wait briefly
+for an `error` with the same `conversationId`.
+
+Every payload (`WebhookEvent` in `@yaac/shared/types`) also carries `id`
+(unique per event, the same across retries), `event`, `at` (epoch ms),
+`projectId`, `workspaceId`, the workspace's `title` as the webapp shows it,
+`queuedId` and `routineId` (when it launched from the queue) and
+`sessionId`, and, once the handshake has given one, `conversationId` (an
+`error` from a failed handshake has none). Anything fuller is read back
+through the API.
+
+A backend keeps to the workspaces it started by the `workspaceId`s its own
+create calls returned. The workspace's `createdVia` label is not a filter:
+it is set only on a delegate's direct start, so a workspace a token queued
+or a routine fired has none, a sibling a token's agent spawned names that
+workspace, and a label can name a deleted binding.
+
+A workspace that was queued, or that a routine fired on its schedule, is
+recognised by the queue entry it launched from. Queuing answers the entry's
+id, and from the moment the entry claims its launch, before the workspace's
+agent starts, the workspace's list entries carry it as `queuedId`, and the
+entry's routine as `routineId` (docs/queued-workspaces.md "Launching"). A
+payload carries the same two fields, looked up when the event is built, so
+a backend that queued work or owns a routine matches its events without a
+second call.
+
+`tui` agents send nothing: their only turn signal is the status classifier
+reading a spinner in the terminal title, and their message text would have
+to be parsed from each tool's transcript files.
+
+### The tap
+
+`src/runtime` cannot import domain, so `#runtime/agents` exposes
+`onAcpConversationEvent`, a single listener the composition root
+(`src/main/convergence.ts`) points at `sendWebhookEvent` in
+`#domain/webhooks`. The ACP driver fires it with each conversation's
+`turn-end` and `error` events (the notices included) and the identity it
+holds: `projectId`, `workspaceId`, `sessionId`, `conversationId` once the
+handshake has named the conversation, and a turn's excerpt. The sender
+looks the project's webhook up per event, so the only cost to a
+conversation whose project has none is following its excerpt.
+
+### The excerpt
+
+The excerpt is the turn's final agent message: the main thread's (no
+`thread`) last run of `agent` chunks after its last other content event
+(`user`, `thought`, `tool`, `plan`) or the start of a run the agent began
+by itself (`agent-turn`). Subagents' chunks and bookkeeping kinds
+(`usage`, `tool-output`, `commands` and the like) are skipped.
+
+The ACP driver follows it live (`TurnExcerpt` in `#runtime/agents`) from
+every line its connection sends and receives, and fixes it at the reply
+that ends a prompt's turn. It reads each message on its own and keeps only
+the message so far and whether the agent is running, so it costs every
+connection little. Reading the record instead would race the turn's end:
+the next queued prompt goes out within microtasks of it, and where the
+record is read over NFS its final chunks may not be visible yet. Reading
+only the stream also needs no read of the record per turn. A turn that
+ends with no agent text (a cancel, a refusal, a tool call last) sends no
+`excerpt`, and a connection that attached mid-message has only what it saw
+of it.
+
+## Delivery
+
+```
+POST <url>
+Content-Type: application/json
+X-Yaac-Event: turn.ended
+X-Yaac-Delivery: <id>
+X-Yaac-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<body>")>
+```
+
+A receiver verifies the signature over the raw body and rejects a `t` more
+than five minutes from its own clock, which bounds replays. In Python:
+
+```python
+hmac.compare_digest(v1, hmac.new(secret.encode(), f"{t}.{body}".encode(), "sha256").hexdigest())
+```
+
+Each attempt signs with a fresh `t`; `X-Yaac-Delivery` stays the same, so
+a receiver can drop a repeat.
+
+- **The secret** is 32 random bytes, generated by the server when the
+  webhook is first set or rotated, stored sealed with the server's secret
+  key like every other stored secret, and shown once, as 64 hex
+  characters. A receiver keys the HMAC with that 64-character string
+  itself, its ASCII bytes, and does not hex-decode it.
+- **One queue per project**, in memory and in order, holding at most 100
+  events behind the one being sent and dropping the oldest past that.
+- **Each attempt** times out after 10 s. A network error, a 5xx or a 429 is
+  retried, for three attempts in all, about 1 s and 5 s apart. Anything else
+  ends the event. Redirects are never followed, so a receiver cannot bounce
+  a signed request somewhere else.
+- **Deleting, changing the URL or rotating drops the queue** and abandons
+  the attempt or retry in flight (`onWebhookChanged`, wired to
+  `dropWebhookQueue`). An admin cutting a feed off expects nothing more to
+  go out, and an event signed under the old secret would fail to verify.
+- **Lost on restart, and on a dropped connection.** Events still queued when
+  the server stops are gone. A turn that ends while the server is
+  disconnected from acpd or restarting sends no `turn.ended`: closing a
+  conversation emits nothing, and reattaching finds the turn idle without
+  an edge. A receiver that must not miss a turn reconciles through the API.
+- **The last outcome** (time, and status or error) of the latest attempt
+  is kept in memory and answered as `lastDelivery` by
+  `GET /project/:projectId/webhook`. A change of target clears it.
+
+### URL rules
+
+- **`https`**, to any address. **`http`** only to a literal loopback address
+  (`127.0.0.0/8`, `::1`) or `localhost`.
+- **No userinfo** (`user:pass@`): the URL is shown to admins and appears in
+  delivery errors.
+- **Checked on the address dialed, at every attempt.** A name resolved
+  when the URL is set can resolve elsewhere later, and `fetch` resolves
+  names itself, so a check before calling it proves nothing. For an `http`
+  URL the sender resolves the host itself, refuses it if any address it
+  resolves to is outside loopback, and dials each checked address in turn
+  until one connects, as `fetch` falls back across address families. The
+  receiver sees the address as the request's `Host`. It does not hand
+  `fetch` a dispatcher with its own `lookup`: Node's bundled undici
+  rejects one from another undici major.
+
+### Reaching a private receiver
+
+- **Under `k8s`** a dial to a private address is dropped until the operator
+  opens it in the cluster's own policy (docs/workspace-egress.md "Opening an
+  internal destination").
+- **Certificates** are checked against Node's default CA bundle. A private
+  receiver needs a publicly trusted certificate (an ACME DNS challenge
+  issues one for a private host) or a loopback tunnel.
+
+## Where it lives
+
+- **Storage**: the `project_webhooks` table, one row per project, cascading
+  with it: `url`, `sealedSecret`, `createdAt`.
+- **`#domain/webhooks`**: `settings.ts` sets, rotates, removes and reads a
+  webhook with its authorization and URL rules; `delivery.ts` is the
+  sender (payload, signature, queue, retries, last outcome), and
+  `limits.ts` holds its bounds.
+- **Routes**: `GET /project/:projectId/webhook` (URL and last outcome),
+  `PUT` with `{ url?, rotateSecret? }` (answers the secret when it made
+  one), `DELETE`.

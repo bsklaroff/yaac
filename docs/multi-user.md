@@ -90,6 +90,10 @@ required reviewers rather than a branch.
   leaked token can be cut off without its owner, but makes none for
   another user; to anyone else another user's binding is not found. A
   binding cascades with its owner's row.
+- **Webhooks** (`project_webhooks`, docs/webhooks.md) belong to their
+  project, and so to its owner, who alone sets or rotates one, in person.
+  An admin may read and delete any project's, so a departed user's feed can
+  be cut off without them.
 
 ## Roles
 
