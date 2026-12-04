@@ -46,11 +46,20 @@ does a rerun (`prepareRerun` copies it, since a rerun of an untrusted run is
 just as untrusted). It never changes after creation: a workspace that needs
 `yaac-mama` is a new workspace.
 
-**The refusal is in `callingWorkspace`.** It already refuses a site's
-release; it refuses a `noMama` row the same way, with `FORBIDDEN` naming the
-reason. Both drivers' transports end there, and `callerOf` is left alone,
-so git to a hosted project's remote, which shares the mama listener, keeps
-working. Spare pods need nothing: the flag is on the row a claim writes.
+**The server refuses it in `callingWorkspace`.** It already refuses a
+site's release; it refuses a `noMama` row the same way, with `FORBIDDEN`
+naming the reason. Both drivers' transports end there, and `callerOf` is
+left alone, so git to a hosted project's remote, which shares the mama
+listener, keeps working. Spare pods need nothing: the flag is on the row a
+claim writes.
+
+**Under k8s the egress proxy refuses it too**, so a no-mama pod never opens
+a connection into the server process with a command, as a release never
+does (docs/public-sites.md "Cut off from the server"). The workspace's
+egress registration gets `noMama`, and `relayMamaRequest` answers 403 to
+`MAMA_PATH` for it. Unlike a release's, the refusal leaves
+`HOSTED_GIT_PATH` relayed, since the workspace has a checkout to push.
+Either check is enough alone.
 
 **It carries through everything that launches later.** A field beside
 `nonInteractive` in `queuedWorkspaceSettingsSchema`, `routineSettingsSchema`
@@ -69,21 +78,26 @@ mode. Token delegates use the same routes, which covers an integration
 starting a workspace per incoming message. Listings show the flag (a
 `no-mama` tag in `yaac-mama list`, the CLI list and the sidebar).
 
-**The binary and skills stay installed.** Under k8s they come from the
-helpers every pod of a server build mounts, spares included, and under
-containerless the builtin skills are linked per project
-(`reconcileSharedSkillRoots`), so hiding them per workspace would add
-mounts or copies for little. The workspace's environment gets
-`YAAC_NO_MAMA=1`, the `yaac-mama` script says it is unavailable without
-making a request, and the builtin skills that use it (`yaac-mama`,
+**The binary and skills stay installed, and the agent learns at its first
+call.** yaac adds nothing about `yaac-mama` to an agent's prompt: what an
+agent knows of it comes from the builtin skills its tool lists (`yaac-mama`,
 `push-pr`, `review-pr`, `spawn-pr-reviewers`, `sync-upstream`,
-`yaac-watch-prs`) say so up front.
+`yaac-watch-prs`) and from whatever the project's own `CLAUDE.md` or
+`AGENTS.md` says. Hiding the skills would not remove the project's text,
+and per workspace it is not possible anyway: under k8s they come from the
+helpers every pod of a server build mounts, spares included, and under
+containerless they are linked per project (`reconcileSharedSkillRoots`).
+So the workspace's environment gets `YAAC_NO_MAMA=1`, the `yaac-mama`
+script answers without making a request that this workspace was created
+without it, and the skills that use it say up front that it fails there.
+The prompt the person wrote is delivered unchanged.
 
 **What it costs the agent.** Every command goes, including `as-repo` (the
 only way to another repo's `GH_TOKEN` in a multi-repo workspace),
-`set-base`, and stopping itself. A no-mama workspace should usually have a
-timeout, since it cannot wind itself down; the create surfaces suggest one
-rather than require it.
+`set-base`, and stopping itself. Self-stop could be allowed, but all or
+nothing keeps one rule with no per-verb exceptions. A no-mama workspace
+should usually have a timeout, since it cannot wind itself down; the create
+surfaces suggest one rather than require it.
 
 ## Drivers
 
@@ -92,10 +106,12 @@ egress proxy's relay, and it holds no other credential for it.
 
 Under containerless it is not. The agent runs as the user and can run the
 `yaac` CLI as them in person, as for every delegate check there
-(docs/multi-user.md "Trust model"). The token is still minted, since the
+(docs/multi-user.md "Trust model"). The flag is still accepted there, so
+the interface is the same on both drivers; containerless is already
+understood to isolate less. The token is still minted, since the
 workspace's git to a hosted remote uses it. The flag still stops an agent
-that only follows the obvious path, and the docs, the CLI help and the
-webapp toggle say plainly that it is not a boundary there.
+that only follows the obvious path, and the docs say it is not a boundary
+there.
 
 ## What it does not do
 
@@ -103,14 +119,3 @@ It limits what the workspace does, not what others do to it. Other agents
 of the project and token delegates can still stop, restart, message it, or
 change its deadline. A deadline no agent can move is a separate feature (a
 person-set lock on it), not part of this.
-
-## Open questions
-
-- Refuse `noMama` on containerless with `NOT_SUPPORTED` instead, so nobody
-  mistakes it for a boundary? This plan allows it, since it still has some
-  value there and dev workspaces run containerless.
-- Should the egress proxy also refuse `yaac.internal` mama calls for a
-  no-mama pod, as it does for a release? One server check is enough; a
-  proxy check would be defense in depth at the cost of a registration field.
-- Should a no-mama workspace's agent be told in its first prompt, rather
-  than only through the skills and the script's message?
