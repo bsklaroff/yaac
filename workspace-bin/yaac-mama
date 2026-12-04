@@ -55,22 +55,22 @@
 #
 # A strict subset of the `yaac` CLI: see what this project is running or has
 # stopped, start another workspace, message a running one's agent, file
-# workspaces into named groups, and stop or restart one. Stopping is in reach
-# because it is reversible — the checkout and the conversation survive it —
-# and restarting a stopped workspace only undoes a stop, in a permission mode
-# no more permissive than the caller's, which also caps what a routine it
-# makes or edits launches. The things it deletes are a queued workspace,
-# which never ran, and a routine, whose schedule and run history go but
-# whose runs' workspaces stay. The settings it changes are the caller's own
-# base branch, a running workspace's deadline, which is a budget rather than
-# a boundary against the project's agents, a group's workspace limit, which
-# an orchestrator sets for the workers it queues there, and the project's
-# icon, which every viewer of the project sees and whose old picture is not
-# kept, but which, like a title, changes nothing that runs. It also writes the project's workflows and its
-# unpublished sites: what it writes runs with run secrets, or in front of a
-# published site's visitors, only once a person approves it, so those
-# launches wait for one (docs/workflows.md "Approvals"). The rest stays with
-# the user.
+# workspaces into named groups, and stop or restart one. Stopping is in
+# reach because it is reversible — the checkout and the conversation survive
+# it — and restarting a stopped workspace only undoes a stop, in a
+# permission mode no more permissive than the caller's, which also caps what
+# a routine it makes or edits launches. The things it deletes are a queued
+# workspace, which never ran, and a routine, whose schedule and run history
+# go but whose runs' workspaces stay. The settings it changes are the
+# caller's own base branch, a running workspace's deadline, which is a
+# budget rather than a boundary against the project's agents, a group's
+# workspace limit, which an orchestrator sets for the workers it queues
+# there, and the project's icon, which every viewer of the project sees and
+# whose old picture is not kept, but which, like a title, changes nothing
+# that runs. It also writes the project's workflows and its unpublished
+# sites: what it writes runs with run secrets, or in front of a published
+# site's visitors, only once a person approves it, so those launches wait
+# for one (docs/workflows.md "Approvals"). The rest stays with the user.
 # `as-repo` runs one command with `GH_TOKEN` set to another of this
 # workspace's repos' token, where the project lets that repo's be one.
 # `fetch` reads another workspace's branches into this
