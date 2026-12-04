@@ -547,6 +547,13 @@ yaac config                     Each setting prints given no value, and is
                                 Show or set after how many days the project's
                                 stopped workspaces are deleted (setting it asks
                                 for confirmation, so it needs a terminal)
+  webhook <project> [url]       Show where the project's chat agents' events
+                                are posted, signed, and the last delivery, or
+                                set the URL (owner only; https, or http to
+                                loopback); the first set prints the secret
+                                once (docs/webhooks.md)
+    --rotate-secret             Make a new secret, printing it once
+    --unset                     Remove the webhook
   scratch-dirs <project> [dirs...]
                                 Show or replace the dirs each workspace keeps
                                 off its checkout (docs/project-config.md)

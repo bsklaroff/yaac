@@ -227,6 +227,13 @@ export const ACP_ADAPTER_DIES = 'acp-adapter-dies'
 export const ENTER_PLAN_MODE = 'enter plan mode'
 
 /**
+ * Put in a prompt, makes the fake adapters answer with the text after it,
+ * streamed as `agent_message_chunk`s of a few characters each, as a real
+ * agent's reply arrives, before ending the turn.
+ */
+export const REPLY_WITH = 'fake-reply: '
+
+/**
  * A fake ACP adapter: line-delimited JSON-RPC on stdio that answers the
  * handshake and little else. Its session id names the tool, and it reports
  * its `cwd` to show acpd spawned it in the checkout. As claude, a prompt
@@ -260,6 +267,17 @@ process.stdin.on('data', (chunk) => {
         cwd: process.cwd(),
         ...${JSON.stringify(sessionModesReply(tool))},
       })
+    } else if (msg.method === 'session/prompt'
+      && msg.params.prompt.some((b) => b.text?.includes('${REPLY_WITH}'))) {
+      const said = msg.params.prompt.map((b) => b.text ?? '').join('\\n')
+      const text = said.slice(said.indexOf('${REPLY_WITH}') + ${REPLY_WITH.length})
+      for (let i = 0; i < text.length; i += 7) {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: {
+          sessionId: msg.params.sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: text.slice(i, i + 7) } },
+        } }) + '\\n')
+      }
+      reply(msg.id, { stopReason: 'end_turn' })
     } else if (msg.method === 'session/prompt' && /enter \\w+ mode/.test(JSON.stringify(msg.params))) {
       process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: {
         sessionId: msg.params.sessionId,

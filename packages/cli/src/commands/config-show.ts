@@ -1,19 +1,29 @@
+import { ServerError } from '@yaac/shared/errors'
 import { api, resolveProject } from '#commands/api'
 import { formatCacheVolumes, formatPortForwards, onOff } from '#commands/config-launch-settings'
 
 /**
  * `yaac config show <project>`: every setting of a project, one per line,
  * each named as the `yaac config` command that changes it. Settings a
- * containerless server lacks are left out there.
+ * containerless server lacks are left out there, and so is the webhook
+ * for a caller who neither owns the project nor is an admin, since only
+ * they may read it.
  */
 export async function configShow(project: string): Promise<void> {
   const p = await resolveProject(project)
   const projectId = p.id
-  const [{ driver }, { vars }, { secrets: runSecrets }, workflows] = await Promise.all([
+  const [{ driver }, { vars }, { secrets: runSecrets }, workflows, webhook] = await Promise.all([
     api.health.$get(),
     api.project[':projectId'].env.$get({ param: { projectId } }),
     api.project[':projectId']['run-secrets'].$get({ param: { projectId } }),
     api.workflow.list.$get({ query: { project: projectId } }),
+    api.project[':projectId'].webhook.$get({ param: { projectId } }).then(
+      (r) => r.webhook,
+      (err: unknown) => {
+        if (err instanceof ServerError && err.code === 'FORBIDDEN') return undefined
+        throw err
+      },
+    ),
   ])
   const k8s = driver === 'k8s'
   const [allowlist, images] = k8s
@@ -48,6 +58,7 @@ export async function configShow(project: string): Promise<void> {
     ['scratch-dirs', `${list(p.scratchDirs.dirs.map((d) => d.path))} (${String(p.scratchDirs.sizeGiB)} GiB together)`],
     ['kept-ignored-paths', list(p.keptIgnoredPaths ?? [])],
     ['init-workflows', list(workflows.filter((w) => w.init).map((w) => (w.repos.length > 0 ? `${w.name} (${w.repos.join(', ')})` : w.name)))],
+    webhook !== undefined && ['webhook', webhook?.url ?? 'none'],
     ['workspace-auto-delete', p.stoppedWorkspaceRetentionDays === undefined ? 'off' : `${p.stoppedWorkspaceRetentionDays} days`],
     k8s && ['cache-volumes', formatCacheVolumes(p.cacheVolumes)],
     k8s && ['npm-cache', onOff(p.npmCache)],

@@ -211,3 +211,6 @@ a receiver can drop a repeat.
 - **Routes**: `GET /project/:projectId/webhook` (URL and last outcome),
   `PUT` with `{ url?, rotateSecret? }` (answers the secret when it made
   one), `DELETE`.
+- **CLI**: `yaac config webhook <project> [url] [--rotate-secret]
+  [--unset]` shows, sets, rotates and removes it, printing a new secret
+  once; `yaac config show` lists the URL.
