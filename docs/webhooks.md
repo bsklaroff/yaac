@@ -122,14 +122,14 @@ by itself (`agent-turn`). Subagents' chunks and bookkeeping kinds
 The ACP driver follows it live (`TurnExcerpt` in `#runtime/agents`) from
 every line its connection sends and receives, and fixes it at the reply
 that ends a prompt's turn. It reads each message on its own and keeps only
-the message so far, the session's id and whether the agent is running, so
-it costs every connection little. Reading the
-record instead would race the turn's end: the next queued prompt goes out
-within microtasks of it, and where the record is read over NFS its final
-chunks may not be visible yet. Reading only the stream also needs no read
-of the record per turn. A turn that ends with no agent text (a
-cancel, a refusal, a tool call last) sends no `excerpt`, and a connection
-that attached mid-message has only what it saw of it.
+the message so far and whether the agent is running, so it costs every
+connection little. Reading the record instead would race the turn's end:
+the next queued prompt goes out within microtasks of it, and where the
+record is read over NFS its final chunks may not be visible yet. Reading
+only the stream also needs no read of the record per turn. A turn that
+ends with no agent text (a cancel, a refusal, a tool call last) sends no
+`excerpt`, and a connection that attached mid-message has only what it saw
+of it.
 
 ## Delivery
 
@@ -186,9 +186,10 @@ a receiver can drop a repeat.
   names itself, so a check before calling it proves nothing. For an `http`
   URL the sender resolves the host itself, refuses it if any address it
   resolves to is outside loopback, and dials each checked address in turn
-  until one connects, as `fetch` falls back across address families. The receiver sees the address as the request's
-  `Host`. It does not hand `fetch` a dispatcher with its own `lookup`:
-  Node's bundled undici rejects one from another undici major.
+  until one connects, as `fetch` falls back across address families. The
+  receiver sees the address as the request's `Host`. It does not hand
+  `fetch` a dispatcher with its own `lookup`: Node's bundled undici
+  rejects one from another undici major.
 
 ### Reaching a private receiver
 

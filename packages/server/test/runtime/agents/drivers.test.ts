@@ -3462,4 +3462,26 @@ describe('onAcpConversationEvent', () => {
     await vi.waitFor(() => expect(tapped).toHaveLength(5))
     expect(tapped[4]).toEqual({ ...conversation, event: { type: 'turn-end', stopReason: 'end_turn' }, excerpt: 'The build passed.' })
   })
+
+  it('knows a reattached conversation from its subagents before anything is sent on it', async () => {
+    const tapped: AcpConversationEvent[] = []
+    onAcpConversationEvent((e) => tapped.push(e))
+    const { stream } = await attachedUnder('bypass', 'acp-live')
+    const sdk = (state: string): string => `${JSON.stringify({
+      jsonrpc: '2.0', method: '_claude/sdkMessage',
+      params: { sessionId: 'acp-live', message: { type: 'system', subtype: 'session_state_changed', state } },
+    })}\n`
+    const say = (sessionId: string, text: string): string => `${JSON.stringify({
+      jsonrpc: '2.0', method: 'session/update',
+      params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } },
+    })}\n`
+    stream.feed(sdk('running'))
+    stream.feed(say('acp-live', 'Woke up and checked the build.'))
+    stream.feed(say('acp-sub', ' a subagent on its own session'))
+    stream.feed(sdk('idle'))
+    await vi.waitFor(() => expect(tapped.some((e) => e.event.type === 'turn-end')).toBe(true))
+    expect(tapped.find((e) => e.event.type === 'turn-end')).toMatchObject({
+      conversationId: 'acp-live', excerpt: 'Woke up and checked the build.',
+    })
+  })
 })

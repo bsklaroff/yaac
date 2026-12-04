@@ -33,8 +33,6 @@ export class TurnExcerpt {
   /** The main thread's agent text since its last other content, kept to a
    *  little past what the excerpt takes. */
   private message = ''
-  /** The conversation's own session, from the prompts sent on it. */
-  private sessionId: string | undefined
   /** Whether the agent last reported itself running. */
   private running = false
   /** Ids of the prompts sent and not yet answered. */
@@ -46,6 +44,10 @@ export class TurnExcerpt {
    */
   private atReply: string | undefined
 
+  /** `sessionId` answers the conversation's own session once known, so a
+   *  subagent's session can be told apart. */
+  constructor(private readonly sessionId: () => string | undefined) {}
+
   /** A line this connection wrote, which is always whole. */
   sent(data: string): void {
     for (const line of data.split('\n')) {
@@ -55,7 +57,6 @@ export class TurnExcerpt {
       // A message to the agent ends what it was saying.
       this.message = ''
       if (msg.method !== ACP.sessionPrompt) continue
-      this.sessionId = asString(asRecord(msg.params)?.sessionId) ?? this.sessionId
       this.atReply = undefined
       if (typeof msg.id === 'string' || typeof msg.id === 'number') this.prompts.add(msg.id)
     }
@@ -88,7 +89,7 @@ export class TurnExcerpt {
     }
     // A subagent's session, or a claude subagent's update in this one,
     // says nothing of the main thread.
-    if (fromOtherSession(msg.params, this.sessionId)) return
+    if (fromOtherSession(msg.params, this.sessionId())) return
     const running = agentRunningReport(msg.method, msg.params)
     if (running !== undefined) {
       // A run the agent starts by itself is a new message.

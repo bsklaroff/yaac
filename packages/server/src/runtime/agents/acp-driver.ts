@@ -402,8 +402,8 @@ class AcpConnection extends ControlModeConnection {
     const entry: Attached = { handle, tool, session, posture: session.permissionMode, panePid: pane.pid, child }
     const panePid = pane.pid !== '' ? { panePid: pane.pid } : {}
     this.attached.set(handle, entry)
+    const excerpt = new TurnExcerpt(() => entry.conversationId)
     const profile = acpAdapterFor(tool)
-    const excerpt = new TurnExcerpt()
     // Messages the previous connection to this conversation still had queued.
     const queue = resumeSessionId === undefined
       ? []
