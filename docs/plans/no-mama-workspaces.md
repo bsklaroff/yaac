@@ -1,7 +1,8 @@
 # No-mama workspaces
 
 A workspace created with `noMama` may not call `yaac-mama`, reaches only its
-own repos with git, and under k8s writes nothing its siblings read. It is
+own repos with git, and under k8s writes nothing its siblings read but its
+repos' branches and a volume it was given (see "What `noMama` leaves"). It is
 for an agent that reads untrusted input (a PR comment, an issue, a webhook
 payload, a web page), so a prompt injection there cannot reach the rest of
 the project as its owner's delegate, or plant something a workspace that
@@ -60,8 +61,16 @@ What `noMama` leaves, and what bounds each:
   model"). These are bounded by making the repo read-only, by branch
   protection, by approving no branch the project's agents can push, and by
   binding an OIDC identity to a GitHub `environment` rather than a branch.
+- **A project volume it was given.** A volume (docs/workspace-volumes.md)
+  is the project's, later workspaces mount it, and a restart reattaches the
+  one a workspace last held. Attaching one to a no-mama workspace is an
+  explicit choice, by a person or by a delegate that could write the volume
+  itself; it is bounded by not giving one, or giving one kept for untrusted
+  work.
 - **Its egress allowlist**, bounded by the project's egress rules.
-- **Its compute until its deadline** (see "Timeouts").
+- **Its compute while it runs**, bounded by group workspace limits and the
+  per-delegate launch cap. Its deadline is housekeeping, not a bound (see
+  "Timeouts").
 - **A yaac token, if someone puts one in the workspace's environment.** The
   token listener is reachable through the proxy; nothing stops a token
   someone hands the workspace.
@@ -94,12 +103,14 @@ egress registration gets `noMama`, and `relayMamaRequest` answers 403 to
 `HOSTED_GIT_PATH` relayed, since the workspace has a checkout to push.
 Either check is enough alone.
 
-**Git reach is the workspace's own repos.** A no-mama workspace's egress
-registration names its repos, and the proxy's `httpsGrants` and
-`ghTokenSwap` serve only those, so a request under another linked repo's
+**Git reach is the workspace's own repos and their upstreams, read-only.**
+A no-mama workspace's egress registration names its repos, and the proxy's
+`httpsGrants` and `ghTokenSwap` serve only those and, for a fork, its
+upstream with the read-only grant it has today (docs/repo-forks.md "What a
+workspace can reach"), so a fork can still catch up. So a request under another linked repo's
 path leaves without a credential and a placeholder for another repo is not
-swapped. `serveHostedRepo` checks the calling workspace's repos rather than
-the project's for a no-mama row. Under containerless the workspace's
+swapped. `serveHostedRepo` checks the calling workspace's repos (and their
+`forkOf` upstreams) rather than the project's for a no-mama row. Under containerless the workspace's
 gitconfig already carries only its own repos' credentials, and the hosted
 check covers hosted remotes.
 
@@ -160,22 +171,26 @@ nothing keeps one rule with no per-verb exceptions.
 
 ## Timeouts
 
-A no-mama workspace cannot stop itself, so a delegate's create or queue of
-one without `--timeout` gets a default of one hour. A routine's runs keep
+The deadline is housekeeping, not part of the boundary: a no-mama
+workspace cannot wind itself down, so a delegate's create or queue of one
+without `--timeout` gets a default of one hour. A routine's runs keep
 their own default, stopping at the next tick. A person's create is not
 defaulted.
 
 Any delegate of the project may still extend or clear its deadline once
 `/workspace/timeout` is delegate-level (docs/routines.md "Timeouts"), and a
 delegate's restart without `--timeout` gives it the same length again. That
-is accepted: the deadline is a budget, and `noMama` limits what the
-workspace does, not what others do to it.
+is accepted because nothing in this plan relies on the deadline to bound
+what the workspace reaches, and `noMama` limits what the workspace does,
+not what others do to it. A deadline no agent can move is a separate
+feature (a person-set lock), not part of this.
 
 ## Drivers
 
 Under k8s this is a boundary: a pod reaches the server only through the
 egress proxy's relay and holds no other credential for it, its git reaches
-only its own repos, and it writes nothing shared.
+only its own repos, and it writes nothing shared but those repos' branches
+and a volume it was given (see "What `noMama` leaves").
 
 Under containerless it is not. The agent runs as the user and can run the
 `yaac` CLI as them in person, as for every delegate check there
