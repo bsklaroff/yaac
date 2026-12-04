@@ -150,23 +150,31 @@ export function onAcpConversationEvent(fn: (event: AcpConversationEvent) => void
  * Wrap a streamd `ctrl` stream as the JSON-RPC peer's transport. `ctrl`
  * carries newline-delimited JSON with no framing of its own. `excerpt`
  * follows every line in both directions, each received line as soon as
- * the peer has taken it.
+ * the peer has taken it; a fault there is logged and never reaches the
+ * stream.
  */
 function ctrlTransport(child: StreamChild, excerpt: TurnExcerpt): JsonRpcTransport {
+  const follow = (step: () => void): void => {
+    try {
+      step()
+    } catch (err) {
+      serverLog(`[server] acp-driver: the turn excerpt could not follow a line: ${String(err)}`)
+    }
+  }
   // Chunks split on TCP boundaries, possibly mid-character. Decoding each
   // chunk alone would silently corrupt multi-byte characters inside JSON
   // strings; StringDecoder holds the incomplete tail.
   const decoder = new StringDecoder('utf8')
   return {
     write: (data) => {
-      excerpt.sent(data)
+      follow(() => excerpt.sent(data))
       child.stdin?.write(data)
     },
     onData: (cb) => child.stdout?.on('data', (chunk) => {
       const text = typeof chunk === 'string' ? chunk : decoder.write(chunk)
       for (const piece of text.split(/(?<=\n)/)) {
         cb(piece)
-        excerpt.received(piece)
+        follow(() => excerpt.received(piece))
       }
     }),
     onClose: (cb) => {

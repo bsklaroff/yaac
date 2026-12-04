@@ -8,28 +8,35 @@
  * yet show the final chunks where it is read over NFS, and is costly to
  * read from the start. The stream is in order, so what came before a
  * turn's end is exactly that turn's.
+ *
+ * It reads each message on its own and keeps no conversation state beyond
+ * the message so far, so following every connection costs little.
  */
 
-import { RecordProjection } from './acp-log'
-import { ACP } from './acp-protocol'
-import type { AcpEvent } from '@yaac/shared/acp'
+import { ACP, agentRunningReport, fromOtherSession, translateSessionUpdate } from './acp-protocol'
+import { asRecord, asString } from '#lib/narrow'
 
 /** How much of the message is kept, in code points. */
 const TURN_EXCERPT_CHARS = 500
 
-/** Content kinds that end the agent's message before them, and the start
- *  of a run the agent began by itself. */
-const MESSAGE_BREAKS = new Set<AcpEvent['type']>(['user', 'thought', 'tool', 'plan', 'agent-turn'])
+/** Updates that end the agent's message before them: the user's, a
+ *  thought, a tool call and a plan. */
+const MESSAGE_BREAKS = new Set([
+  'user_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan',
+])
 
 /** An unfinished line longer than this is skipped. */
 const MAX_LINE_CHARS = 32 * 1024 * 1024
 
 export class TurnExcerpt {
-  private readonly projection = new RecordProjection()
   private residual = ''
   /** The main thread's agent text since its last other content, kept to a
    *  little past what the excerpt takes. */
   private message = ''
+  /** The conversation's own session, from the prompts sent on it. */
+  private sessionId: string | undefined
+  /** Whether the agent last reported itself running. */
+  private running = false
   /** Ids of the prompts sent and not yet answered. */
   private readonly prompts = new Set<string | number>()
   /**
@@ -41,7 +48,17 @@ export class TurnExcerpt {
 
   /** A line this connection wrote, which is always whole. */
   sent(data: string): void {
-    for (const line of data.split('\n')) if (line !== '') this.line(line, 'sent')
+    for (const line of data.split('\n')) {
+      const msg = parse(line)
+      if (msg === undefined) continue
+      if (msg.method !== ACP.sessionPrompt && msg.method !== ACP.sessionSteer) continue
+      // A message to the agent ends what it was saying.
+      this.message = ''
+      if (msg.method !== ACP.sessionPrompt) continue
+      this.sessionId = asString(asRecord(msg.params)?.sessionId) ?? this.sessionId
+      this.atReply = undefined
+      if (typeof msg.id === 'string' || typeof msg.id === 'number') this.prompts.add(msg.id)
+    }
   }
 
   /** Data as it was received, in pieces of any size. */
@@ -49,7 +66,10 @@ export class TurnExcerpt {
     const lines = (this.residual + chunk).split('\n')
     const rest = lines.pop() ?? ''
     this.residual = rest.length > MAX_LINE_CHARS ? '' : rest
-    for (const line of lines) if (line !== '') this.line(line, 'received')
+    for (const line of lines) {
+      const msg = parse(line)
+      if (msg !== undefined) this.receive(msg)
+    }
   }
 
   /** The excerpt of the turn that just ended, undefined when it ended on
@@ -59,33 +79,46 @@ export class TurnExcerpt {
     return text === '' ? undefined : [...text].slice(0, TURN_EXCERPT_CHARS).join('')
   }
 
-  private line(line: string, direction: 'sent' | 'received'): void {
-    let msg: { id?: unknown; method?: unknown } | undefined
-    try {
-      msg = JSON.parse(line) as typeof msg
-    } catch {
+  private receive(msg: Record<string, unknown>): void {
+    if (msg.method === undefined) {
+      if ((typeof msg.id === 'string' || typeof msg.id === 'number') && this.prompts.delete(msg.id)) {
+        this.atReply = this.message
+      }
       return
     }
-    const id = typeof msg?.id === 'string' || typeof msg?.id === 'number' ? msg.id : undefined
-    if (direction === 'sent' && msg?.method === ACP.sessionPrompt && id !== undefined) {
-      this.prompts.add(id)
-      this.atReply = undefined
+    // A subagent's session, or a claude subagent's update in this one,
+    // says nothing of the main thread.
+    if (fromOtherSession(msg.params, this.sessionId)) return
+    const running = agentRunningReport(msg.method, msg.params)
+    if (running !== undefined) {
+      // A run the agent starts by itself is a new message.
+      if (running && !this.running) {
+        this.message = ''
+        this.atReply = undefined
+      }
+      this.running = running
     }
-    for (const e of this.projection.line(line)) this.follow(e)
-    if (direction === 'received' && msg?.method === undefined && id !== undefined && this.prompts.delete(id)) {
-      this.atReply = this.message
-    }
-  }
-
-  private follow(e: AcpEvent): void {
-    if ('thread' in e && e.thread !== undefined) return
-    if (e.type === 'agent') {
-      for (const c of e.content) {
+    if (msg.method !== ACP.sessionUpdate) return
+    const update = asRecord(asRecord(msg.params)?.update)
+    if (asString(asRecord(asRecord(update?._meta)?.claudeCode)?.parentToolUseId) !== undefined) return
+    const kind = asString(update?.sessionUpdate)
+    if (kind === 'agent_message_chunk') {
+      const translated = translateSessionUpdate(msg.params)
+      if (translated?.kind !== 'event' || translated.event.type !== 'agent') return
+      for (const c of translated.event.content) {
         if (c.type === 'text' && this.message.length < TURN_EXCERPT_CHARS * 4) this.message += c.text
       }
-    } else if (MESSAGE_BREAKS.has(e.type)) {
+    } else if (kind !== undefined && MESSAGE_BREAKS.has(kind)) {
       this.message = ''
-      if (e.type === 'agent-turn') this.atReply = undefined
     }
+  }
+}
+
+function parse(line: string): Record<string, unknown> | undefined {
+  if (line.trim() === '') return undefined
+  try {
+    return asRecord(JSON.parse(line))
+  } catch {
+    return undefined
   }
 }

@@ -3420,9 +3420,13 @@ describe('onAcpConversationEvent', () => {
     stream.feed(say('a subagent thinking aloud', 'toolu_sub'))
     stream.feed(say('it passes now', undefined, 'agent_thought_chunk'))
     stream.feed(say('Fixed: '))
-    // A subagent still talking, and bookkeeping, between the final
-    // message's chunks, neither of which breaks it.
+    // A subagent still talking, in this session or its own, and
+    // bookkeeping, between the final message's chunks, none of which
+    // breaks it.
     stream.feed(say('the subagent again', 'toolu_sub'))
+    stream.feed(line({ jsonrpc: '2.0', method: 'session/update', params: {
+      sessionId: 'acp-sub', update: { sessionUpdate: 'tool_call', toolCallId: 'sub-call', title: 'grep', kind: 'search', status: 'completed' },
+    } }))
     stream.feed(update({ sessionUpdate: 'usage_update', used: 100, size: 1000 }))
     stream.feed(say('é'.repeat(600)))
     // A follow-up waits for the turn's end, then goes out at once.
