@@ -3484,4 +3484,38 @@ describe('onAcpConversationEvent', () => {
       conversationId: 'acp-live', excerpt: 'Woke up and checked the build.',
     })
   })
+
+  // The order a real claude turn waiting on a background subagent records.
+  it('starts a new message at a run claude begins while still running, as a background subagent ends', async () => {
+    const tapped: AcpConversationEvent[] = []
+    onAcpConversationEvent((e) => tapped.push(e))
+    const { stream } = await attachedUnder('bypass', 'acp-live')
+    const line = (msg: unknown): string => `${JSON.stringify(msg)}\n`
+    const sdk = (message: Record<string, unknown>): string => line({
+      jsonrpc: '2.0', method: '_claude/sdkMessage', params: { sessionId: 'acp-live', message: { type: 'system', ...message } },
+    })
+    const update = (u: Record<string, unknown>): string => line({
+      jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'acp-live', update: u },
+    })
+    const say = (text: string): string => update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
+    const runEnd = (kind: string): string => update({ sessionUpdate: 'usage_update', used: 1, size: 10, _meta: { '_claude/origin': { kind } } })
+    await agentDriver('acp').deliverPrompt(session, 'claude', 'ask a subagent', { tool: 'claude', conversationId: 'acp-live' })
+    await vi.waitFor(() => expect(stream.sent().some((m) => m.method === 'session/prompt')).toBe(true))
+    const prompt = stream.sent().find((m) => m.method === 'session/prompt')!
+    stream.feed(sdk({ subtype: 'session_state_changed', state: 'running' }))
+    stream.feed(say('The subagent is still running; I will summarize when it ends.'))
+    stream.feed(runEnd('human'))
+    stream.feed(update({
+      sessionUpdate: 'tool_call', toolCallId: 'toolu_read', title: 'Read README', kind: 'read', status: 'completed',
+      _meta: { claudeCode: { toolName: 'Read', parentToolUseId: 'toolu_sub' } },
+    }))
+    stream.feed(sdk({ subtype: 'task_notification', task_id: 't1', tool_use_id: 'toolu_sub', status: 'completed' }))
+    stream.feed(update({ sessionUpdate: 'usage_update', used: 2, size: 10 }))
+    stream.feed(say('Summary: the first line is "Hello World!"'))
+    stream.feed(runEnd('task-notification'))
+    stream.feed(line({ jsonrpc: '2.0', id: prompt.id, result: { stopReason: 'end_turn' } }))
+    stream.feed(sdk({ subtype: 'session_state_changed', state: 'idle' }))
+    await vi.waitFor(() => expect(tapped.some((e) => e.event.type === 'turn-end')).toBe(true))
+    expect(tapped.find((e) => e.event.type === 'turn-end')?.excerpt).toBe('Summary: the first line is "Hello World!"')
+  })
 })

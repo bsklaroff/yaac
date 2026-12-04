@@ -9,8 +9,8 @@
  * read from the start. The stream is in order, so what came before a
  * turn's end is exactly that turn's.
  *
- * It reads each message on its own and keeps no conversation state beyond
- * the message so far, so following every connection costs little.
+ * It reads each message on its own and keeps only the message so far and
+ * a few flags, so following every connection costs little.
  */
 
 import { ACP, agentRunningReport, fromOtherSession, translateSessionUpdate } from './acp-protocol'
@@ -25,6 +25,9 @@ const MESSAGE_BREAKS = new Set([
   'user_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan',
 ])
 
+/** Updates only a run's own output starts with; see `runEnded`. */
+const RUN_STARTS = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'plan'])
+
 /** An unfinished line longer than this is skipped. */
 const MAX_LINE_CHARS = 32 * 1024 * 1024
 
@@ -35,6 +38,18 @@ export class TurnExcerpt {
   private message = ''
   /** Whether the agent last reported itself running. */
   private running = false
+  /**
+   * claude closes each run with a `usage_update` naming its origin, and
+   * may begin another (a background subagent finishing) while it still
+   * reports itself running; that run's first output starts a new message,
+   * as `AcpProjection` reads it.
+   */
+  private runEnded = false
+  /** A steer the agent took into the running turn, whose run end is not
+   *  the turn's. */
+  private steered = false
+  /** Ids of the steers sent and not yet answered. */
+  private readonly steers = new Set<string | number>()
   /** Ids of the prompts sent and not yet answered. */
   private readonly prompts = new Set<string | number>()
   /**
@@ -56,9 +71,14 @@ export class TurnExcerpt {
       if (msg.method !== ACP.sessionPrompt && msg.method !== ACP.sessionSteer) continue
       // A message to the agent ends what it was saying.
       this.message = ''
-      if (msg.method !== ACP.sessionPrompt) continue
+      const id = typeof msg.id === 'string' || typeof msg.id === 'number' ? msg.id : undefined
+      if (msg.method === ACP.sessionSteer) {
+        if (id !== undefined) this.steers.add(id)
+        continue
+      }
       this.atReply = undefined
-      if (typeof msg.id === 'string' || typeof msg.id === 'number') this.prompts.add(msg.id)
+      this.runEnded = false
+      if (id !== undefined) this.prompts.add(id)
     }
   }
 
@@ -82,9 +102,9 @@ export class TurnExcerpt {
 
   private receive(msg: Record<string, unknown>): void {
     if (msg.method === undefined) {
-      if ((typeof msg.id === 'string' || typeof msg.id === 'number') && this.prompts.delete(msg.id)) {
-        this.atReply = this.message
-      }
+      if (typeof msg.id !== 'string' && typeof msg.id !== 'number') return
+      if (this.prompts.delete(msg.id)) this.atReply = this.message
+      if (this.steers.delete(msg.id) && asRecord(msg.result)?.outcome === 'injected') this.steered = true
       return
     }
     // A subagent's session, or a claude subagent's update in this one,
@@ -93,16 +113,19 @@ export class TurnExcerpt {
     const running = agentRunningReport(msg.method, msg.params)
     if (running !== undefined) {
       // A run the agent starts by itself is a new message.
-      if (running && !this.running) {
-        this.message = ''
-        this.atReply = undefined
-      }
+      if (running && !this.running) this.newRun()
       this.running = running
     }
     if (msg.method !== ACP.sessionUpdate) return
     const update = asRecord(asRecord(msg.params)?.update)
     if (asString(asRecord(asRecord(update?._meta)?.claudeCode)?.parentToolUseId) !== undefined) return
     const kind = asString(update?.sessionUpdate)
+    if (kind === 'usage_update' && asRecord(asRecord(update?._meta)?.['_claude/origin'])?.kind !== undefined) {
+      if (this.steered) this.steered = false
+      else this.runEnded = true
+      return
+    }
+    if (kind !== undefined && RUN_STARTS.has(kind) && this.runEnded && this.running) this.newRun()
     if (kind === 'agent_message_chunk') {
       const translated = translateSessionUpdate(msg.params)
       if (translated?.kind !== 'event' || translated.event.type !== 'agent') return
@@ -112,6 +135,13 @@ export class TurnExcerpt {
     } else if (kind !== undefined && MESSAGE_BREAKS.has(kind)) {
       this.message = ''
     }
+  }
+
+  /** A run the agent starts by itself is a new message. */
+  private newRun(): void {
+    this.message = ''
+    this.atReply = undefined
+    this.runEnded = false
   }
 }
 
