@@ -282,9 +282,10 @@ pass — the server resolves who is calling and answers for that project only.
   - **`--timeout`**: stop the new workspace this long after it starts —
     whole minutes or more, like `45m`, `2h` or `1h30m`. The server checks
     every minute, so it stops up to a minute late. Its checkout is kept and
-    what is queued after it starts, as for any stop. A sibling that might
-    run away is a good candidate. `edit-queued` and `restart` also take
-    `--timeout none`, for no timeout at all.
+    what is queued after it starts, as for any stop. It budgets the work's
+    time; it does not contain an agent, which can move its own deadline
+    with `timeout`. `edit-queued` and `restart` also take `--timeout none`,
+    for no timeout at all.
 
 - **`queue --parent-workspace <id> "<prompt>"`** — save a workspace to start
   **when a workspace stops**. Prints the queued workspace's id.

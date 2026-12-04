@@ -1840,7 +1840,8 @@ describe('runMamaCommand', () => {
         .toMatchObject({ ok: false, error: expect.stringContaining("is a site's release") as string })
 
       await recordWorkspaceCreated({ projectId: OTHER, workspaceId: 'foreign-workspace' })
-      expect((await run('timeout', '1h', { workspace: 'foreign-workspace' })).ok).toBe(false)
+      expect(await run('timeout', '1h', { workspace: 'foreign-workspace' }))
+        .toMatchObject({ ok: false, error: expect.stringContaining('may read and act only in its own project') as string })
       expect((await getWorkspaceRow(OTHER, 'foreign-workspace'))?.deadline).toBeUndefined()
       expect(await deadlineOf('caller-workspace')).toBe(NOW + 10 * 60_000)
     })
