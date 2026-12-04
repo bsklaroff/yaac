@@ -960,6 +960,17 @@ describe.skipIf(!CAN_RUN)('containerless workspaces (real CLI + real server, no 
     expect(unknown.out).toContain("no workspace 'C:\\new\\temp'")
   })
 
+  it('moves its own deadline through yaac-mama timeout, and clears it by id', async () => {
+    const set = await runMama('timeout', '2h')
+    expect(set.code, set.out).toBe(0)
+    expect(set.out).toMatch(new RegExp(`^${workspaceId.slice(0, 8)} stops at .+ \\(in (1h 59m|2h)\\)\\.$`, 'm'))
+    expect((await listWorkspaces()).find((w) => w.workspaceId === workspaceId)?.deadline).toBeDefined()
+    const cleared = await runMama('timeout', workspaceId.slice(0, 8), 'none')
+    expect(cleared.code, cleared.out).toBe(0)
+    expect(cleared.out).toContain('has no timeout now')
+    expect((await listWorkspaces()).find((w) => w.workspaceId === workspaceId)?.deadline).toBeUndefined()
+  })
+
   it('makes a group and files itself into it, without a proxy anywhere', async () => {
     const made = await runMama('group', 'create', 'nightly')
     expect(made.code).toBe(0)

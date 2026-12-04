@@ -45,6 +45,7 @@ yaac-mama stop [<workspace>]                        # omit the workspace to stop
 yaac-mama stop --agent [<agent>]                    # stop one agent; omit it to stop yourself
 yaac-mama restart [--timeout D] <workspace>         # a stopped one, resumed
 yaac-mama restart --no-volume [--timeout D] <workspace>  # resumed without the volume it held
+yaac-mama timeout [<workspace>] <D|none>            # a running one's deadline, from now; omit the workspace for yours
 yaac-mama rerun [--interactive] [--wait] <workspace>  # a non-interactive one, again at its commit
 yaac-mama status <workspace> [<step>]               # how it, or one of its steps, stands
 yaac-mama logs <workspace>                          # its steps: state, exit code, needs, log size
@@ -112,8 +113,8 @@ pass — the server resolves who is calling and answers for that project only.
   - A **STOPS** column shows when the server will stop a workspace that has a
     timeout, in the user's yaac time zone, including your own row:
     `yaac-mama list "$YAAC_WORKSPACE_ID"` is how you find your own deadline.
-    Leave time to commit and push before it. You cannot extend it, a
-    sibling's included: ask the user if you need longer.
+    Leave time to commit and push before it. `timeout` can move it, yours
+    or a sibling's; extend one only when the user's task needs it.
   - A queued workspace with a start time is listed under an `at <time>:`
     heading; stopped ones that ran out of time say `timed out`.
   - A **COMMIT** column shows the commit a workspace made at one is pinned
@@ -518,6 +519,14 @@ pass — the server resolves who is calling and answers for that project only.
     for one whose volume another running workspace holds (`--no-volume`
     restarts it without). A launch that fails after the reply is shown to the user in the webapp, not
     to you; if `list` never shows it running, tell the user.
+
+- **`timeout [<workspace>] <duration|none>`** — give a **running** workspace
+  a new deadline this long from now (`45m`, `2h`, `1h30m`), replacing any it
+  had, or `none` for no timeout at all. Omit the workspace to set your own.
+  Prints the new deadline. A timeout is the user's budget for the work, so
+  extend one only when the user's task needs the time, not to outlast a
+  limit they chose. Refused for a stopped workspace (`restart --timeout`
+  instead) and for a site's release.
 
 - **`group create "<name>"`** — make an empty group. Idempotent: naming one
   that already exists just resolves to it, so you never need to check first.

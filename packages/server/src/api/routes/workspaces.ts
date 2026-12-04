@@ -295,7 +295,8 @@ export const workspaceApp = new Hono<IdentityEnv>()
     },
   )
   // Give a running workspace a timeout counted from now, or clear it with
-  // null (docs/routines.md "Timeouts"). No `yaac-mama` verb reaches it.
+  // null (docs/routines.md "Timeouts"), for the user and for delegates
+  // (`yaac-mama timeout`) alike.
   .post(
     '/timeout',
     zv('json', z.object({

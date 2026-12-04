@@ -145,6 +145,7 @@ const COMMAND_ARGS: Record<MamaCommand, readonly string[]> = {
   'icon-remove': [],
   stop: ['workspace', 'agent'],
   restart: ['workspace', 'timeout', 'no-volume'],
+  timeout: ['workspace'],
   'group-create': [],
   'group-move': ['workspace'],
   'group-set-limit': ['limit'],
@@ -224,6 +225,7 @@ export async function runMamaCommand(
       case 'icon-remove': return await runIconRemove(caller)
       case 'stop': return await runStop(caller, request)
       case 'restart': return await runRestart(caller, request)
+      case 'timeout': return await runTimeout(caller, request)
       case 'group-create': return await runGroupCreate(caller, request)
       case 'group-move': return await runGroupMove(caller, request)
       case 'group-set-limit': return await runGroupSetLimit(caller, request)
@@ -1569,6 +1571,26 @@ async function runRestart(caller: MamaCaller, request: MamaRequestInput): Promis
       + 'It shows as running in yaac-mama list once it is up; if the launch fails after this, '
       + 'the user sees why in the yaac webapp.',
   }
+}
+
+/**
+ * Give a running workspace, by default the caller, a deadline this long from
+ * now, or none with `none`, as the user's `yaac workspace timeout` does
+ * (docs/routines.md "Timeouts").
+ */
+async function runTimeout(caller: MamaCaller, request: MamaRequestInput): Promise<MamaOutcome> {
+  const text = request.body.trim()
+  if (text === '') return { ok: false, error: 'timeout needs a duration, or none' }
+  const cleared = text.toLowerCase() === 'none'
+  const minutes = cleared ? null : parseTimeout(text)
+  if (minutes == null && !cleared) return timeoutRefusal(text, 'none')
+  const { workspaceId, deadline } = await caller.api.workspace.timeout.$post({
+    json: { workspaceId: targetWorkspace(caller, request.args.workspace), timeout: minutes ?? null },
+  })
+  const short = workspaceId.slice(0, 8)
+  if (deadline === null) return { ok: true, output: `${short} has no timeout now; it runs until it is stopped.` }
+  const zone = (await caller.api.project[':projectId'].$get({ param: { projectId: caller.projectId } })).ownerTimeZone
+  return { ok: true, output: `${short} stops at ${when(deadline, { zone, now: new Date() })}.` }
 }
 
 async function runGroupCreate(

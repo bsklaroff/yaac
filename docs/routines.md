@@ -98,10 +98,12 @@ deadline with `stopWorkspace`, as the system:
 - **A restart replaces the deadline.** Without a timeout of its own it
   clears it: a workspace the user brings back is theirs to stop, and a past
   deadline would stop it again at once.
-- **Agents set timeouts as the user does, short of a running one's.**
-  `/workspace/timeout` sets a running workspace's deadline from now or
-  clears it, and no `yaac-mama` verb reaches it. Everywhere else an agent
-  may give any length or none: `edit-queued --timeout <d|none>`,
+- **Agents set timeouts exactly as the user does.** `/workspace/timeout`
+  sets a running workspace's deadline from now or clears it, for any
+  delegate of the project; `yaac-mama timeout [<workspace>] <d|none>` is
+  its verb, and reaches the caller's own deadline too. A deadline is a
+  budget, not a boundary against the project's agents. Elsewhere an agent
+  gives any length or none: `edit-queued --timeout <d|none>`,
   `routine edit --timeout <d|next>`, and `yaac-mama restart`, which gives a
   workspace that had a timeout the same length again unless `--timeout`
   names another or `none`. Agents read deadlines, their own included, from
