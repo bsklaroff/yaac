@@ -317,6 +317,42 @@ returned.
 The `yaac` CLI, the desktop app and the browser are not token callers:
 they stay on loopback and the tailnet.
 
+### Typed clients
+
+Each npm release carries an OpenAPI 3.1 document of its HTTP API at
+`dist/openapi.json`: path and query parameters, request bodies, and
+responses, with the shared error body as each route's `default`. It
+describes the API, not what a token may do: it also lists the routes a
+token is always refused (403), such as minting or listing bindings and an
+admin's. A program in another language generates its models and calls
+from the document of the version its server runs (`version` on
+`/api/health`):
+
+```sh
+curl -o yaac-openapi.json https://unpkg.com/@bsklaroff/yaac@<version>/dist/openapi.json
+openapi-python-client generate --path yaac-openapi.json   # or any OpenAPI generator
+```
+
+`pnpm gen:openapi [out.json]` writes it (`scripts/gen-openapi.ts`), and
+`pnpm publish` runs it, so a release's document is made from the code it
+ships. A server run from source answers `version: null`, and one built
+from an unreleased commit has no release document, so generate from that
+checkout instead. `pnpm lint` runs it too, writing nothing, so a route it
+cannot describe fails there rather than at the next release. It reads the
+types the routes already carry, so nothing describes the API twice: the
+TypeScript checker reads Hono's `AppType`, and a schema equal to one of
+`@yaac/shared/types`' named types becomes a component under that name. It
+fails on a route the document leaves out, other than yaac-mama's RPC and
+the git smart-HTTP routes, which no token caller speaks, and on a route
+whose handler returns a bare `Response` unless it names it: the
+provisioning streams (`workspace/create`, `rerun`, `restart`) are described
+as `application/x-ndjson` with an untyped body.
+
+Response objects are open (no `additionalProperties: false`), so a client
+generated from an older release keeps working when a later one adds
+fields or routes; regenerating picks those up. A removed or retyped field
+is a breaking change.
+
 ## Client setup
 
 ```sh
