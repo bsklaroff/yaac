@@ -2,6 +2,7 @@ import type { JSX } from 'react'
 import { ProjectImages } from '#components/settings/Images'
 import { ProjectEnv } from '#components/settings/ProjectEnv'
 import { ProjectRunSecrets } from '#components/settings/ProjectRunSecrets'
+import { ProjectWebhook } from '#components/settings/ProjectWebhook'
 import { EgressAllowlist } from '#components/settings/EgressAllowlist'
 import { ScratchDirs } from '#components/settings/ScratchDirs'
 import { PortForwards } from '#components/settings/PortForwards'
@@ -17,7 +18,7 @@ import { SettingsPageTitle } from '#components/settings/SettingsPage'
 import type { ProjectPage } from '#lib/store'
 import { useSnapshotSelect } from '#lib/useSnapshot'
 import { useHasVolumes } from '#lib/volumes'
-import { useTeammateView } from '#lib/viewer'
+import { useIsAdmin, useTeammateView } from '#lib/viewer'
 import { YCallout, YSettingGroup } from '#ui'
 
 export const PROJECT_PAGE_LABEL: Record<ProjectPage, string> = {
@@ -43,6 +44,7 @@ export function ProjectSettings({ page }: { page: ProjectPage }): JSX.Element {
   // workspace, or an allowlist apply.
   const mediatedEgress = buildsImages
   const hasVolumes = useHasVolumes()
+  const isAdmin = useIsAdmin()
 
   if (!selected || !projectId) {
     return <p className="text-md text-subtle">No projects yet. Add one from the rail first.</p>
@@ -62,6 +64,7 @@ export function ProjectSettings({ page }: { page: ProjectPage }): JSX.Element {
           days={selected.stoppedWorkspaceRetentionDays}
           readOnly={readOnly}
         />
+        {(!readOnly || isAdmin) && <ProjectWebhook key={`webhook:${projectId}`} projectId={projectId} readOnly={readOnly} />}
         {!readOnly && <RemoveProject key={`remove:${projectId}`} project={selected} />}
       </YSettingGroup>}
 
