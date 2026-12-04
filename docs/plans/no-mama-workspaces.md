@@ -68,9 +68,9 @@ What `noMama` leaves, and what bounds each:
   itself; it is bounded by not giving one, or giving one kept for untrusted
   work.
 - **Its egress allowlist**, bounded by the project's egress rules.
-- **Its compute while it runs**, bounded by group workspace limits and the
-  per-delegate launch cap. Its deadline is housekeeping, not a bound (see
-  "Timeouts").
+- **Its compute while it runs**: its pod's resource limits, and how many
+  run at once only where its group has a workspace limit. Its deadline is
+  housekeeping, not a bound (see "Timeouts").
 - **A yaac token, if someone puts one in the workspace's environment.** The
   token listener is reachable through the proxy; nothing stops a token
   someone hands the workspace.
