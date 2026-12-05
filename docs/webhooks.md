@@ -292,12 +292,21 @@ receiver pairs a route turn with a webhook it already has by
   split a turn the webhook reported as one, or keep a reply the webhook did
   not have (a message steered into a run that was just ending clears that
   run's message live, but not in the record).
+- **The webhook merges what one read holds.** The conversation ends a
+  prompt's turn only once the read holding the reply has been handled, so a
+  run claude starts later in that read joins the prompt's `turn.ended`,
+  which then carries that run's reply ("Pairing replies"). The record
+  lists the prompt's turn and the run's turn apart.
 - **The webhook can miss a turn's opening.** A turn already running when
   the server attached has empty or partial ids on the webhook ("Pairing
   replies"); the route, reading the whole record, names it.
 
-So a route turn whose message ids the receiver has not seen in a webhook,
-or one with none that it has not seen, is a turn it missed.
+So a route turn carrying a message id the receiver has not seen in a
+webhook is a turn it missed. A route turn with no message ids (a run the
+agent started by itself) cannot be paired: from the webhooks alone a
+receiver cannot tell whether it got that turn on its own, merged into a
+prompted turn, or not at all, so relaying it may repeat a reply a webhook
+already delivered.
 
 A `tui` conversation has no record of its turns, and a record past the
 1 GiB a reader scans is never read; the route refuses the first with
