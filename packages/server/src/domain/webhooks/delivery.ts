@@ -2,9 +2,9 @@ import { createHmac, randomUUID } from 'node:crypto'
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { conversationTitle, getProjectConversations, getProjectWebhook, getWorkspaceRow, queuedLaunchesOf } from '#db'
-import type { AcpConversationEvent } from '#runtime/agents'
+import type { AcpConversationEvent, TrackedTurn } from '#runtime/agents'
 import { errorText, serverLog } from '#lib/log'
-import type { WebhookDelivery, WebhookEvent } from '@yaac/shared/types'
+import type { FinishedTurn, WebhookDelivery, WebhookEvent } from '@yaac/shared/types'
 import { ATTEMPT_TIMEOUT_MS, MESSAGE_CHARS, QUEUE_LIMIT, RETRY_DELAYS_MS, TURN_REPLY_BYTES } from './limits'
 
 /*
@@ -83,15 +83,20 @@ async function buildPayload(e: AcpConversationEvent, at: number): Promise<Webhoo
     sessionId: e.sessionId,
     ...(e.conversationId !== undefined ? { conversationId: e.conversationId } : {}),
     ...(e.event.type === 'turn-end'
-      ? {
-          event: 'turn.ended' as const,
-          ...(e.turn?.turnId !== undefined ? { turnId: e.turn.turnId } : {}),
-          messageIds: e.turn?.messageIds ?? [],
-          stopReason: e.event.stopReason,
-          ...(e.turn?.reply !== undefined ? capReply(e.turn.reply) : {}),
-        }
+      ? { event: 'turn.ended' as const, ...finishedTurn({ messageIds: [], ...e.turn, stopReason: e.event.stopReason }) }
       // By code point, so a character outside the BMP is never cut in half.
       : { event: 'error' as const, message: [...e.event.message].slice(0, MESSAGE_CHARS).join('') }),
+  }
+}
+
+/** A turn as the webhook and the turns route report it, its reply capped
+ *  (`capReply`). */
+export function finishedTurn(turn: TrackedTurn): FinishedTurn {
+  return {
+    ...(turn.turnId !== undefined ? { turnId: turn.turnId } : {}),
+    messageIds: turn.messageIds,
+    stopReason: turn.stopReason,
+    ...(turn.reply !== undefined ? capReply(turn.reply) : {}),
   }
 }
 

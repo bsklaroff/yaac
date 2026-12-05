@@ -1,5 +1,5 @@
-/** The bounds of webhook delivery (docs/webhooks.md "Delivery"), apart so
- *  a test can lower them. */
+/** The bounds of webhook delivery (docs/webhooks.md "Delivery") and of the
+ *  turns route ("Reconciling"), apart so a test can lower them. */
 
 /** Events a project's queue holds beyond the one being sent. */
 export const QUEUE_LIMIT = 100
@@ -13,3 +13,5 @@ export const MESSAGE_CHARS = 500
  *  JSON-escaped UTF-8 form, so the whole body stays under a receiver's
  *  usual limit (express's is 100 KB) whatever the text. */
 export const TURN_REPLY_BYTES = 64 * 1024
+/** Turns the turns route answers at once; a client pages on with `after`. */
+export const TURNS_PAGE = 100
