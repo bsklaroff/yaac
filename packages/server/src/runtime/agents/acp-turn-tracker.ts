@@ -10,12 +10,21 @@
  * and is costly to read from the start. The stream is in order, so what
  * came before a turn's end is exactly that turn's.
  *
+ * The turns route feeds it a whole record instead (`recorded`). The record
+ * holds each direction in the same order as the stream, but not the two
+ * against each other: the stream has a line the server writes when it is
+ * written, and the record when acpd reads it, so what the agent sends in
+ * between comes after it on one and before it on the other. Where a turn's
+ * boundary crosses such a line the two can name and split it differently
+ * (docs/webhooks.md "Reconciling").
+ *
  * It reads each message on its own and keeps only the message so far, the
  * requests awaiting replies and a few flags, so following every connection
  * costs little.
  */
 
-import { ACP, ACPD, agentRunningReport, fromOtherSession, messageIdOf, translateSessionUpdate } from './acp-protocol'
+import type { AcpStopReason } from '@yaac/shared/acp'
+import { ACP, ACPD, agentRunningReport, fromOtherSession, messageIdOf, toStopReason, translateSessionUpdate } from './acp-protocol'
 import { MAX_REPLY_UNITS } from './acp-limits'
 import { asRecord, asString } from '#lib/narrow'
 import { serverLog } from '#lib/log'
@@ -34,6 +43,7 @@ import { serverLog } from '#lib/log'
 export interface TrackedTurn {
   turnId?: string
   messageIds: string[]
+  stopReason: AcpStopReason
   reply?: { text: string; truncated: boolean }
 }
 
@@ -45,6 +55,11 @@ const MESSAGE_BREAKS = new Set([
 
 /** Updates only a run's own output starts with; see `runEnded`. */
 const RUN_STARTS = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'plan'])
+
+/** The requests of the server's that move a turn, as a record holds them. */
+const SENT_METHODS: ReadonlySet<string> = new Set([
+  ACP.sessionNew, ACP.sessionLoad, ACP.sessionPrompt, ACP.sessionSteer, ACP.sessionCancel,
+])
 
 /** An unfinished line longer than this is skipped. */
 const MAX_LINE_CHARS = 32 * 1024 * 1024
@@ -87,6 +102,9 @@ export class TurnTracker {
   private messageIds: string[] = []
   private openedBy: string | undefined
   private runId: string | undefined
+  /** How the turn ended: its prompt's reply, as `AcpConversation.endTurn`
+   *  reads it, or `cancelled` when the agent exited. */
+  private stopReason: AcpStopReason = 'end_turn'
   /** The turns this tracker closed since `takeEnded` last took them. */
   private closed: TrackedTurn[] = []
 
@@ -114,6 +132,19 @@ export class TurnTracker {
   }
 
   /**
+   * A message of acpd's record, which holds both directions: what the
+   * server sends is told by its method, and every reply is read as one to
+   * the server's requests, whose ids never collide with the agent's (the
+   * server's carry a prefix). Answers the turn it ended, if any.
+   */
+  recorded(msg: Record<string, unknown>): TrackedTurn | undefined {
+    const sent = typeof msg.method === 'string' && SENT_METHODS.has(msg.method)
+    const closed = this.closed.length
+    this.step(() => (sent ? this.send(msg) : this.receive(msg)))
+    return this.closed.length > closed ? this.closed.pop() : undefined
+  }
+
+  /**
    * The turn the conversation just ended, for its `turn-end`. The
    * conversation decides where a turn ends, and can see fewer ends than
    * this tracker: it ends a prompt's turn only once the read holding the
@@ -134,11 +165,12 @@ export class TurnTracker {
       this.resetTurn()
     }
     const turnId = parts.find((p) => p.turnId !== undefined)?.turnId
-    const reply = parts.at(-1)?.reply
+    const last = parts[parts.length - 1]
     return {
       ...(turnId !== undefined ? { turnId } : {}),
       messageIds: parts.flatMap((p) => p.messageIds),
-      ...(reply !== undefined ? { reply } : {}),
+      stopReason: last.stopReason,
+      ...(last.reply !== undefined ? { reply: last.reply } : {}),
     }
   }
 
@@ -170,6 +202,7 @@ export class TurnTracker {
     return {
       ...(turnId !== undefined ? { turnId } : {}),
       messageIds: [...this.messageIds],
+      stopReason: this.stopReason,
       ...(reply !== undefined ? { reply } : {}),
     }
   }
@@ -180,6 +213,7 @@ export class TurnTracker {
     this.openedBy = undefined
     this.runId = undefined
     this.atReply = undefined
+    this.stopReason = 'end_turn'
   }
 
   /** The reply as it stands: the message as the last prompt's reply found
@@ -237,8 +271,9 @@ export class TurnTracker {
       if (this.prompts.delete(msg.id)) {
         this.atReply = { text: this.text, cut: this.cut }
         // As `AcpConversation.runTurn`: a refused prompt drops the adapter's
-        // report.
+        // report, and keeps the stop reason the turn had.
         if (msg.error !== undefined) this.running = false
+        else this.stopReason = toStopReason(asRecord(msg.result)?.stopReason)
       }
       if (this.steers.has(msg.id)) {
         const messageId = this.steers.get(msg.id)
@@ -265,6 +300,7 @@ export class TurnTracker {
       this.prompts.clear()
       this.steers.clear()
       this.running = false
+      this.stopReason = 'cancelled'
       return
     }
     // A subagent's session, or a claude subagent's update in this one,

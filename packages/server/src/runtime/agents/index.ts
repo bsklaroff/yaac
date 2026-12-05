@@ -30,6 +30,7 @@ export { attachAcp, type AcpSocket } from './acp-bridge'
 // watcher lists the windows over its own.
 export { ControlModeClient, listWindows, type ControlModeNotification } from './control-mode'
 export { onAcpConversationEvent, setAcpPermissionMode, type AcpConversationEvent } from './acp-driver'
+export type { TrackedTurn } from './acp-turn-tracker'
 export { acpAdapterFor, acpLaunchModel } from './acp-adapters'
 // The status watcher discards a stopped workspace's queued messages.
 export { acpConversation, acpRefusal, dropAcpQueues, holdAcpHandshakes, whenAcpConversation } from './acp-registry'
@@ -57,7 +58,7 @@ export {
   buildRespawnExec, buildWindowsCommands, buildWindowsExec, finishSetupCommand, pipeToLogCommand, type SessionWindowSpec,
 } from './setup-commands'
 export { PromptNotRunError, type AcpConversation } from './acp-client'
-export { acpPage, acpRecord, acpStoredImage, activityStarts, readAcpFirstPrompt, readAcpLife, readAcpPage, replayAcpLog, type AcpLife, type RecordOrigin } from './acp-log'
+export { acpPage, acpRecord, acpStoredImage, activityStarts, readAcpFirstPrompt, readAcpLife, readAcpPage, readAcpTurns, replayAcpLog, type AcpLife, type RecordOrigin } from './acp-log'
 export { ClaudeTranscriptReplay, claudeSubagentThreads, claudeTranscriptAsAcp } from './claude-acp-replay'
 export { codexTranscriptAsAcp } from './codex-acp-replay'
 export { opencodeTranscriptAsAcp } from './opencode-acp-replay'

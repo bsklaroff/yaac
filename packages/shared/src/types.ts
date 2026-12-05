@@ -2934,6 +2934,34 @@ export interface ProjectWebhookSet {
 }
 
 /**
+ * A finished turn of an `acp` conversation, as the webhook's `turn.ended`
+ * and the turns route report it: `messageIds` and `turnId` pair it with the
+ * messages sent (docs/webhooks.md "Pairing replies"), and `reply` is its
+ * final agent message, `truncated` when cut.
+ */
+export interface FinishedTurn {
+  turnId?: string
+  messageIds: string[]
+  stopReason: AcpStopReason
+  reply?: string
+  truncated?: true
+}
+
+/**
+ * `GET /workspace/:id/conversations/:conversationId/turns`: the finished
+ * turns of the conversation's current agent life, `life`, oldest first,
+ * each numbered by its place in the life (`seq`, from 1; the cursor a
+ * caller pages on) and dated `at` (epoch ms) when its record says
+ * (docs/webhooks.md "Reconciling"). `more` says turns past the last one
+ * were left out.
+ */
+export interface ConversationTurns {
+  life?: string
+  turns: Array<FinishedTurn & { seq: number; at?: number }>
+  more?: true
+}
+
+/**
  * The JSON body a project's webhook is sent (docs/webhooks.md "Events").
  * `id` is the same across an event's retries and `at` is epoch ms.
  * `conversationId` is absent for an error before the handshake gave one;
@@ -2954,9 +2982,7 @@ export type WebhookEvent = {
   sessionId: string
   conversationId?: string
 } & (
-  /** `messageIds` and `turnId` pair the turn with the messages sent
-   *  (docs/webhooks.md "Pairing replies"). */
-  | { event: 'turn.ended'; turnId?: string; messageIds: string[]; stopReason: AcpStopReason; reply?: string; truncated?: true }
+  | ({ event: 'turn.ended' } & FinishedTurn)
   | { event: 'error'; message: string }
 )
 

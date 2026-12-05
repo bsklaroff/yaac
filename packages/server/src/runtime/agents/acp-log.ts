@@ -26,6 +26,7 @@ import {
 } from './acp-protocol'
 import { asRecord, asString } from '#lib/narrow'
 import { openSandboxFile, type SandboxFile } from './sandbox-fs'
+import { TurnTracker, type TrackedTurn } from './acp-turn-tracker'
 import { serverLog } from '#lib/log'
 import { ACP_PAGE_SPAN, acpPageOf, type AcpEvent, type AcpEventInit, type AcpTranscriptPage } from '@yaac/shared/acp'
 
@@ -334,6 +335,62 @@ async function lifeOf(handle: FileHandle): Promise<AcpLife | undefined> {
   const id = asString(params?.id)
   const startedAt = asString(params?.startedAt)
   return msg?.method === ACPD.life && id !== undefined && startedAt !== undefined ? { id, startedAt } : undefined
+}
+
+/**
+ * A finished turn as the record shows it: `seq` numbers the life's finished
+ * turns from 1, which a record only appended to keeps stable, and `at` is
+ * the record's last time mark before the turn ended.
+ */
+export type RecordedTurn = TrackedTurn & { seq: number; at?: number }
+
+/**
+ * The turns a record's life finished, oldest first, read through the same
+ * `TurnTracker` the webhook follows live: those numbered past `after.seq`
+ * when the record still holds life `after.life`, else every one, at most
+ * `limit`, with `more` saying the record held more. `life` and the
+ * turns come from one open of the record, and a life that changed during
+ * the read (acpd restarts by truncating the same file) is answered with no
+ * turns. Answers `too-large` for a record past `MAX_ACP_SCAN_BYTES`, which
+ * is never read.
+ */
+export async function readAcpTurns(
+  ref: AcpRecordRef,
+  { after, limit }: { after?: { life: string; seq: number }; limit: number },
+): Promise<{ life?: AcpLife; turns: RecordedTurn[]; more: boolean } | 'too-large'> {
+  const handle = await openRecord(ref)
+  if (handle === null) return { turns: [], more: false }
+  try {
+    if ((await handle.stat()).size > MAX_ACP_SCAN_BYTES) return 'too-large'
+    const life = await lifeOf(handle)
+    const skip = after !== undefined && after.life === life?.id ? after.seq : 0
+    const tracker = new TurnTracker()
+    const turns: RecordedTurn[] = []
+    let seq = 0
+    let mark: number | undefined
+    let more = false
+    for await (const line of recordLines(handle)) {
+      const msg = parseLine(line)
+      if (msg === undefined) continue
+      if (msg.method === ACPD.time) {
+        const at = asRecord(msg.params)?.at
+        if (typeof at === 'number' && Number.isFinite(at)) mark = at
+        continue
+      }
+      const turn = tracker.recorded(msg)
+      if (turn === undefined || ++seq <= skip) continue
+      if (turns.length === limit) {
+        more = true
+        break
+      }
+      turns.push({ ...turn, seq, ...(mark !== undefined ? { at: mark } : {}) })
+    }
+    const now = await lifeOf(handle)
+    if (now?.id !== life?.id) return { ...(now !== undefined ? { life: now } : {}), turns: [], more: false }
+    return { ...(life !== undefined ? { life } : {}), turns, more }
+  } finally {
+    await handle.close()
+  }
 }
 
 /**
