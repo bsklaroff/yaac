@@ -261,33 +261,52 @@ a receiver can drop a repeat.
 ### Reconciling
 
 The webhook is the fast path; `GET
-/workspace/:id/conversations/:conversationId/turns?after=<turnId>` is how a
-receiver catches up on turns whose `turn.ended` it never got. It answers
-`{ life, turns, more? }`: the finished turns of the conversation's current
-agent life, oldest first, each with the fields `turn.ended` carries
-(`turnId`, `messageIds`, `stopReason`, `reply`, `truncated`) and `at`, the
-time acpd's record dates the turn's end to (within a second; absent from a
-record with no time marks). `after` lists only the turns after the one it
-names. At most 100 come at once (`TURNS_PAGE`), with `more: true` when
-there are others, which a receiver fetches with the last one's `turnId`.
+/workspace/:id/conversations/:conversationId/turns` is how a receiver
+catches up on turns whose `turn.ended` it never got. It answers `{ life,
+turns, more? }`: the finished turns of the conversation's current agent
+life, oldest first, each with the fields `turn.ended` carries (`turnId`,
+`messageIds`, `stopReason`, `reply`, `truncated`), `seq`, its place in the
+life counting from 1, and `at`, the time acpd's record dates the turn's
+end to (within a second; absent from a record with no time marks). At most
+100 come at once (`TURNS_PAGE`), with `more: true` when there are others.
 
-It reads acpd's record of the life (docs/agent-modes.md "How content
-reaches a pane") through the same `TurnTracker` the driver follows live, so
-the route and the webhook find the same turns, ids and replies, capped
-alike. The record holds both directions: the requests the server sent, the
-agent's replies to them, and claude's running and idle reports.
+The cursor is a turn's place in its life: `?life=<life>&after=<seq>` lists
+the turns after that one, and the two go together. acpd only appends to a
+life's record, so a `seq` never moves. `turnId` is no cursor: a background
+task's turns share one, and some turns have none. A cursor for a life that
+is not the current one lists the current life from its first turn, and the
+answer's `life` says so. Earlier lives are rebuilt from each tool's own
+history, which keeps no ids, so only the current life is answered. acpd
+starts a fresh record, under a new `life`, whenever the agent restarts.
 
-Earlier lives are rebuilt from each tool's own history, which keeps no
-ids, so the route answers the current life only. A receiver keeps the
-`life` it last saw beside its cursor: a different `life` means the agent
-restarted and the cursor is gone, and a cursor the life does not hold
-lists the life from its first turn. A turn still running is not listed.
+The route reads acpd's record of the life (docs/agent-modes.md "How
+content reaches a pane") through the same `TurnTracker` the driver follows
+live, with replies capped alike. The two still differ at the edges, so a
+receiver pairs a route turn with a webhook it already has by
+`messageIds`, never by `turnId` or by comparing replies:
 
-A `tui` conversation has no record of its turns, so the route refuses it
-with `NOT_SUPPORTED` (501) rather than answering an empty list, which
-would read as no turn having finished. It answers under both drivers alike,
-since both keep the record on a host path, and like the transcript route it
-is open to anyone who may read the workspace.
+- **The record orders the two directions differently.** The driver sees a
+  line the server sends as it writes it; acpd records it as it reads it.
+  Agent output sent in between comes after the line live and before it in
+  the record. So where a turn's boundary crosses such a line the record can
+  split a turn the webhook reported as one, or keep a reply the webhook did
+  not have (a message steered into a run that was just ending clears that
+  run's message live, but not in the record).
+- **The webhook can miss a turn's opening.** A turn already running when
+  the server attached has empty or partial ids on the webhook ("Pairing
+  replies"); the route, reading the whole record, names it.
+
+So a route turn whose message ids the receiver has not seen in a webhook,
+or one with none that it has not seen, is a turn it missed.
+
+A `tui` conversation has no record of its turns, and a record past the
+1 GiB a reader scans is never read; the route refuses the first with
+`NOT_SUPPORTED` (501) and the second with `TOO_LARGE` rather than
+answering an empty list, which would read as no turn having finished. It
+answers under both drivers alike, since both keep the record on a host
+path, and like the transcript route it is open to anyone who may read the
+workspace. Each request scans the record from its start, at about the cost
+of reading a transcript page.
 
 ### URL rules
 

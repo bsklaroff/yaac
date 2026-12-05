@@ -3760,8 +3760,8 @@ describe('onAcpConversationEvent', () => {
     }))
     await vi.waitFor(() => expect(turnEnds()).toHaveLength(2))
     expect(turnEnds().map((e) => e.turn)).toEqual([
-      { turnId: first, messageIds: [first] },
-      { turnId: second, messageIds: [second], reply: { text: 'Second answer.', truncated: false } },
+      { turnId: first, messageIds: [first], stopReason: 'end_turn' },
+      { turnId: second, messageIds: [second], stopReason: 'end_turn', reply: { text: 'Second answer.', truncated: false } },
     ])
   })
 

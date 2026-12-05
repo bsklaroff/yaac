@@ -167,13 +167,14 @@ describe.skipIf(!CAN_RUN)('yaac config webhook (real CLI + real server)', () => 
         .map(({ turnId, messageIds, stopReason, reply: said }) => ({ turnId, messageIds, stopReason, reply: said }))
       const conversationId = String(event.conversationId)
       const turnsUrl = `${origin()}/api/workspace/${workspaceId}/conversations/${conversationId}/turns`
-      const listed = await (await fetch(turnsUrl)).json() as { life?: string; turns: Array<Record<string, unknown>> }
+      const listed = await (await fetch(turnsUrl)).json() as { life: string; turns: Array<Record<string, unknown>> }
       expect(listed.life).toEqual(expect.any(String))
-      expect(listed.turns.map(({ at, ...turn }) => {
+      expect(listed.turns.map(({ at, seq, ...turn }, i) => {
         expect(at).toEqual(expect.any(Number))
+        expect(seq).toBe(i + 1)
         return turn
       })).toEqual(delivered)
-      const after = await (await fetch(`${turnsUrl}?after=${personal!}`)).json() as { turns: Array<{ turnId: string }> }
+      const after = await (await fetch(`${turnsUrl}?life=${listed.life}&after=2`)).json() as { turns: Array<{ turnId: string }> }
       expect(after.turns.map((t) => t.turnId)).toEqual([viaMama])
     } finally {
       await runYaac(serverEnv, 'workspace', 'stop', workspaceId)

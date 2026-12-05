@@ -8,6 +8,7 @@ import { closeDb } from '#db/client'
 import { acpLogDir } from '@yaac/shared/project-paths'
 import { getConversationTurns } from '#domain/webhooks'
 import { installFakeWorkspaceDriver } from '#test/support/fake-driver'
+import { MAX_ACP_SCAN_BYTES } from '#runtime/agents/acp-log'
 
 /**
  * The turns route's answer, read from a real record on disk: the turns
@@ -64,21 +65,38 @@ describe('getConversationTurns', () => {
     expect(await getConversationTurns(PROJECT, WORKSPACE, 'acp-1')).toEqual({
       life: 'life-2',
       turns: [
-        { turnId: 'm-1', messageIds: ['m-1'], stopReason: 'end_turn', reply: 'Done.', at: 5_000 },
-        { turnId: 'm-2', messageIds: ['m-2'], stopReason: 'end_turn', reply: 'A reply longer than ', truncated: true, at: 5_000 },
+        { seq: 1, turnId: 'm-1', messageIds: ['m-1'], stopReason: 'end_turn', reply: 'Done.', at: 5_000 },
+        { seq: 2, turnId: 'm-2', messageIds: ['m-2'], stopReason: 'end_turn', reply: 'A reply longer than ', truncated: true, at: 5_000 },
       ],
       more: true,
     })
     expect(await getConversationTurns(PROJECT, WORKSPACE, 'acp-1', { life: 'life-2', seq: 2 })).toEqual({
       life: 'life-2',
-      turns: [{ turnId: 'm-3', messageIds: ['m-3'], stopReason: 'end_turn', reply: 'Also done.', at: 5_000 }],
+      turns: [{ seq: 3, turnId: 'm-3', messageIds: ['m-3'], stopReason: 'end_turn', reply: 'Also done.', at: 5_000 }],
     })
     // A conversation whose agent has yet to record anything has none.
     expect(await getConversationTurns(PROJECT, WORKSPACE, 'acp-fresh')).toEqual({ turns: [] })
   })
 
-  it('refuses a terminal conversation, which records no turns, and one it does not know', async () => {
+  it('refuses a terminal conversation, one of another workspace, one it does not know, and a record too large to read', async () => {
     await expect(getConversationTurns(PROJECT, WORKSPACE, 'tui-1')).rejects.toMatchObject({ code: 'NOT_SUPPORTED' })
     await expect(getConversationTurns(PROJECT, WORKSPACE, 'nope')).rejects.toMatchObject({ code: 'NOT_FOUND' })
+
+    // Another workspace's conversation, record and all, is not this one's:
+    // the lookup scopes it, not the path.
+    await recordWorkspaceCreated({ projectId: PROJECT, workspaceId: 'wt-other' })
+    await recordConversations(PROJECT, 'wt-other', [{ tool: 'claude', conversationId: 'acp-other', mode: 'acp' }])
+    const other = acpLogDir(PROJECT, 'wt-other')
+    await fs.mkdir(other, { recursive: true })
+    await fs.writeFile(path.join(other, 'acp-other.jsonl'), prompt(1, 'first', 'Done.').join('\n') + '\n')
+    expect((await getConversationTurns(PROJECT, 'wt-other', 'acp-other')).turns).toHaveLength(1)
+    await expect(getConversationTurns(PROJECT, WORKSPACE, 'acp-other')).rejects.toMatchObject({ code: 'NOT_FOUND' })
+
+    // Sparse, so the cap costs no disk.
+    const dir = acpLogDir(PROJECT, WORKSPACE)
+    await fs.mkdir(dir, { recursive: true })
+    await fs.writeFile(path.join(dir, 'acp-1.jsonl'), '')
+    await fs.truncate(path.join(dir, 'acp-1.jsonl'), MAX_ACP_SCAN_BYTES + 1)
+    await expect(getConversationTurns(PROJECT, WORKSPACE, 'acp-1')).rejects.toMatchObject({ code: 'TOO_LARGE' })
   })
 })
