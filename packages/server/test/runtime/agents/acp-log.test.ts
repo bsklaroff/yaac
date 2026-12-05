@@ -540,6 +540,25 @@ describe('activityStarts', () => {
 })
 
 describe('replayAcpLog', () => {
+  it('carries the id the server gave a message, prompted or steered once taken', () => {
+    const withId = (method: string, id: string, text: string, messageId: string, meta = {}): string => line({
+      jsonrpc: '2.0', id, method, params: { sessionId: 'acp-1', prompt: [{ type: 'text', text }], _meta: { ...meta, yaac: { messageId } } },
+    })
+    const users = replayAcpLog([
+      withId('session/prompt', 'p-1', 'fix the build', 'm-1'),
+      withId('_session/steering', 's-1', 'and the lint', 'm-2', { steering: { idleBehavior: 'promptRequired' } }),
+      line({ jsonrpc: '2.0', id: 's-1', result: { outcome: 'injected' } }),
+      // Not taken: it is shown once, by the prompt it is queued as.
+      withId('_session/steering', 's-2', 'then push', 'm-3'),
+      line({ jsonrpc: '2.0', id: 's-2', result: { outcome: 'promptRequired' } }),
+      withId('session/prompt', 'p-2', 'then push', 'm-3'),
+      prompt('a message from before ids'),
+    ].join('\n') + '\n').filter((e) => e.type === 'user')
+    expect(users.map((e) => (e.type === 'user' ? [e.messageId, e.steered] : []))).toEqual([
+      ['m-1', undefined], ['m-2', true], ['m-3', undefined], [undefined, undefined],
+    ])
+  })
+
   it('reads a record', () => {
     const events = replayAcpLog([
       line({ jsonrpc: '2.0', method: '_acpd/life', params: { id: 'life-1' } }),

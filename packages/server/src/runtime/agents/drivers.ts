@@ -218,14 +218,16 @@ export interface AgentDriver {
    * Deliver a message from someone other than its user to a running agent,
    * addressed by handle, in the conversation `running` names. `acp` hands it
    * to the conversation once its handshake is done, and rejects when none
-   * finishes one in time; `tui` pastes it into the pane, refuses while the
-   * agent shows a dialog the text could answer (`agentAtInputTest`), submits
-   * with one Enter, and rejects when nothing was submitted.
+   * finishes one in time, answering the id the conversation gave the
+   * message (`AcpConversation.prompt`); `tui` pastes it into the pane,
+   * refuses while the agent shows a dialog the text could answer
+   * (`agentAtInputTest`), submits with one Enter, rejects when nothing was
+   * submitted, and answers no id.
    */
   deliverPrompt(
     session: DrivenWorkspace,
     handle: string,
     text: string,
     running: { tool: AgentTool; conversationId: string },
-  ): Promise<void>
+  ): Promise<{ messageId?: string }>
 }

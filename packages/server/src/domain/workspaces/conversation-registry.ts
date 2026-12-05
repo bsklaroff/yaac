@@ -157,7 +157,7 @@ export async function deliverPendingPrompt(sessionId: string, conversation: AcpC
   }
   if (prompt === undefined) return
   // Resolves when the turn ends, which nothing here waits for.
-  void conversation.prompt(prompt).catch(async (err: unknown) => {
+  void conversation.prompt(prompt).done.catch(async (err: unknown) => {
     serverLog(`[server] session ${sessionId}: opening message failed: ${String(err)}`)
     if (!(err instanceof PromptNotRunError)) return
     refusedPrompt.add(conversation)

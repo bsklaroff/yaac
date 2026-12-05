@@ -305,7 +305,7 @@ function bridgeAcp(
       const text = msg.text.trim() === '' ? '' : msg.text
       if (text === '' && images.length === 0) return
       // Not awaited, so the socket stays responsive to a cancel.
-      void conversation.prompt(text, images).catch((err: unknown) => {
+      void conversation.prompt(text, images).done.catch((err: unknown) => {
         serverLog(`[server] acp attach ${workspaceId}/${conversationId}: prompt failed: ${String(err)}`)
       })
     }

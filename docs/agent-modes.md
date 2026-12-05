@@ -163,6 +163,16 @@ replaying under `session/load`; without the client's `session/prompt` lines
 the record would show no live user turns. Nothing is buffered for an absent
 client, and the server keeps no copy.
 
+Every message the server sends carries an id it mints as the message is
+accepted (`AcpConversation.prompt`, which every sender goes through: a
+pane, `yaac workspace send`, `yaac-mama send`, the opening message), in the
+request's `_meta.yaac.messageId`, beside a steer's `_meta.steering`. ACP has
+adapters ignore `_meta` they do not know, so the id costs the agent nothing,
+and acpd records the line verbatim, so the projection gives the `user`
+event it makes from a `session/prompt`, or from a steer once taken, that
+`messageId`. A message from a tool's own history has none. The project
+webhook pairs turns with these ids (docs/webhooks.md "Pairing replies").
+
 The record also dates its lines, for the times a pane shows beside each user
 message and in a "Woken by" caption. ACP messages carry no time, so acpd
 writes an `_acpd/time {at}` line right after the life line, and another

@@ -25,12 +25,16 @@ const sending = new Set<string>()
  * through a grant it was never given, and never its own calling session,
  * where the paste would land in its own running turn. One delivery at a
  * time per sender and per target, so pastes never interleave.
+ *
+ * An acp agent's message is answered with the id its conversation gave it,
+ * which the transcript and the project webhook's `turn.ended` carry
+ * (docs/webhooks.md "Pairing replies"); a tui agent's has none.
  */
 export async function sendMessage(
   actor: Actor,
   idOrPrefix: string,
   request: { message: string; session?: string; conversation?: string },
-): Promise<{ workspaceId: string; sessionId: string; tool: AgentTool }> {
+): Promise<{ workspaceId: string; sessionId: string; tool: AgentTool; messageId?: string }> {
   // Bound for a terminal whatever the agent's mode, so stripped here once.
   const body = stripControlChars(request.message)
   if (body.trim() === '') throw new ServerError('VALIDATION', 'send needs a message')
@@ -96,8 +100,9 @@ export async function sendMessage(
   const heading = actor.kind === 'delegate' && actor.via.kind === 'workspace'
     ? `Sent from ${actor.via.id} via yaac-mama:`
     : `Sent by ${actorLabel(actor)} via yaac workspace send:`
+  let delivered: { messageId?: string }
   try {
-    await agentDriver(session.mode).deliverPrompt(
+    delivered = await agentDriver(session.mode).deliverPrompt(
       { projectId, workspaceId, jobName: running.jobName },
       session.window,
       `${heading}\n\n${body}`,
@@ -109,5 +114,5 @@ export async function sendMessage(
     sending.delete(from)
     sending.delete(to)
   }
-  return { workspaceId, sessionId: session.id, tool: session.tool }
+  return { workspaceId, sessionId: session.id, tool: session.tool, ...delivered }
 }
