@@ -36,7 +36,7 @@ import { AcpConversation } from './acp-client'
 import { readAcpRecovery, readRecordedSessionNew } from './acp-log'
 import { type JsonRpcTransport } from './acp-jsonrpc'
 import { ControlModeConnection } from './control-mode'
-import { TurnMessage } from './acp-turn-message'
+import { TurnReply } from './acp-turn-reply'
 import {
   acpHandshakeHold,
   acpRefusal,
@@ -123,8 +123,8 @@ const openConnections = new Set<AcpConnection>()
 /**
  * A turn ending or an error in an `acp` conversation, with the session it
  * belongs to. `conversationId` is absent until the handshake has given
- * one. A turn's end carries its final agent message as `message`
- * (`TurnMessage`), absent when it ended on anything else.
+ * one. A turn's end carries its final agent message as `reply`
+ * (`TurnReply`), absent when it ended on anything else.
  */
 export interface AcpConversationEvent {
   projectId: string
@@ -132,7 +132,7 @@ export interface AcpConversationEvent {
   sessionId: string
   conversationId?: string
   event: Extract<AcpEventInit, { type: 'turn-end' | 'error' }>
-  message?: string
+  reply?: { text: string; truncated: boolean }
 }
 
 let conversationEventListener: ((event: AcpConversationEvent) => void) | undefined
@@ -153,12 +153,12 @@ export function onAcpConversationEvent(fn: (event: AcpConversationEvent) => void
  * the peer has taken it; a fault there is logged and never reaches the
  * stream.
  */
-function ctrlTransport(child: StreamChild, turn: TurnMessage): JsonRpcTransport {
+function ctrlTransport(child: StreamChild, turn: TurnReply): JsonRpcTransport {
   const follow = (step: () => void): void => {
     try {
       step()
     } catch (err) {
-      serverLog(`[server] acp-driver: the turn message could not follow a line: ${String(err)}`)
+      serverLog(`[server] acp-driver: the turn's reply could not follow a line: ${String(err)}`)
     }
   }
   // Chunks split on TCP boundaries, possibly mid-character. Decoding each
@@ -402,7 +402,7 @@ class AcpConnection extends ControlModeConnection {
     const entry: Attached = { handle, tool, session, posture: session.permissionMode, panePid: pane.pid, child }
     const panePid = pane.pid !== '' ? { panePid: pane.pid } : {}
     this.attached.set(handle, entry)
-    const turn = new TurnMessage(() => entry.conversationId)
+    const turn = new TurnReply(() => entry.conversationId)
     const profile = acpAdapterFor(tool)
     // Messages the previous connection to this conversation still had queued.
     const queue = resumeSessionId === undefined
@@ -428,7 +428,7 @@ class AcpConnection extends ControlModeConnection {
           sessionId: entry.session.sessionId,
           ...(entry.conversationId !== undefined ? { conversationId: entry.conversationId } : {}),
           event,
-          ...(event.type === 'turn-end' && turn.message !== undefined ? { message: turn.message } : {}),
+          ...(event.type === 'turn-end' && turn.reply !== undefined ? { reply: turn.reply } : {}),
         })
       },
       // Read at each handshake, from the session as last listed.

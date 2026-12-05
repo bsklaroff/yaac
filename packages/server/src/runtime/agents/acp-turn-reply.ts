@@ -1,7 +1,7 @@
 /**
- * The final agent message of an `acp` conversation's turn, followed live
- * from the lines a connection sends and receives, for the project
- * webhook's `turn.ended` (docs/webhooks.md "The turn's message").
+ * The final agent message of an `acp` conversation's turn (its reply),
+ * followed live from the lines a connection sends and receives, for the
+ * project webhook's `turn.ended` (docs/webhooks.md "The reply").
  *
  * It is taken from the stream rather than acpd's record: the record may
  * already hold the next prompt by the time a reader gets to it, may not
@@ -14,15 +14,8 @@
  */
 
 import { ACP, agentRunningReport, fromOtherSession, translateSessionUpdate } from './acp-protocol'
+import { MAX_REPLY_UNITS } from './acp-limits'
 import { asRecord, asString } from '#lib/narrow'
-
-/**
- * How much of the message is kept, in UTF-16 code units. A string's UTF-8
- * length is never less than this, so the webhook's byte cap
- * (`TURN_MESSAGE_BYTES` in `#domain/webhooks`) is reached before it, and
- * a message cut here is longer than that cap and is reported cut.
- */
-const MAX_MESSAGE_UNITS = 64 * 1024
 
 /** Updates that end the agent's message before them: the user's, a
  *  thought, a tool call and a plan. */
@@ -36,11 +29,12 @@ const RUN_STARTS = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_
 /** An unfinished line longer than this is skipped. */
 const MAX_LINE_CHARS = 32 * 1024 * 1024
 
-export class TurnMessage {
+export class TurnReply {
   private residual = ''
-  /** The main thread's agent text since its last other content, kept to a
-   *  little past `MAX_MESSAGE_UNITS`. */
+  /** The main thread's agent text since its last other content, up to
+   *  `MAX_REPLY_UNITS`, and whether more was dropped. */
   private text = ''
+  private cut = false
   /** Whether the agent last reported itself running. */
   private running = false
   /**
@@ -62,7 +56,7 @@ export class TurnMessage {
    * turn, but the conversation says so only after the rest of its chunk
    * has been read, which may already hold more.
    */
-  private atReply: string | undefined
+  private atReply: { text: string; cut: boolean } | undefined
 
   /** `sessionId` answers the conversation's own session once known, so a
    *  subagent's session can be told apart. */
@@ -75,7 +69,7 @@ export class TurnMessage {
       if (msg === undefined) continue
       if (msg.method !== ACP.sessionPrompt && msg.method !== ACP.sessionSteer) continue
       // A message to the agent ends what it was saying.
-      this.text = ''
+      this.clearText()
       const id = typeof msg.id === 'string' || typeof msg.id === 'number' ? msg.id : undefined
       if (msg.method === ACP.sessionSteer) {
         if (id !== undefined) this.steers.add(id)
@@ -98,17 +92,19 @@ export class TurnMessage {
     }
   }
 
-  /** The message of the turn that just ended, undefined when it ended on
-   *  anything but agent text. */
-  get message(): string | undefined {
-    const text = (this.atReply ?? this.text).trim()
-    return text === '' ? undefined : text
+  /** The reply of the turn that just ended, undefined when it ended on
+   *  anything but agent text. `truncated` says text past
+   *  `MAX_REPLY_UNITS` was dropped. */
+  get reply(): { text: string; truncated: boolean } | undefined {
+    const { text, cut } = this.atReply ?? { text: this.text, cut: this.cut }
+    const trimmed = text.trim()
+    return trimmed === '' ? undefined : { text: trimmed, truncated: cut }
   }
 
   private receive(msg: Record<string, unknown>): void {
     if (msg.method === undefined) {
       if (typeof msg.id !== 'string' && typeof msg.id !== 'number') return
-      if (this.prompts.delete(msg.id)) this.atReply = this.text
+      if (this.prompts.delete(msg.id)) this.atReply = { text: this.text, cut: this.cut }
       if (this.steers.delete(msg.id) && asRecord(msg.result)?.outcome === 'injected') this.steered = true
       return
     }
@@ -135,18 +131,26 @@ export class TurnMessage {
       const translated = translateSessionUpdate(msg.params)
       if (translated?.kind !== 'event' || translated.event.type !== 'agent') return
       for (const c of translated.event.content) {
-        if (c.type === 'text' && this.text.length <= MAX_MESSAGE_UNITS) this.text += c.text
+        if (c.type !== 'text') continue
+        const room = MAX_REPLY_UNITS - this.text.length
+        if (c.text.length > room) this.cut = true
+        this.text += c.text.slice(0, room)
       }
     } else if (kind !== undefined && MESSAGE_BREAKS.has(kind)) {
-      this.text = ''
+      this.clearText()
     }
   }
 
   /** A run the agent starts by itself is a new message. */
   private newRun(): void {
-    this.text = ''
+    this.clearText()
     this.atReply = undefined
     this.runEnded = false
+  }
+
+  private clearText(): void {
+    this.text = ''
+    this.cut = false
   }
 }
 

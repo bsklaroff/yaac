@@ -8,7 +8,8 @@ a token (docs/remote-hosting.md "Token access") and acts when their turns
 end, but a webhook does not depend on tokens.
 
 In short: one webhook per project, set only by the project's owner in
-person; two events, `turn.ended` and `error`, with thin payloads; every
+person; two events, `turn.ended` (carrying the agent's reply) and
+`error`; every
 request signed with HMAC-SHA256; `https` only, except `http` to loopback;
 delivery in memory and best effort.
 
@@ -36,10 +37,16 @@ what any user reads. What it adds is that the server dials a URL someone
 chose, which sets these rules:
 
 - **A person sets it, never a delegate.** An agent that could set one could
-  have the server post its conversation to any public URL, around its
+  have the server post its own replies to any public URL, around its
   workspace's egress allowlist under `k8s`. Set and rotate take
   `authorizeProject(actor, id, 'owner')`, which refuses every delegate, as
   the token binding routes are a person's.
+- **The receiver sees each turn's reply verbatim** ("The reply"): whatever
+  the agent chose to show, which can be file contents, diffs, logs, or a
+  credential it printed (a live one under `containerless`, where the
+  workspace holds real credentials). So does anything the receiver logs or
+  relays it to. The owner can read all of it already; pointing the webhook
+  at a receiver is choosing to send it there.
 - **An admin can see and delete any project's webhook**, as they can any
   token binding, so a departed user's feed can be cut off without them.
 - **The owner sees where events go**: the URL and the last delivery's
@@ -63,7 +70,7 @@ chose, which sets these rules:
 
 | Event | Sent when | Adds |
 |---|---|---|
-| `turn.ended` | the conversation emits `turn-end` | `stopReason`, and `message`: the turn's final agent message, cut to 64 KiB of UTF-8 with `truncated: true` when longer ("The turn's message") |
+| `turn.ended` | the conversation emits `turn-end` | `stopReason`, and `reply`: the turn's final agent message, with `truncated: true` when it was cut ("The reply") |
 | `error` | the conversation emits `error`, for example a failed handshake, the agent process exiting, a prompt that could not be delivered or was refused, or a refused model, mode or effort switch | `message`, its first 500 characters |
 
 An `error` that ends a turn follows that turn's `turn.ended`: a refused
@@ -77,8 +84,12 @@ Every payload (`WebhookEvent` in `@yaac/shared/types`) also carries `id`
 `projectId`, `workspaceId`, the workspace's `title` as the webapp shows it,
 `queuedId` and `routineId` (when it launched from the queue) and
 `sessionId`, and, once the handshake has given one, `conversationId` (an
-`error` from a failed handshake has none). Anything fuller is read back
-through the API.
+`error` from a failed handshake has none). The rest of the conversation,
+and the whole of a cut reply, is read back through the API.
+
+`reply` and an `error`'s `message` differ: the first is the agent's own
+text, up to 64 KiB and flagged when cut; the second is the server's error
+text, cut to 500 characters without a flag.
 
 A backend keeps to the workspaces it started by the `workspaceId`s its own
 create calls returned. The workspace's `createdVia` label is not a filter:
@@ -109,17 +120,17 @@ to be parsed from each tool's transcript files.
 holds: `projectId`, `workspaceId`, `sessionId`, `conversationId` once the
 handshake has named the conversation, and a turn's message. The sender
 looks the project's webhook up per event, so the only cost to a
-conversation whose project has none is following its message.
+conversation whose project has none is following its reply.
 
-### The turn's message
+### The reply
 
-The message is the turn's final agent message: the main thread's (no
+The reply is the turn's final agent message: the main thread's (no
 `thread`) last run of `agent` chunks after its last other content event
 (`user`, `thought`, `tool`, `plan`) or the start of a run the agent began
 by itself (`agent-turn`). Subagents' chunks and bookkeeping kinds
 (`usage`, `tool-output`, `commands` and the like) are skipped.
 
-The ACP driver follows it live (`TurnMessage` in `#runtime/agents`) from
+The ACP driver follows it live (`TurnReply` in `#runtime/agents`) from
 every line its connection sends and receives, and fixes it at the reply
 that ends a prompt's turn. It reads each message on its own and keeps only
 the message so far and whether the agent is running, so it costs every
@@ -128,16 +139,26 @@ the next queued prompt goes out within microtasks of it, and where the
 record is read over NFS its final chunks may not be visible yet. Reading
 only the stream also needs no read of the record per turn. A turn that
 ends with no agent text (a cancel, a refusal, a tool call last) sends no
-`message`, and a connection that attached mid-message has only what it saw
+`reply`, and a connection that attached mid-message has only what it saw
 of it.
 
-It is sent whole, so a receiver rarely needs to read the reply back
-through the API, up to 64 KiB measured in UTF-8 bytes (`TURN_MESSAGE_BYTES`
-in `#domain/webhooks`), which keeps the whole body under common receiver
-limits such as express's default 100 KB. A longer message is cut on a code
-point boundary and the payload adds `truncated: true`; the field is absent
-otherwise. The driver keeps no more of a message than that cap needs, so
-a long reply costs each connection a bounded amount of memory.
+It is sent whole, so a receiver rarely needs to call back into the API,
+up to 64 KiB of its JSON-escaped UTF-8 (`TURN_REPLY_BYTES` in
+`#domain/webhooks`). Counting the escaped form matters: a quote or newline
+takes two bytes there and other control characters six, so a cap on raw
+text would not bound the body. The whole body stays under 68 KB, below
+common receiver limits such as express's default 100 KB. A longer reply is
+cut on a code point boundary and the payload adds `truncated: true`; the
+field is absent otherwise. A receiver that needs the rest reads the
+conversation's last page from
+`GET /api/workspace/:workspaceId/conversations/:conversationId/transcript`.
+The driver keeps at most 64 Ki UTF-16 code units of a reply
+(`MAX_REPLY_UNITS`), so a long one costs each connection a bounded amount
+of memory, and reports its own cut, so a reply it cut is flagged even when
+trimming brings it back under the cap.
+
+The reply is the agent's text, and an agent can be steered by what it
+reads. A receiver treats it as untrusted input, never as instructions.
 
 ## Delivery
 

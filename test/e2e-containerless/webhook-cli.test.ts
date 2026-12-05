@@ -90,7 +90,7 @@ describe.skipIf(!CAN_RUN)('yaac config webhook (real CLI + real server)', () => 
     expect((await runYaac(serverEnv, 'config', 'show', NAME)).stdout).toMatch(new RegExp(`webhook\\s+${hookUrl}`))
   }, 60_000)
 
-  it.skipIf(!CAN_RUN_ACP)('delivers a chat agent\'s ended turn, signed, with the start of its reply', async () => {
+  it.skipIf(!CAN_RUN_ACP)('delivers a chat agent\'s ended turn, signed, with its reply', async () => {
     await setTestGitIdentity(serverEnv)
     const reply = `Done. ${'The parser now handles nested quotes. '.repeat(20)}`
     const { workspaceId } = await createWorkspaceFrom(
@@ -110,7 +110,7 @@ describe.skipIf(!CAN_RUN)('yaac config webhook (real CLI + real server)', () => 
         projectId,
         workspaceId,
         stopReason: 'end_turn',
-        message: reply.trim(),
+        reply: reply.trim(),
       })
       expect(event).not.toHaveProperty('truncated')
       await vi.waitFor(async () => {

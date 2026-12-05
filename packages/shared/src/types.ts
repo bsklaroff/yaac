@@ -2937,9 +2937,9 @@ export interface ProjectWebhookSet {
  * The JSON body a project's webhook is sent (docs/webhooks.md "Events").
  * `id` is the same across an event's retries and `at` is epoch ms.
  * `conversationId` is absent for an error before the handshake gave one;
- * `title` while the workspace has none; `message`, the turn's final agent
- * message, when it ended with none. `truncated` is set when `message` was
- * cut to its 64 KiB (UTF-8) bound.
+ * `title` while the workspace has none; `reply`, the turn's final agent
+ * message, when it ended with none. `truncated` is set when `reply` was
+ * cut to its bound (64 KiB of JSON-escaped UTF-8).
  */
 export type WebhookEvent = {
   id: string
@@ -2954,7 +2954,7 @@ export type WebhookEvent = {
   sessionId: string
   conversationId?: string
 } & (
-  | { event: 'turn.ended'; stopReason: AcpStopReason; message?: string; truncated?: true }
+  | { event: 'turn.ended'; stopReason: AcpStopReason; reply?: string; truncated?: true }
   | { event: 'error'; message: string }
 )
 

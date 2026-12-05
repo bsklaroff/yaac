@@ -5,7 +5,7 @@ import { conversationTitle, getProjectConversations, getProjectWebhook, getWorks
 import type { AcpConversationEvent } from '#runtime/agents'
 import { errorText, serverLog } from '#lib/log'
 import type { WebhookDelivery, WebhookEvent } from '@yaac/shared/types'
-import { ATTEMPT_TIMEOUT_MS, MESSAGE_CHARS, QUEUE_LIMIT, RETRY_DELAYS_MS, TURN_MESSAGE_BYTES } from './limits'
+import { ATTEMPT_TIMEOUT_MS, MESSAGE_CHARS, QUEUE_LIMIT, RETRY_DELAYS_MS, TURN_REPLY_BYTES } from './limits'
 
 /*
  * Sends a project's webhook its agents' events (docs/webhooks.md
@@ -83,17 +83,28 @@ async function buildPayload(e: AcpConversationEvent, at: number): Promise<Webhoo
     sessionId: e.sessionId,
     ...(e.conversationId !== undefined ? { conversationId: e.conversationId } : {}),
     ...(e.event.type === 'turn-end'
-      ? { event: 'turn.ended' as const, stopReason: e.event.stopReason, ...(e.message !== undefined ? turnMessage(e.message) : {}) }
+      ? { event: 'turn.ended' as const, stopReason: e.event.stopReason, ...(e.reply !== undefined ? capReply(e.reply) : {}) }
       // By code point, so a character outside the BMP is never cut in half.
       : { event: 'error' as const, message: [...e.event.message].slice(0, MESSAGE_CHARS).join('') }),
   }
 }
 
-/** A turn's message, cut to `TURN_MESSAGE_BYTES`. `encodeInto` writes
- *  only whole code points, so a character is never cut in half. */
-function turnMessage(text: string): { message: string; truncated?: true } {
-  const { read } = new TextEncoder().encodeInto(text, new Uint8Array(TURN_MESSAGE_BYTES))
-  return read < text.length ? { message: text.slice(0, read), truncated: true } : { message: text }
+/**
+ * A turn's reply, cut on a code point so its JSON-escaped form fits
+ * `TURN_REPLY_BYTES`: a quote or newline costs two bytes there and other
+ * control characters six, so counting raw UTF-8 would not bound the body.
+ * `truncated` is set when this or the driver cut it.
+ */
+function capReply(reply: { text: string; truncated: boolean }): { reply: string; truncated?: true } {
+  let bytes = 0
+  let end = 0
+  for (const ch of reply.text) {
+    bytes += Buffer.byteLength(JSON.stringify(ch)) - 2
+    if (bytes > TURN_REPLY_BYTES) break
+    end += ch.length
+  }
+  const cut = reply.truncated || end < reply.text.length
+  return { reply: reply.text.slice(0, end), ...(cut ? { truncated: true as const } : {}) }
 }
 
 /** The title the workspace shows: the user's, its agent's, or the one
