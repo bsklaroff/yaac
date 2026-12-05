@@ -137,7 +137,11 @@ So yaac reports the ids it has, and keeps no pairing state of its own.
   adapter puts on the run's closing `usage_update` (`_meta._claude/origin`,
   kind `task-notification`), the first such run if the turn holds several.
   The agent chooses a `runId`, and the prefix keeps one from ever equalling
-  a message's id, which has none. A
+  a message's id, which has none. A `runId` names one run of a background
+  task, and a task that wakes claude many times in one run (a persistent
+  Monitor) names every such turn alike, so `turnId` names a turn but is not
+  unique. Pair replies with messages by `messageIds`, which only ever hold
+  ids the server minted. A
   task notification can also wake claude inside a prompted turn, while it
   holds the prompt open; that turn is still named for its prompt. A prompt
   sent while claude runs by itself joins that turn and names it.
