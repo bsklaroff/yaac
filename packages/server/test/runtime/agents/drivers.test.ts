@@ -3690,6 +3690,43 @@ describe('onAcpConversationEvent', () => {
     ])
   })
 
+  // One read holds a prompt's reply and a steer's `startedNewTurn`: the
+  // conversation ends the prompt's turn, then starts the steer's, which the
+  // tracker had already opened and must not fold into the turn before.
+  it('keeps a turn a steer started in the same read out of the turn it follows', async () => {
+    const tapped: AcpConversationEvent[] = []
+    onAcpConversationEvent((e) => tapped.push(e))
+    const { stream } = await attachedUnder('bypass', 'acp-live')
+    const line = (msg: unknown): string => `${JSON.stringify(msg)}\n`
+    const say = (text: string): string => line({
+      jsonrpc: '2.0', method: 'session/update',
+      params: { sessionId: 'acp-live', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } },
+    })
+    const send = async (text: string): Promise<string> =>
+      (await agentDriver('acp').deliverPrompt(session, 'claude', text, { tool: 'claude', conversationId: 'acp-live' })).messageId!
+    const turnEnds = (): AcpConversationEvent[] => tapped.filter((e) => e.event.type === 'turn-end')
+    const first = await send('first')
+    await vi.waitFor(() => expect(stream.sent().some((m) => m.method === 'session/prompt')).toBe(true))
+    const prompt = stream.sent().find((m) => m.method === 'session/prompt')!
+    stream.feed(say('First answer.'))
+    const second = await send('second')
+    await vi.waitFor(() => expect(stream.sent().some((m) => m.method === '_session/steering')).toBe(true))
+    const steer = stream.sent().find((m) => m.method === '_session/steering')!
+    stream.feed(line({ jsonrpc: '2.0', id: prompt.id, result: { stopReason: 'end_turn' } })
+      + line({ jsonrpc: '2.0', id: steer.id, result: { outcome: 'startedNewTurn' } }))
+    await vi.waitFor(() => expect(turnEnds()).toHaveLength(1))
+    stream.feed(say('Second answer.'))
+    stream.feed(line({
+      jsonrpc: '2.0', method: '_claude/sdkMessage',
+      params: { sessionId: 'acp-live', message: { type: 'system', subtype: 'session_state_changed', state: 'idle' } },
+    }))
+    await vi.waitFor(() => expect(turnEnds()).toHaveLength(2))
+    expect(turnEnds().map((e) => e.turn)).toEqual([
+      { turnId: first, messageIds: [first] },
+      { turnId: second, messageIds: [second], reply: { text: 'Second answer.', truncated: false } },
+    ])
+  })
+
   it('reports a reply cut at its bound as truncated, though trimming brings it back under, and never keeps half a character', async () => {
     const tapped: AcpConversationEvent[] = []
     onAcpConversationEvent((e) => tapped.push(e))

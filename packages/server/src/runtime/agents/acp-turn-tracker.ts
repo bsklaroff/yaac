@@ -119,14 +119,17 @@ export class TurnTracker {
    * this tracker: it ends a prompt's turn only once the read holding the
    * reply has been handled, so a run the agent starts later in that read
    * joins the turn. So every turn closed since the last call is merged into
-   * one, with the turn in progress too when it has begun (a turn already
-   * running when this connection attached, whose prompt it never saw): all
-   * their message ids, the first id known to name one, and the last reply.
+   * one: all their message ids, the first id known to name one, and the last
+   * reply. A turn still running is the next one, which the conversation is
+   * about to start, and stays out. Ids gathered while idle (a steer taken
+   * just after a close) join the merged turn, and with nothing closed the
+   * turn as it stands is the one (a turn already running when this
+   * connection attached, whose prompt it never saw).
    */
   takeEnded(): TrackedTurn {
     const parts = this.closed
     this.closed = []
-    if (parts.length === 0 || this.working || this.messageIds.length > 0 || this.runId !== undefined) {
+    if (parts.length === 0 || (!this.working && (this.messageIds.length > 0 || this.runId !== undefined))) {
       parts.push(this.snapshot())
       this.resetTurn()
     }
