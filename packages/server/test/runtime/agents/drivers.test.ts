@@ -3522,7 +3522,7 @@ describe('onAcpConversationEvent', () => {
     expect(tapped.find((e) => e.event.type === 'turn-end')?.reply?.text).toBe('Summary: the first line is "Hello World!"')
   })
 
-  it('reports a reply cut at its bound as truncated, though trimming brings it back under', async () => {
+  it('reports a reply cut at its bound as truncated, though trimming brings it back under, and never keeps half a character', async () => {
     const tapped: AcpConversationEvent[] = []
     onAcpConversationEvent((e) => tapped.push(e))
     const { stream } = await attachedUnder('bypass', 'acp-live')
@@ -3539,5 +3539,16 @@ describe('onAcpConversationEvent', () => {
     stream.feed(`${JSON.stringify({ jsonrpc: '2.0', id: prompt.id, result: { stopReason: 'end_turn' } })}\n`)
     await vi.waitFor(() => expect(tapped.some((e) => e.event.type === 'turn-end')).toBe(true))
     expect(tapped.find((e) => e.event.type === 'turn-end')?.reply).toEqual({ text: 'a'.repeat(999), truncated: true })
+
+    // The bound falls inside an emoji's surrogate pair, and the leading
+    // spaces trimmed away would make room to send its lone half.
+    await agentDriver('acp').deliverPrompt(session, 'claude', 'again', { tool: 'claude', conversationId: 'acp-live' })
+    await vi.waitFor(() => expect(stream.sent().filter((m) => m.method === 'session/prompt')).toHaveLength(2))
+    const again = stream.sent().filter((m) => m.method === 'session/prompt')[1]
+    stream.feed(say(`${' '.repeat(10)}${'a'.repeat(989)}`))
+    stream.feed(say('😀 and more'))
+    stream.feed(`${JSON.stringify({ jsonrpc: '2.0', id: again.id, result: { stopReason: 'end_turn' } })}\n`)
+    await vi.waitFor(() => expect(tapped.filter((e) => e.event.type === 'turn-end')).toHaveLength(2))
+    expect(tapped.filter((e) => e.event.type === 'turn-end')[1].reply).toEqual({ text: 'a'.repeat(989), truncated: true })
   })
 })

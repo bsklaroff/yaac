@@ -9,9 +9,8 @@ end, but a webhook does not depend on tokens.
 
 In short: one webhook per project, set only by the project's owner in
 person; two events, `turn.ended` (carrying the agent's reply) and
-`error`; every
-request signed with HMAC-SHA256; `https` only, except `http` to loopback;
-delivery in memory and best effort.
+`error`; every request signed with HMAC-SHA256; `https` only, except
+`http` to loopback; delivery in memory and best effort.
 
 ## Why a project
 
@@ -118,7 +117,7 @@ to be parsed from each tool's transcript files.
 `#domain/webhooks`. The ACP driver fires it with each conversation's
 `turn-end` and `error` events (the notices included) and the identity it
 holds: `projectId`, `workspaceId`, `sessionId`, `conversationId` once the
-handshake has named the conversation, and a turn's message. The sender
+handshake has named the conversation, and a turn's reply. The sender
 looks the project's webhook up per event, so the only cost to a
 conversation whose project has none is following its reply.
 

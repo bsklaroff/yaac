@@ -133,8 +133,15 @@ export class TurnReply {
       for (const c of translated.event.content) {
         if (c.type !== 'text') continue
         const room = MAX_REPLY_UNITS - this.text.length
-        if (c.text.length > room) this.cut = true
-        this.text += c.text.slice(0, room)
+        if (c.text.length <= room) {
+          this.text += c.text
+          continue
+        }
+        // Never keep half of a surrogate pair: trimming could free room for
+        // the webhook to send it, and a lone surrogate is not valid UTF-8.
+        const end = isHighSurrogate(c.text.charCodeAt(room - 1)) ? room - 1 : room
+        this.text += c.text.slice(0, end)
+        this.cut = true
       }
     } else if (kind !== undefined && MESSAGE_BREAKS.has(kind)) {
       this.clearText()
@@ -152,6 +159,10 @@ export class TurnReply {
     this.text = ''
     this.cut = false
   }
+}
+
+function isHighSurrogate(unit: number): boolean {
+  return unit >= 0xd800 && unit <= 0xdbff
 }
 
 function parse(line: string): Record<string, unknown> | undefined {
