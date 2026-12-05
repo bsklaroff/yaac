@@ -2,13 +2,18 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import { createHmac } from 'node:crypto'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { execFile } from 'node:child_process'
+import path from 'node:path'
+import { promisify } from 'node:util'
 import { runYaac, setTestGitIdentity } from '#support/cli'
 import {
   CAN_RUN,
   CAN_RUN_ACP,
   NAME,
   REPLY_WITH,
+  createWorkspace,
   createWorkspaceFrom,
+  paneEnv,
   projectId,
   serverEnv,
   startRig,
@@ -18,10 +23,13 @@ import {
 /*
  * `yaac config webhook` through the real binary, on the containerless rig
  * (test/support/containerless-rig.ts): set a loopback receiver, see it in
- * `config show`, have a chat agent's turn delivered to it signed, then
- * rotate the secret and unset it (docs/webhooks.md). The cases run
+ * `config show`, have a chat agent's turns delivered to it signed, each
+ * naming the message `yaac workspace send` or `yaac-mama send` printed,
+ * then rotate the secret and unset it (docs/webhooks.md). The cases run
  * in order, each on the webhook the one before left.
  */
+
+const execFileAsync = promisify(execFile)
 
 interface Received {
   headers: http.IncomingHttpHeaders
@@ -90,7 +98,7 @@ describe.skipIf(!CAN_RUN)('yaac config webhook (real CLI + real server)', () => 
     expect((await runYaac(serverEnv, 'config', 'show', NAME)).stdout).toMatch(new RegExp(`webhook\\s+${hookUrl}`))
   }, 60_000)
 
-  it.skipIf(!CAN_RUN_ACP)('delivers a chat agent\'s ended turn, signed, with its reply', async () => {
+  it.skipIf(!CAN_RUN_ACP)('delivers a chat agent\'s ended turns, signed, with their replies and the ids of their messages', async () => {
     await setTestGitIdentity(serverEnv)
     const reply = `Done. ${'The parser now handles nested quotes. '.repeat(20)}`
     const { workspaceId } = await createWorkspaceFrom(
@@ -113,13 +121,46 @@ describe.skipIf(!CAN_RUN)('yaac config webhook (real CLI + real server)', () => 
         reply: reply.trim(),
       })
       expect(event).not.toHaveProperty('truncated')
+      // The opening message has an id like any other, which names its turn.
+      expect(event.messageIds).toEqual([expect.stringMatching(/^[0-9a-f-]{36}$/)])
+      expect(event.turnId).toBe((event.messageIds as string[])[0])
       await vi.waitFor(async () => {
         expect((await webhook()).stdout).toMatch(/Last delivery: HTTP 204 at /)
       }, { timeout: 10_000, interval: 250 })
+
+      // A person's message and a sibling agent's each print the id their
+      // turn's event names.
+      const turnFor = async (messageId: string): Promise<Record<string, unknown>> => {
+        let found: Record<string, unknown> | undefined
+        await vi.waitFor(() => {
+          found = received.map((r) => JSON.parse(r.body) as Record<string, unknown>)
+            .find((e) => e.event === 'turn.ended' && e.turnId === messageId)
+          expect(found).toBeDefined()
+        }, { timeout: 30_000, interval: 250 })
+        return found!
+      }
+      const sent = await runYaac(serverEnv, 'workspace', 'send', workspaceId, '--prompt', `${REPLY_WITH}Second.`)
+      expect(sent.exitCode, sent.stderr).toBe(0)
+      const personal = /^Message id: (\S+)$/m.exec(sent.stdout)?.[1]
+      expect(personal, sent.stdout).toBeDefined()
+      expect(await turnFor(personal!)).toMatchObject({ messageIds: [personal], reply: 'Second.' })
+
+      const sender = await createWorkspace('--permission-mode', 'accept-edits')
+      try {
+        const env = await paneEnv(sender)
+        const { stdout } = await execFileAsync(path.join(process.cwd(), 'workspace-bin', 'yaac-mama'),
+          ['send', workspaceId.slice(0, 8), `${REPLY_WITH}Third.`],
+          { env: { ...process.env, YAAC_MAMA_URL: env.YAAC_MAMA_URL, YAAC_MAMA_TOKEN: env.YAAC_MAMA_TOKEN } })
+        const viaMama = /^Message id: (\S+)$/m.exec(stdout)?.[1]
+        expect(viaMama, stdout).toBeDefined()
+        expect(await turnFor(viaMama!)).toMatchObject({ messageIds: [viaMama], reply: 'Third.' })
+      } finally {
+        await runYaac(serverEnv, 'workspace', 'stop', sender)
+      }
     } finally {
       await runYaac(serverEnv, 'workspace', 'stop', workspaceId)
     }
-  }, 120_000)
+  }, 180_000)
 
   it('rotates the secret, then unsets the webhook', async () => {
     const rotated = await webhook('--rotate-secret')

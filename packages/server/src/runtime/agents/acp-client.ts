@@ -54,6 +54,7 @@ import {
   chooseAllowOption,
   clientCapabilities,
   agentRunningReport,
+  messageMeta,
   fromOtherSession,
   backgroundWorkReport,
   permissionReply,
@@ -1407,17 +1408,23 @@ export class AcpConversation {
   }
 
   /**
-   * Send a user message; resolves when its turn ends, or once the agent
-   * takes it as a steer. Callers do not await it (panes are fed by events).
-   * `images` follow the text as image blocks; every adapter yaac runs
-   * supports them.
+   * Send a user message. Answers at once with the id it gives the message
+   * (`messageMeta`), and `done`, which resolves when its turn ends, or once
+   * the agent takes it as a steer. Callers do not await `done` (panes are
+   * fed by events). `images` follow the text as image blocks; every adapter
+   * yaac runs supports them.
    *
    * Mid-turn, an adapter that steers gets the message added to the running
    * turn, as its TUI would. Otherwise, or if the agent does not take the
    * steer, it queues behind the turn. Messages are routed one at a time, so
    * one sent while an earlier steer is unanswered cannot overtake it.
    */
-  async prompt(text: string, images: readonly AcpImage[] = [], timeoutMs = 120_000): Promise<void> {
+  prompt(text: string, images: readonly AcpImage[] = [], timeoutMs = 120_000): { messageId: string; done: Promise<void> } {
+    const messageId = randomUUID()
+    return { messageId, done: this.send(messageId, text, images, timeoutMs) }
+  }
+
+  private async send(messageId: string, text: string, images: readonly AcpImage[], timeoutMs: number): Promise<void> {
     try {
       await this.whenReady(timeoutMs)
     } catch (err) {
@@ -1438,10 +1445,10 @@ export class AcpConversation {
     const routed = this.intake.then(async () => {
       // On a reattach, steering depends on whether the recovered turn runs.
       await this.whenStatus(() => this.statusKnown)
-      if (this.isBusy && this.queue.length === 0 && this.deps.profile?.steers === true && await this.steer(blocks)) {
+      if (this.isBusy && this.queue.length === 0 && this.deps.profile?.steers === true && await this.steer(messageId, blocks)) {
         return { done: Promise.resolve() }
       }
-      return { done: this.enqueue({ id: randomUUID(), text, images: images.length, blocks }) }
+      return { done: this.enqueue({ id: messageId, text, images: images.length, blocks }) }
     })
     this.intake = routed
     return (await routed).done
@@ -1457,12 +1464,12 @@ export class AcpConversation {
    * `session/prompt` of ours. Like any turn the agent starts, it runs until
    * the agent reports itself idle (`agentRunningReport`).
    */
-  private async steer(prompt: Array<Record<string, string>>): Promise<boolean> {
+  private async steer(messageId: string, prompt: Array<Record<string, string>>): Promise<boolean> {
     try {
       const result = await this.peer.request<{ outcome?: string }>(ACP.sessionSteer, {
         sessionId: this.sessionId,
         prompt,
-        _meta: { steering: { idleBehavior: 'promptRequired' } },
+        _meta: { steering: { idleBehavior: 'promptRequired' }, ...messageMeta(messageId) },
       })
       if (result.outcome === 'startedNewTurn') this.setAgentRunning(true)
       if (result.outcome === 'injected' || result.outcome === 'startedNewTurn') return true
@@ -1517,7 +1524,7 @@ export class AcpConversation {
         const next = this.queue.shift()
         if (next === undefined) return
         this.publishQueue()
-        await this.runTurn(next.blocks).then(next.resolve, next.reject)
+        await this.runTurn(next.id, next.blocks).then(next.resolve, next.reject)
       }
     } finally {
       this.draining = false
@@ -1525,7 +1532,7 @@ export class AcpConversation {
   }
 
   /** One prompt turn. */
-  private async runTurn(prompt: Array<Record<string, string>>): Promise<void> {
+  private async runTurn(messageId: string, prompt: Array<Record<string, string>>): Promise<void> {
     if (this.closed) throw new PromptNotRunError('conversation is closed')
     if (this.sessionId === undefined) throw new PromptNotRunError('no ACP session')
     this.setBusy(true)
@@ -1533,6 +1540,7 @@ export class AcpConversation {
       const result = await this.peer.request<AcpPromptResult>(ACP.sessionPrompt, {
         sessionId: this.sessionId,
         prompt,
+        _meta: messageMeta(messageId),
       })
       this.endTurn(result.stopReason)
     } catch (err) {

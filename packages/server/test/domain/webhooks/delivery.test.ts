@@ -132,7 +132,9 @@ afterEach(() => {
 
 describe('sendWebhookEvent', () => {
   it("posts a signed turn.ended carrying the turn's reply", async () => {
-    sendWebhookEvent(turnEnded({ reply: { text: 'Fixed the parser.', truncated: false } }))
+    sendWebhookEvent(turnEnded({
+      turn: { turnId: 'msg-1', messageIds: ['msg-1', 'msg-2'], stopReason: 'end_turn', reply: { text: 'Fixed the parser.', truncated: false } },
+    }))
     await until(() => calls.length === 1)
 
     const [call] = calls
@@ -147,6 +149,8 @@ describe('sendWebhookEvent', () => {
       title: 'Fix the flaky test',
       sessionId: 'session-1',
       conversationId: CONVERSATION,
+      turnId: 'msg-1',
+      messageIds: ['msg-1', 'msg-2'],
       stopReason: 'end_turn',
       reply: 'Fixed the parser.',
     })
@@ -163,7 +167,7 @@ describe('sendWebhookEvent', () => {
   })
 
   it('cuts a reply to its JSON-escaped byte cap on a code point, flagging it truncated', async () => {
-    const reply = (text: string): AcpConversationEvent => turnEnded({ reply: { text, truncated: false } })
+    const reply = (text: string): AcpConversationEvent => turnEnded({ turn: { messageIds: [], stopReason: 'end_turn', reply: { text, truncated: false } } })
     // The cap of 20 counts JSON-escaped UTF-8: an emoji is 4 bytes and never
     // cut in half, a quote 2 (`\"`), a control character 6 (`\u0001`).
     sendWebhookEvent(reply(`Fixed: ${'😀'.repeat(4)}`))
@@ -180,11 +184,13 @@ describe('sendWebhookEvent', () => {
   it('sends a turn.ended without a reply, one the driver cut, and an error with its message, capped, and its launch', async () => {
     sendWebhookEvent(turnEnded({ event: { type: 'turn-end', stopReason: 'cancelled' } }))
     // One the driver already cut is reported cut though it fits.
-    sendWebhookEvent(turnEnded({ reply: { text: 'Fits.', truncated: true } }))
+    sendWebhookEvent(turnEnded({ turn: { messageIds: [], stopReason: 'end_turn', reply: { text: 'Fits.', truncated: true } } }))
     // A failed handshake has no conversation yet.
     sendWebhookEvent({ ...failed(`ACP handshake failed: ${'é'.repeat(600)}`), workspaceId: ROUTINE_WS })
     await until(() => calls.length === 3)
-    expect(calls[0].payload).toMatchObject({ event: 'turn.ended', stopReason: 'cancelled' })
+    // One the driver followed nothing of has no ids.
+    expect(calls[0].payload).toMatchObject({ event: 'turn.ended', messageIds: [], stopReason: 'cancelled' })
+    expect(calls[0].payload).not.toHaveProperty('turnId')
     expect(calls[0].payload).not.toHaveProperty('reply')
     expect(calls[0].payload).not.toHaveProperty('truncated')
     expect(calls[1].payload).toMatchObject({ reply: 'Fits.', truncated: true })

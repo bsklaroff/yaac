@@ -2954,7 +2954,9 @@ export type WebhookEvent = {
   sessionId: string
   conversationId?: string
 } & (
-  | { event: 'turn.ended'; stopReason: AcpStopReason; reply?: string; truncated?: true }
+  /** `messageIds` and `turnId` pair the turn with the messages sent
+   *  (docs/webhooks.md "Pairing replies"). */
+  | { event: 'turn.ended'; turnId?: string; messageIds: string[]; stopReason: AcpStopReason; reply?: string; truncated?: true }
   | { event: 'error'; message: string }
 )
 

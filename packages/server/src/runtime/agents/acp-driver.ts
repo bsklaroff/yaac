@@ -36,7 +36,7 @@ import { AcpConversation } from './acp-client'
 import { readAcpRecovery, readRecordedSessionNew } from './acp-log'
 import { type JsonRpcTransport } from './acp-jsonrpc'
 import { ControlModeConnection } from './control-mode'
-import { TurnReply } from './acp-turn-reply'
+import { TurnTracker, type TrackedTurn } from './acp-turn-tracker'
 import {
   acpHandshakeHold,
   acpRefusal,
@@ -123,8 +123,8 @@ const openConnections = new Set<AcpConnection>()
 /**
  * A turn ending or an error in an `acp` conversation, with the session it
  * belongs to. `conversationId` is absent until the handshake has given
- * one. A turn's end carries its final agent message as `reply`
- * (`TurnReply`), absent when it ended on anything else.
+ * one. A turn's end carries what `TurnTracker` followed of it: its ids
+ * and its final agent message.
  */
 export interface AcpConversationEvent {
   projectId: string
@@ -132,7 +132,7 @@ export interface AcpConversationEvent {
   sessionId: string
   conversationId?: string
   event: Extract<AcpEventInit, { type: 'turn-end' | 'error' }>
-  reply?: { text: string; truncated: boolean }
+  turn?: TrackedTurn
 }
 
 let conversationEventListener: ((event: AcpConversationEvent) => void) | undefined
@@ -149,16 +149,17 @@ export function onAcpConversationEvent(fn: (event: AcpConversationEvent) => void
 /**
  * Wrap a streamd `ctrl` stream as the JSON-RPC peer's transport. `ctrl`
  * carries newline-delimited JSON with no framing of its own. `turn`
- * follows every line in both directions, each received line as soon as
- * the peer has taken it; a fault there is logged and never reaches the
+ * follows every line in both directions, each received line before the
+ * peer takes it, so a turn's end has been seen there by the time the
+ * conversation says so; a fault there is logged and never reaches the
  * stream.
  */
-function ctrlTransport(child: StreamChild, turn: TurnReply): JsonRpcTransport {
+function ctrlTransport(child: StreamChild, turn: TurnTracker): JsonRpcTransport {
   const follow = (step: () => void): void => {
     try {
       step()
     } catch (err) {
-      serverLog(`[server] acp-driver: the turn's reply could not follow a line: ${String(err)}`)
+      serverLog(`[server] acp-driver: the turn tracker could not follow a line: ${String(err)}`)
     }
   }
   // Chunks split on TCP boundaries, possibly mid-character. Decoding each
@@ -173,8 +174,8 @@ function ctrlTransport(child: StreamChild, turn: TurnReply): JsonRpcTransport {
     onData: (cb) => child.stdout?.on('data', (chunk) => {
       const text = typeof chunk === 'string' ? chunk : decoder.write(chunk)
       for (const piece of text.split(/(?<=\n)/)) {
-        cb(piece)
         follow(() => turn.received(piece))
+        cb(piece)
       }
     }),
     onClose: (cb) => {
@@ -402,7 +403,7 @@ class AcpConnection extends ControlModeConnection {
     const entry: Attached = { handle, tool, session, posture: session.permissionMode, panePid: pane.pid, child }
     const panePid = pane.pid !== '' ? { panePid: pane.pid } : {}
     this.attached.set(handle, entry)
-    const turn = new TurnReply(() => entry.conversationId)
+    const turn = new TurnTracker(() => entry.conversationId)
     const profile = acpAdapterFor(tool)
     // Messages the previous connection to this conversation still had queued.
     const queue = resumeSessionId === undefined
@@ -422,13 +423,14 @@ class AcpConnection extends ControlModeConnection {
       permissionMode: () => entry.posture,
       onEvent: (event) => {
         if (event.type !== 'turn-end' && event.type !== 'error') return
+        const ended = event.type === 'turn-end' ? turn.takeEnded() : undefined
         conversationEventListener?.({
           projectId: this.session.projectId,
           workspaceId: this.session.workspaceId,
           sessionId: entry.session.sessionId,
           ...(entry.conversationId !== undefined ? { conversationId: entry.conversationId } : {}),
           event,
-          ...(event.type === 'turn-end' && turn.reply !== undefined ? { reply: turn.reply } : {}),
+          ...(ended !== undefined ? { turn: ended } : {}),
         })
       },
       // Read at each handshake, from the session as last listed.
@@ -647,14 +649,14 @@ export const acpDriver: AgentDriver = {
 
   /**
    * Deliver a user message. Resolves once a conversation on `handle` has
-   * finished its handshake and been handed the message, not when the agent
-   * answers, so a send does not block for a turn. A connection that drops
+   * finished its handshake and been handed the message, with the id it
+   * gave the message, not when the agent answers, so a send does not block for a turn. A connection that drops
    * before its handshake ends is replaced by a re-dial, so its replacement
    * is waited for too. Rejects if none is ready within
    * `PROMPT_ATTACH_TIMEOUT_MS`: such a message would never be taken. Rejects
    * at once, saying why, when the agent there is not signed in.
    */
-  async deliverPrompt(session: DrivenWorkspace, handle: string, text: string): Promise<void> {
+  async deliverPrompt(session: DrivenWorkspace, handle: string, text: string): Promise<{ messageId: string }> {
     const deadline = Date.now() + PROMPT_ATTACH_TIMEOUT_MS
     let failed: AcpConversation | undefined
     let why = 'no chat connection attached'
@@ -674,10 +676,11 @@ export const acpDriver: AgentDriver = {
         why = err instanceof Error ? err.message : String(err)
         continue
       }
-      void conversation.prompt(text).catch((err: unknown) => {
+      const { messageId, done } = conversation.prompt(text)
+      void done.catch((err: unknown) => {
         serverLog(`[server] acp-driver ${session.workspaceId}/${handle}: prompt failed: ${String(err)}`)
       })
-      return
+      return { messageId }
     }
   },
 }
