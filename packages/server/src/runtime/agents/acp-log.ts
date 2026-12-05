@@ -26,6 +26,7 @@ import {
 } from './acp-protocol'
 import { asRecord, asString } from '#lib/narrow'
 import { openSandboxFile, type SandboxFile } from './sandbox-fs'
+import { TurnTracker, type TrackedTurn } from './acp-turn-tracker'
 import { serverLog } from '#lib/log'
 import { ACP_PAGE_SPAN, acpPageOf, type AcpEvent, type AcpEventInit, type AcpTranscriptPage } from '@yaac/shared/acp'
 
@@ -334,6 +335,57 @@ async function lifeOf(handle: FileHandle): Promise<AcpLife | undefined> {
   const id = asString(params?.id)
   const startedAt = asString(params?.startedAt)
   return msg?.method === ACPD.life && id !== undefined && startedAt !== undefined ? { id, startedAt } : undefined
+}
+
+/** A finished turn as the record shows it, dated by its last time mark. */
+export type RecordedTurn = TrackedTurn & { at?: number }
+
+/**
+ * The turns a record's life finished, oldest first, read through the same
+ * `TurnTracker` the webhook follows live, so the two find the same turns:
+ * only those after the first one named `after` when the record holds it,
+ * and at most `limit`, with `more` saying the record held more. Memory stays
+ * bounded by `limit` replies however long the record is.
+ */
+export async function readAcpTurns(
+  ref: AcpRecordRef,
+  { after, limit }: { after?: string; limit: number },
+): Promise<{ turns: RecordedTurn[]; more: boolean }> {
+  const handle = await openRecord(ref)
+  if (handle === null) return { turns: [], more: false }
+  try {
+    const tracker = new TurnTracker()
+    let all: RecordedTurn[] = []
+    let since: RecordedTurn[] | undefined
+    let more = false
+    let mark: number | undefined
+    for await (const line of recordLines(handle)) {
+      const msg = parseLine(line)
+      if (msg?.method === ACPD.time) {
+        const at = asRecord(msg.params)?.at
+        if (typeof at === 'number' && Number.isFinite(at)) mark = at
+        continue
+      }
+      const turn = tracker.recorded(line)
+      if (turn === undefined) continue
+      const dated = mark !== undefined ? { ...turn, at: mark } : turn
+      // Until `after` turns up every turn is kept, since it may never come;
+      // past `limit` only the first `limit` are needed if it does not.
+      if (since !== undefined) {
+        if (since.length < limit) since.push(dated)
+        else more = true
+      } else if (after !== undefined && turn.turnId === after) {
+        since = []
+        all = []
+      } else if (all.length < limit + 1) {
+        all.push(dated)
+      }
+    }
+    if (since !== undefined) return { turns: since, more }
+    return { turns: all.slice(0, limit), more: all.length > limit }
+  } finally {
+    await handle.close()
+  }
 }
 
 /**

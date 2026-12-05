@@ -143,7 +143,8 @@ So yaac reports the ids it has, and keeps no pairing state of its own.
   started by itself (codex, pi and omp report one, but name no run), and a
   turn already running when the server attached to the conversation, after
   a server restart or a dropped connection, whose opening the server never
-  saw (its `messageIds` are then empty or partial too).
+  saw (its `messageIds` are then empty or partial too). The turns route,
+  which reads the whole record, names such a turn ("Reconciling").
 
 The driver derives both in the same pass that follows the reply
 (`TurnTracker` in `#runtime/agents`), from the requests it sends and their
@@ -240,10 +241,42 @@ a receiver can drop a repeat.
   the server stops are gone. A turn that ends while the server is
   disconnected from acpd or restarting sends no `turn.ended`: closing a
   conversation emits nothing, and reattaching finds the turn idle without
-  an edge. A receiver that must not miss a turn reconciles through the API.
+  an edge. A receiver that must not miss a turn reconciles through the
+  turns route ("Reconciling").
 - **The last outcome** (time, and status or error) of the latest attempt
   is kept in memory and answered as `lastDelivery` by
   `GET /project/:projectId/webhook`. A change of target clears it.
+
+### Reconciling
+
+The webhook is the fast path; `GET
+/workspace/:id/conversations/:conversationId/turns?after=<turnId>` is how a
+receiver catches up on turns whose `turn.ended` it never got. It answers
+`{ life, turns, more? }`: the finished turns of the conversation's current
+agent life, oldest first, each with the fields `turn.ended` carries
+(`turnId`, `messageIds`, `stopReason`, `reply`, `truncated`) and `at`, the
+time acpd's record dates the turn's end to (within a second; absent from a
+record with no time marks). `after` lists only the turns after the one it
+names. At most 100 come at once (`TURNS_PAGE`), with `more: true` when
+there are others, which a receiver fetches with the last one's `turnId`.
+
+It reads acpd's record of the life (docs/agent-modes.md "How content
+reaches a pane") through the same `TurnTracker` the driver follows live, so
+the route and the webhook find the same turns, ids and replies, capped
+alike. The record holds both directions: the requests the server sent, the
+agent's replies to them, and claude's running and idle reports.
+
+Earlier lives are rebuilt from each tool's own history, which keeps no
+ids, so the route answers the current life only. A receiver keeps the
+`life` it last saw beside its cursor: a different `life` means the agent
+restarted and the cursor is gone, and a cursor the life does not hold
+lists the life from its first turn. A turn still running is not listed.
+
+A `tui` conversation has no record of its turns, so the route refuses it
+with `NOT_SUPPORTED` (501) rather than answering an empty list, which
+would read as no turn having finished. It answers under both drivers alike,
+since both keep the record on a host path, and like the transcript route it
+is open to anyone who may read the workspace.
 
 ### URL rules
 
@@ -276,11 +309,12 @@ a receiver can drop a repeat.
   with it: `url`, `sealedSecret`, `createdAt`.
 - **`#domain/webhooks`**: `settings.ts` sets, rotates, removes and reads a
   webhook with its authorization and URL rules; `delivery.ts` is the
-  sender (payload, signature, queue, retries, last outcome), and
-  `limits.ts` holds its bounds.
+  sender (payload, signature, queue, retries, last outcome), `turns.ts`
+  answers the turns route, and `limits.ts` holds the bounds of both.
 - **Routes**: `GET /project/:projectId/webhook` (URL and last outcome),
   `PUT` with `{ url?, rotateSecret? }` (answers the secret when it made
-  one), `DELETE`.
+  one), `DELETE`; `GET /workspace/:id/conversations/:conversationId/turns`
+  (`turns.ts`, "Reconciling").
 - **CLI**: `yaac config webhook <project> [url] [--rotate-secret]
   [--unset]` shows, sets, rotates and removes it, printing a new secret
   once; `yaac config show` lists the URL.

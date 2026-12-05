@@ -8,7 +8,9 @@
  * record: the record may already hold the next prompt by the time a reader
  * gets to it, may not yet show the final chunks where it is read over NFS,
  * and is costly to read from the start. The stream is in order, so what
- * came before a turn's end is exactly that turn's.
+ * came before a turn's end is exactly that turn's. The record holds the
+ * same lines in the same order, so the turns route, which feeds a whole
+ * record through `recorded`, finds the turns the webhook reported.
  *
  * It reads each message on its own and keeps only the message so far, the
  * requests awaiting replies and a few flags, so following every connection
@@ -44,6 +46,11 @@ const MESSAGE_BREAKS = new Set([
 
 /** Updates only a run's own output starts with; see `runEnded`. */
 const RUN_STARTS = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'plan'])
+
+/** The requests of the server's that move a turn, as a record holds them. */
+const SENT_METHODS: ReadonlySet<string> = new Set([
+  ACP.sessionNew, ACP.sessionLoad, ACP.sessionPrompt, ACP.sessionSteer, ACP.sessionCancel,
+])
 
 /** An unfinished line longer than this is skipped. */
 const MAX_LINE_CHARS = 32 * 1024 * 1024
@@ -111,6 +118,21 @@ export class TurnTracker {
       const msg = parse(line)
       if (msg !== undefined) this.step(() => this.receive(msg))
     }
+  }
+
+  /**
+   * A line of acpd's record, which holds both directions: what the server
+   * sends is told by its method, and every reply is read as one to the
+   * server's requests, whose ids never collide with the agent's (the
+   * server's carry a prefix). Answers the turn the line ended, if any.
+   */
+  recorded(line: string): TrackedTurn | undefined {
+    const msg = parse(line)
+    if (msg === undefined) return undefined
+    const sent = typeof msg.method === 'string' && SENT_METHODS.has(msg.method)
+    this.ended = undefined
+    this.step(() => (sent ? this.send(msg) : this.receive(msg)))
+    return this.ended
   }
 
   /**

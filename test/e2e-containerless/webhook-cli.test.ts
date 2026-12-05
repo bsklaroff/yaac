@@ -13,6 +13,7 @@ import {
   REPLY_WITH,
   createWorkspace,
   createWorkspaceFrom,
+  origin,
   paneEnv,
   projectId,
   serverEnv,
@@ -146,17 +147,34 @@ describe.skipIf(!CAN_RUN)('yaac config webhook (real CLI + real server)', () => 
       expect(await turnFor(personal!)).toMatchObject({ messageIds: [personal], reply: 'Second.' })
 
       const sender = await createWorkspace('--permission-mode', 'accept-edits')
+      let viaMama: string | undefined
       try {
         const env = await paneEnv(sender)
         const { stdout } = await execFileAsync(path.join(process.cwd(), 'workspace-bin', 'yaac-mama'),
           ['send', workspaceId.slice(0, 8), `${REPLY_WITH}Third.`],
           { env: { ...process.env, YAAC_MAMA_URL: env.YAAC_MAMA_URL, YAAC_MAMA_TOKEN: env.YAAC_MAMA_TOKEN } })
-        const viaMama = /^Message id: (\S+)$/m.exec(stdout)?.[1]
+        viaMama = /^Message id: (\S+)$/m.exec(stdout)?.[1]
         expect(viaMama, stdout).toBeDefined()
         expect(await turnFor(viaMama!)).toMatchObject({ messageIds: [viaMama], reply: 'Third.' })
       } finally {
         await runYaac(serverEnv, 'workspace', 'stop', sender)
       }
+
+      // The turns route answers the turns the webhook reported, read back
+      // from acpd's record, and pages on from a cursor.
+      const delivered = received.map((r) => JSON.parse(r.body) as Record<string, unknown>)
+        .filter((e) => e.event === 'turn.ended' && e.workspaceId === workspaceId)
+        .map(({ turnId, messageIds, stopReason, reply: said }) => ({ turnId, messageIds, stopReason, reply: said }))
+      const conversationId = String(event.conversationId)
+      const turnsUrl = `${origin()}/api/workspace/${workspaceId}/conversations/${conversationId}/turns`
+      const listed = await (await fetch(turnsUrl)).json() as { life?: string; turns: Array<Record<string, unknown>> }
+      expect(listed.life).toEqual(expect.any(String))
+      expect(listed.turns.map(({ at, ...turn }) => {
+        expect(at).toEqual(expect.any(Number))
+        return turn
+      })).toEqual(delivered)
+      const after = await (await fetch(`${turnsUrl}?after=${personal!}`)).json() as { turns: Array<{ turnId: string }> }
+      expect(after.turns.map((t) => t.turnId)).toEqual([viaMama])
     } finally {
       await runYaac(serverEnv, 'workspace', 'stop', workspaceId)
     }
