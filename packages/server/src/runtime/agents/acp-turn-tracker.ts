@@ -15,24 +15,25 @@
  * costs little.
  */
 
-import type { AcpStopReason } from '@yaac/shared/acp'
-import { ACP, ACPD, agentRunningReport, fromOtherSession, messageIdOf, toStopReason, translateSessionUpdate } from './acp-protocol'
+import { ACP, ACPD, agentRunningReport, fromOtherSession, messageIdOf, translateSessionUpdate } from './acp-protocol'
 import { MAX_REPLY_UNITS } from './acp-limits'
 import { asRecord, asString } from '#lib/narrow'
+import { serverLog } from '#lib/log'
 
 /**
  * A finished turn. `messageIds` are the server's ids (`messageMeta`) of the
  * prompt that opened it and of every steer the agent took into it, in the
  * order sent. `turnId` is the id of the message that opened it, or for a
- * run claude started by itself the `runId` of the first task notification
- * that closed a run in it; absent when neither is known (docs/webhooks.md
- * "Pairing replies"). `reply` is absent when it ended on anything but agent
- * text, and `truncated` says text past `MAX_REPLY_UNITS` was dropped.
+ * run claude started by itself `run:` and the `runId` of the first task
+ * notification that closed a run in it; absent when neither is known
+ * (docs/webhooks.md "Pairing replies"). The prefix keeps a run's id, which
+ * the agent chooses, from ever equalling a message's. `reply` is absent
+ * when it ended on anything but agent text, and `truncated` says text past
+ * `MAX_REPLY_UNITS` was dropped.
  */
 export interface TrackedTurn {
   turnId?: string
   messageIds: string[]
-  stopReason: AcpStopReason
   reply?: { text: string; truncated: boolean }
 }
 
@@ -82,13 +83,12 @@ export class TurnTracker {
    * turn, but the agent may report itself idle only after more lines.
    */
   private atReply: { text: string; cut: boolean } | undefined
-  /** The running turn's ids and stop reason; see `TrackedTurn`. */
+  /** The running turn's ids; see `TrackedTurn`. */
   private messageIds: string[] = []
   private openedBy: string | undefined
   private runId: string | undefined
-  private stopReason: AcpStopReason = 'end_turn'
-  /** The turn that ended last, until `takeEnded` takes it. */
-  private ended: TrackedTurn | undefined
+  /** The turns this tracker closed since `takeEnded` last took them. */
+  private closed: TrackedTurn[] = []
 
   /** `sessionId` answers the conversation's session where no handshake
    *  passes by, as on a reattach. */
@@ -114,15 +114,29 @@ export class TurnTracker {
   }
 
   /**
-   * The turn the conversation just ended, for its `turn-end`: the last one
-   * this tracker saw end, or, when it saw none since the last call (a turn
-   * already running when this connection attached, whose prompt it never
-   * saw), the one in progress as it stands.
+   * The turn the conversation just ended, for its `turn-end`. The
+   * conversation decides where a turn ends, and can see fewer ends than
+   * this tracker: it ends a prompt's turn only once the read holding the
+   * reply has been handled, so a run the agent starts later in that read
+   * joins the turn. So every turn closed since the last call is merged into
+   * one, with the turn in progress too when it has begun (a turn already
+   * running when this connection attached, whose prompt it never saw): all
+   * their message ids, the first id known to name one, and the last reply.
    */
   takeEnded(): TrackedTurn {
-    const ended = this.ended ?? this.snapshot()
-    this.ended = undefined
-    return ended
+    const parts = this.closed
+    this.closed = []
+    if (parts.length === 0 || this.working || this.messageIds.length > 0 || this.runId !== undefined) {
+      parts.push(this.snapshot())
+      this.resetTurn()
+    }
+    const turnId = parts.find((p) => p.turnId !== undefined)?.turnId
+    const reply = parts.at(-1)?.reply
+    return {
+      ...(turnId !== undefined ? { turnId } : {}),
+      messageIds: parts.flatMap((p) => p.messageIds),
+      ...(reply !== undefined ? { reply } : {}),
+    }
   }
 
   /** Whether a prompt of ours is unanswered or the agent reports itself
@@ -131,27 +145,38 @@ export class TurnTracker {
     return this.prompts.size > 0 || this.running
   }
 
-  /** Apply one line, and close the turn if it ended it. */
+  /**
+   * Apply one line, and close the turn if it ended it. A fault is logged
+   * and costs only this line, never the lines after it in the same read.
+   */
   private step(apply: () => void): void {
     const was = this.working
-    apply()
+    try {
+      apply()
+    } catch (err) {
+      serverLog(`[server] turn tracker: could not follow a line: ${String(err)}`)
+    }
     if (!was || this.working) return
-    this.ended = this.snapshot()
-    this.messageIds = []
-    this.openedBy = undefined
-    this.runId = undefined
-    this.stopReason = 'end_turn'
+    this.closed.push(this.snapshot())
+    this.resetTurn()
   }
 
   private snapshot(): TrackedTurn {
-    const turnId = this.openedBy ?? this.runId
+    const turnId = this.openedBy ?? (this.runId !== undefined ? `run:${this.runId}` : undefined)
     const reply = this.reply
     return {
       ...(turnId !== undefined ? { turnId } : {}),
       messageIds: [...this.messageIds],
-      stopReason: this.stopReason,
       ...(reply !== undefined ? { reply } : {}),
     }
+  }
+
+  /** Forget a closed turn's ids and reply, so none leak into the next. */
+  private resetTurn(): void {
+    this.messageIds = []
+    this.openedBy = undefined
+    this.runId = undefined
+    this.atReply = undefined
   }
 
   /** The reply as it stands: the message as the last prompt's reply found
@@ -209,9 +234,8 @@ export class TurnTracker {
       if (this.prompts.delete(msg.id)) {
         this.atReply = { text: this.text, cut: this.cut }
         // As `AcpConversation.runTurn`: a refused prompt drops the adapter's
-        // report, and keeps the stop reason the turn had.
+        // report.
         if (msg.error !== undefined) this.running = false
-        else this.stopReason = toStopReason(asRecord(msg.result)?.stopReason)
       }
       if (this.steers.has(msg.id)) {
         const messageId = this.steers.get(msg.id)
@@ -219,9 +243,11 @@ export class TurnTracker {
         const outcome = asRecord(msg.result)?.outcome
         if (outcome === 'injected') {
           this.steered = true
-          if (messageId !== undefined && this.working) this.messageIds.push(messageId)
+          if (messageId !== undefined) this.messageIds.push(messageId)
         } else if (outcome === 'startedNewTurn') {
-          // The agent began a turn for it, as `AcpConversation.steer` reads it.
+          // The agent began a turn for it, as `AcpConversation.steer` reads
+          // it, which is a new message as any run it starts itself is.
+          if (!this.running) this.newRun()
           this.running = true
           if (messageId !== undefined) {
             this.messageIds.push(messageId)
@@ -236,7 +262,6 @@ export class TurnTracker {
       this.prompts.clear()
       this.steers.clear()
       this.running = false
-      this.stopReason = 'cancelled'
       return
     }
     // A subagent's session, or a claude subagent's update in this one,

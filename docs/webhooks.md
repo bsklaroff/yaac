@@ -133,9 +133,11 @@ So yaac reports the ids it has, and keeps no pairing state of its own.
   again as the next turn's prompt, under the same id.
 - **`turnId`** names the turn. For a turn a message opened (a prompt, or a
   steer the agent started a new turn for) it is that message's id. For a
-  run claude started by itself it is the `runId` claude's adapter puts on
-  the run's closing `usage_update` (`_meta._claude/origin`, kind
-  `task-notification`), the first such run if the turn holds several. A
+  run claude started by itself it is `run:` and the `runId` claude's
+  adapter puts on the run's closing `usage_update` (`_meta._claude/origin`,
+  kind `task-notification`), the first such run if the turn holds several.
+  The agent chooses a `runId`, and the prefix keeps one from ever equalling
+  a message's id, which has none. A
   task notification can also wake claude inside a prompted turn, while it
   holds the prompt open; that turn is still named for its prompt. A prompt
   sent while claude runs by itself joins that turn and names it.
@@ -148,7 +150,12 @@ So yaac reports the ids it has, and keeps no pairing state of its own.
 The driver derives both in the same pass that follows the reply
 (`TurnTracker` in `#runtime/agents`), from the requests it sends and their
 replies and the agent's own running and idle reports, which are the lines
-acpd's record holds.
+acpd's record holds. Where a turn ends is the conversation's call, and it
+can see fewer ends than the lines show: it ends a prompt's turn only once
+the read holding the reply has been handled, so a run claude starts later
+in that same read joins the turn. The tracker then merges what it saw into
+the one turn the conversation ended: every message id, the first id that
+names one of them, and the last reply.
 
 ### The tap
 
@@ -175,13 +182,13 @@ The ACP driver follows it live (`TurnTracker` in `#runtime/agents`) from
 every line its connection sends and receives, and fixes it at the reply
 that ends a prompt's turn. It reads each message on its own and keeps only
 the message so far, the requests awaiting replies and whether the agent is
-running, so it costs every connection little. Reading the record instead would race the turn's end:
-the next queued prompt goes out within microtasks of it, and where the
-record is read over NFS its final chunks may not be visible yet. Reading
-only the stream also needs no read of the record per turn. A turn that
-ends with no agent text (a cancel, a refusal, a tool call last) sends no
-`reply`, and a connection that attached mid-message has only what it saw
-of it.
+running, so it costs every connection little. Reading the record instead
+would race the turn's end: the next queued prompt goes out within
+microtasks of it, and where the record is read over NFS its final chunks
+may not be visible yet. Reading only the stream also needs no read of the
+record per turn. A turn that ends with no agent text (a cancel, a refusal,
+a tool call last) sends no `reply`, and a connection that attached mid-
+message has only what it saw of it.
 
 It is sent whole, so a receiver rarely needs to call back into the API,
 up to 64 KiB of its JSON-escaped UTF-8 (`TURN_REPLY_BYTES` in

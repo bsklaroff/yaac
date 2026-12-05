@@ -151,30 +151,22 @@ export function onAcpConversationEvent(fn: (event: AcpConversationEvent) => void
  * carries newline-delimited JSON with no framing of its own. `turn`
  * follows every line in both directions, each received line before the
  * peer takes it, so a turn's end has been seen there by the time the
- * conversation says so; a fault there is logged and never reaches the
- * stream.
+ * conversation says so. The tracker contains its own faults, line by line.
  */
 function ctrlTransport(child: StreamChild, turn: TurnTracker): JsonRpcTransport {
-  const follow = (step: () => void): void => {
-    try {
-      step()
-    } catch (err) {
-      serverLog(`[server] acp-driver: the turn tracker could not follow a line: ${String(err)}`)
-    }
-  }
   // Chunks split on TCP boundaries, possibly mid-character. Decoding each
   // chunk alone would silently corrupt multi-byte characters inside JSON
   // strings; StringDecoder holds the incomplete tail.
   const decoder = new StringDecoder('utf8')
   return {
     write: (data) => {
-      follow(() => turn.sent(data))
+      turn.sent(data)
       child.stdin?.write(data)
     },
     onData: (cb) => child.stdout?.on('data', (chunk) => {
       const text = typeof chunk === 'string' ? chunk : decoder.write(chunk)
       for (const piece of text.split(/(?<=\n)/)) {
-        follow(() => turn.received(piece))
+        turn.received(piece)
         cb(piece)
       }
     }),
@@ -648,13 +640,14 @@ export const acpDriver: AgentDriver = {
   },
 
   /**
-   * Deliver a user message. Resolves once a conversation on `handle` has
-   * finished its handshake and been handed the message, with the id it
-   * gave the message, not when the agent answers, so a send does not block for a turn. A connection that drops
-   * before its handshake ends is replaced by a re-dial, so its replacement
-   * is waited for too. Rejects if none is ready within
-   * `PROMPT_ATTACH_TIMEOUT_MS`: such a message would never be taken. Rejects
-   * at once, saying why, when the agent there is not signed in.
+   * Deliver a user message. Resolves, with the id the conversation gave
+   * the message, once a conversation on `handle` has finished its handshake
+   * and been handed the message, not when the agent answers, so a send does
+   * not block for a turn. A connection that drops before its handshake ends
+   * is replaced by a re-dial, so its replacement is waited for too. Rejects
+   * if none is ready within `PROMPT_ATTACH_TIMEOUT_MS`: such a message would
+   * never be taken. Rejects at once, saying why, when the agent there is not
+   * signed in.
    */
   async deliverPrompt(session: DrivenWorkspace, handle: string, text: string): Promise<{ messageId: string }> {
     const deadline = Date.now() + PROMPT_ATTACH_TIMEOUT_MS
