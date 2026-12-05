@@ -10,13 +10,13 @@ are at the end.
 
 In docs/plans/pamir.md a relay that restarts ends every connection it
 carries ("What a restart costs"). Every sandbox's connection to its
-broker goes with it, and every stream the server holds to a workspace.
-For yaac that is each agent's request to its model cut off part way, and
-every terminal reconnecting, each time Pamir is upgraded. Replacing
-pamird ends an exec in flight and the registry a push or a pull, each of
-which its caller starts again, and neither touches a carried
-connection. The relay is the one program of the three whose replacement
-every user of a machine sees.
+egress proxy goes with it, and every stream the server holds to a
+workspace. For yaac that is each agent's request to its model cut off
+part way, and every terminal reconnecting, each time Pamir is upgraded.
+Replacing pamird ends an exec in flight and the registry a push or a
+pull, each of which its caller starts again, and neither touches a
+carried connection. The relay is the one program of the three whose
+replacement every user of a machine sees.
 
 A relay that dies is another matter, and is left as it is ("Not in this
 plan").
@@ -67,9 +67,9 @@ long that is has not been measured.
 
 | For | The table says |
 |---|---|
-| A carried connection | its two descriptors and which is the caller's; its pod, that pod's start and its kind; each direction open or ended, with its pipe if one holds bytes; bytes held in the relay's own buffer, where its cap on pipes put them there; its deadline if it has one; its counts |
+| A carried connection | its two descriptors and which is the caller's; its pod, that pod's run number and its kind; each direction open or ended, with its pipe if one holds bytes; bytes held in the relay's own buffer, where its cap on pipes put them there; its deadline if it has one; its counts |
 | A connection whose header is not read yet | its descriptor, what was read of the header, and the deadline the header has |
-| A listening socket | its descriptor and what it is: a pod's socket, by pod and start, or a published port |
+| A listening socket | its descriptor and what it is: a pod's socket, by pod and run number, or a published port |
 | A pod | what its netshim last reported bound, so a connection to a path listener is carried before that netshim reports again |
 
 Deadlines are written as times on the clock that does not stop or jump,
@@ -83,19 +83,19 @@ which the new relay reads the same.
   list until its targets have reported (docs/plans/pamir.md "The relay
   makes the control connection");
 - the watches on pamird's directory and on the host's `resolv.conf`;
-- each container's FIFOs, opened again where the names and the start in
-  the pod's file say they are (docs/plans/pamir.md "pamird is the only
-  writer"). The shim holds a reading end, so nothing a container printed
-  is lost;
+- each container's FIFOs, opened again where the names and the run
+  number in the pod's file say they are (docs/plans/pamir.md "pamird is
+  the only writer"). The shim holds a reading end, so nothing a
+  container printed is lost;
 - a DNS query sent on and not yet answered. The pod's resolver asks
   again. The resolver's own sockets are systemd's and stay bound;
 - locked memory, which the new relay locks again.
 
 **The new relay checks the table against pamird's files.** A pod may
-have gone or been started again between the writing of the table and
-the reading of it. A connection or a listening socket whose pod and start no
-file names is closed, as it is when a pod's file goes, and a pod with no
-listening socket in the table has its sockets bound.
+have gone or been started again between the writing of the table and the
+reading of it. A connection or a listening socket whose pod and run
+number no file names is closed, as it is when a pod's file goes, and a
+pod with no listening socket in the table has its sockets bound.
 
 ## What systemd sees
 

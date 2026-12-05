@@ -115,57 +115,56 @@ inside a Linux VM, which is how a Mac runs workspaces today, with kind
 removed from the middle. Apple's `container` is a follow-up ("Follow-up:
 an Apple `container` backend"), because it cannot keep the generic shape.
 
-**Pamir carries the sockets, and the proxy is the broker.** A sandbox asks
-Pamir for transparent egress with the proxy as its broker
-(docs/plans/pamir.md "A pod can ask for transparent egress"). Pamir
-injects netshim, which is yaac's netshim leaving yaac, and delivers each
-connection to the proxy stamped with the pod's id, destination and name,
-and it carries the server to the sandbox's `stream` socket, which lists
-the server as its one caller, through the server's upstream to every such
-socket (docs/plans/pamir.md "An upstream leads to one socket, or to every
-socket of a name"). Pamir's relay carries it, so a terminal outlives a
-restart of pamird. That is
-netd's relay and netshim, which this driver does not ship. The proxy
-stays yaac's, an `egress` pod the server feeds registrations and
-credentials directly, with no Kubernetes objects to watch and no shared
-secret on any network. Every sandbox's connections arrive at it, so its
-spec asks for a descriptor limit of 1,048,576, soft and hard
-(docs/plans/pamir.md "The relay caps what it carries"). Every socket one
-of yaac's own programs serves is a path in its pod: the proxy's broker
-socket and the one the server feeds,
-the server's own, its `api` among them, mountd's, and streamd's in a
-sandbox. The server's
-upstreams are paths too, as every upstream is, Pamir's management API and
-each workspace's `stream` socket included (docs/plans/pamir.md "Inside a
-pod, a socket is a file"). So no
-dial the proxy or the server makes for someone else, to a workspace's
-destination or a URL a user supplied, reaches one, and the server knows
-its owner by the stamp of its published port, not by a loopback address
-anything in its pod could dial from. The proxy
-also refuses loopback and its own addresses whatever an allowlist names,
-where today an exact entry admits them. It goes on routing by the
-request's own name, the TLS server name or the `Host`, and refuses a
-connection whose stamp names another (docs/plans/pamir.md "A stamp's name
-is what the pod looked up"). What Pamir's config names for the floor to drop beside its own list,
-install gives the proxy as well, so that the two refuse the same
-destinations (docs/plans/pamir.md "The floor has a network namespace of
-its own"). A sandbox's names are capped,
-at 131,072 unless Pamir's config raises it: past that a name it has
-never looked up fails to resolve until the workspace is restarted, and
-the names it already has go on working. docs/workspace-egress.md says so
-under "What a sandbox sees" when this driver ships, and the server
-reports a workspace at its cap from the relay's count. The stamp's name is all it has for a client
-that waits for the server to speak first, which hangs today. Refusing a
-stamp that disagrees also refuses a client told to connect to one host
-while asking for another (`curl --connect-to`), which works today.
-Of netd's other two duties, the memory-pressure kill runs as a pod on
-every node, and the swap bound needs no pod. netd writes each pod's
-bound on its cgroup because the kubelet puts a gVisor pod's nowhere
-that holds it. Pamir takes a pod's swap in its spec and sets it with
-the memory limit (docs/plans/pamir.md "A pod's swap is bounded as its
-memory is"), so the server names each workspace's share when it starts
-it: the share of the machine's swap that its memory request is of the
-machine's memory, as today (docs/cluster-setup.md "Memory pressure").
+**Pamir carries the sockets, and yaac's proxy is every sandbox's egress
+proxy.** A sandbox asks Pamir for transparent egress with the proxy as
+its egress proxy (docs/plans/pamir.md "A pod can ask for transparent
+egress"). Pamir injects netshim, which is yaac's netshim leaving yaac,
+and delivers each connection to the proxy stamped with the pod's id,
+destination and name, and it carries the server to the sandbox's
+`stream` socket, which lists the server as its one caller, through the
+server's upstream to every such socket (docs/plans/pamir.md "An upstream
+leads to one socket, or to every socket of a name"). Pamir's relay
+carries it, so a terminal outlives a restart of pamird. That is netd's
+relay and netshim, which this driver does not ship. The proxy stays
+yaac's, an `internet` pod the server feeds registrations and credentials
+directly, with no Kubernetes objects to watch and no shared secret on
+any network. Every sandbox's connections arrive at it, so its spec asks
+for a descriptor limit of 1,048,576, soft and hard (docs/plans/pamir.md
+"The relay caps what it carries"). Every socket one of yaac's own
+programs serves is a path in its pod: the proxy's two sockets, the one
+it serves as an egress proxy and the one the server feeds, the server's
+own, its `api` among them, mountd's, and streamd's in a sandbox. The
+server's upstreams are paths too, as every upstream is, Pamir's
+management API and each workspace's `stream` socket included
+(docs/plans/pamir.md "Inside a pod, a socket is a file"). So no dial the
+proxy or the server makes for someone else, to a workspace's destination
+or a URL a user supplied, reaches one, and the server knows its owner by
+the stamp of its published port, not by a loopback address anything in
+its pod could dial from. The proxy also refuses loopback and its own
+addresses whatever an allowlist names, where today an exact entry admits
+them. It goes on routing by the request's own name, the TLS server name
+or the `Host`, and refuses a connection whose stamp names another
+(docs/plans/pamir.md "A stamp's name is what the pod looked up"). What
+Pamir's config names for the floor to drop beside its own list, install
+gives the proxy as well, so that the two refuse the same destinations
+(docs/plans/pamir.md "The floor has a network namespace of its own"). A
+sandbox's names are capped, at 131,072 unless Pamir's config raises it:
+past that a name it has never looked up fails to resolve until the
+workspace is restarted, and the names it already has go on working.
+docs/workspace-egress.md says so under "What a sandbox sees" when this
+driver ships, and the server reports a workspace at its cap from the
+relay's count. The stamp's name is all it has for a client that waits
+for the server to speak first, which hangs today. Refusing a stamp that
+disagrees also refuses a client told to connect to one host while asking
+for another (`curl --connect-to`), which works today. Of netd's other
+two duties, the memory-pressure kill runs as a pod on every node, and
+the swap bound needs no pod. netd writes each pod's bound on its cgroup
+because the kubelet puts a gVisor pod's nowhere that holds it. Pamir
+takes a pod's swap in its spec and sets it with the memory limit
+(docs/plans/pamir.md "A pod's swap is bounded as its memory is"), so the
+server names each workspace's share when it starts it: the share of the
+machine's swap that its memory request is of the machine's memory, as
+today (docs/cluster-setup.md "Memory pressure").
 
 - The bound is there from the pod's first instruction, where a pod
   whose cgroup is written after it starts runs unbounded until then.
@@ -230,28 +229,27 @@ sidestep the question and is not taken, for the reason above.
 pods**, each with `restart: always`, as they are pods of the cluster
 today (docs/server-in-cluster.md), which install makes through Pamir's
 admin socket (docs/plans/pamir.md "Pods are of two kinds"). The server
-starts only tenant pods, each with `restart: never`, held to
-the limits install sets (`gvisor-nonet` alone, the data dir's tiers, no
-privilege, no `egress`, and no annotations), so it
-is no longer root on the machine as its
-service account is under k8s. One
-install shape serves Linux and the Mac's VM, the images and their
-content-hash rollout carry over, and so does the rule that the server
-binds no host port for a forward (docs/port-forward-tunnel.md). The server
-is an `egress` pod (docs/plans/pamir.md "A pod's network is one of two
-modes"), and Pamir's relay listens on the host's loopback port and
-carries each connection to the server's API socket. On a Mac the VM's port
-forwarding publishes that port, as kind's port mapping does today. mountd
-and the memory pod run on every node, the memory pod in Pamir's
-`system` namespace since it serves the whole machine. On one machine that
-is two operator pods; how one request asks for a pod on every node is
-not designed (docs/plans/pamir-multi-node.md "Placement"). The server, the
-proxy and the tunnels run under runc and the router under gVisor, all
-four in the namespace's user mapping, so that root in one of them is no
-root on the host (docs/plans/pamir.md "A user-mapped runc pod's network
-namespace is its user namespace's"). mountd and the memory pod run
-unmapped: mountd's mounts have to appear on the host, and the memory pod
-kills a pod through its cgroup, which only the host's root may.
+starts only tenant pods, each with `restart: never`, held to the limits
+install sets (`gvisor-nonet` alone, the data dir's tiers, no privilege,
+no `internet`, and no annotations), so it is no longer root on the
+machine as its service account is under k8s. One install shape serves
+Linux and the Mac's VM, the images and their content-hash rollout carry
+over, and so does the rule that the server binds no host port for a
+forward (docs/port-forward-tunnel.md). The server is an `internet` pod
+(docs/plans/pamir.md "A pod's network is one of two modes"), and Pamir's
+relay listens on the host's loopback port and carries each connection to
+the server's API socket. On a Mac the VM's port forwarding publishes
+that port, as kind's port mapping does today. mountd and the memory pod
+run on every node, the memory pod in Pamir's `system` namespace since it
+serves the whole machine. On one machine that is two operator pods; how
+one request asks for a pod on every node is not designed
+(docs/plans/pamir-multi-node.md "Placement"). The server, the proxy and
+the tunnels run under runc and the router under gVisor, all four in the
+namespace's user mapping, so that root in one of them is no root on the
+host (docs/plans/pamir.md "A user-mapped runc pod's network namespace is
+its user namespace's"). mountd and the memory pod run unmapped: mountd's
+mounts have to appear on the host, and the memory pod kills a pod
+through its cgroup, which only the host's root may.
 
 **The registry is Pamir's, over containerd's store.** containerd's image
 store holds every image once, and Pamir serves it as a registry
@@ -300,8 +298,8 @@ are folders of the data dir, as they already are on kind
 | A claim's conditional label patch | a conditional update of the spare's row |
 | Informers and watches | Pamir's watch stream, plus a listing on resync |
 | The kubelet's Summary API, for what each workspace uses (docs/server-health.md) | Pamir's call for what a namespace's pods use, read once a minute as now, with its history the server's own |
-| netd's relay, its pod watch, and netshim | Pamir's relay and its netshim, delivering to the proxy as each sandbox's broker |
-| The proxy's object watches (registration ConfigMaps, credential Secrets) and its auth secret on the relay's connections | the server feeding the proxy directly, and a broker socket that is a path in the proxy's pod, where only Pamir's relay delivers |
+| netd's relay, its pod watch, and netshim | Pamir's relay and its netshim, delivering to the proxy as each sandbox's egress proxy |
+| The proxy's object watches (registration ConfigMaps, credential Secrets) and its auth secret on the relay's connections | the server feeding the proxy directly, and the socket the proxy serves as an egress proxy, a path in its pod, where only Pamir's relay delivers |
 | NetworkPolicy around yaac's own pods, and the CNI that enforces it | Pamir's two network modes: pods have no interface but loopback, the proxy, server and tunnels reach only public addresses through Pamir's floor, and yaac's parts reach each other through sockets Pamir carries |
 | PVCs and static PVs | directories of the data dir |
 | Main registry, write gate, mirror digests | Pamir's registry over containerd's store, checking the server's signed tokens |
@@ -351,11 +349,11 @@ requirement on Pamir:
   The size is each container's, not the pod's. Under Pamir a write past
   it fails, where the kubelet evicts the pod (docs/plans/pamir.md "A
   pod's root filesystem has a size");
-- transparent egress with the proxy as its broker, a `stream` listener
-  that only the server may open, and for a release a `site` listener on
-  its site's port that only the router may open. `stream` is a path:
-  streamd binds `/run/pod/stream.sock`, and its binding is how the
-  server learns the sandbox is ready, since the server's file for it
+- transparent egress with the proxy as its egress proxy, a `stream`
+  listener that only the server may open, and for a release a `site`
+  listener on its site's port that only the router may open. `stream` is
+  a path: streamd binds `/run/pod/stream.sock`, and its binding is how
+  the server learns the sandbox is ready, since the server's file for it
   appears then (docs/plans/pamir.md "A path listener is ready when it is
   bound"). It stands in for the pod's Ready that the start hook gives
   under k8s. streamd reads the relay's stamp ahead of each stream;

@@ -156,13 +156,13 @@ parties that must check identities without asking the control half.
 **A join token is one machine's, and not enough on its own.** A provider
 has a token made for each node it creates, bound to that server's id and
 spent at its join, so a node template holds none and a token read later
-joins nothing. An operator has one made the same way for a machine joined
-by hand. An autoscaled worker's token still sits in its first-boot user
-data until then, which a cloud's metadata service serves. So a provider
-also checks at join that the machine is the one it created, by matching
-its server id and address through the cloud's API. A stolen token then
-adds no rogue worker. Sandboxes have no interface to read
-metadata with, and the floor drops it for `egress` pods.
+joins nothing. An operator has one made the same way for a machine
+joined by hand. An autoscaled worker's token still sits in its
+first-boot user data until then, which a cloud's metadata service
+serves. So a provider also checks at join that the machine is the one it
+created, by matching its server id and address through the cloud's API.
+A stolen token then adds no rogue worker. Sandboxes have no interface to
+read metadata with, and the floor drops it for `internet` pods.
 
 **A node speaks only for its own pods.** Every connection a node holds
 comes from its tunnel address, which the kernel takes only from the
@@ -234,11 +234,11 @@ is the only writer"), so a relay that carries for a namespace's pods on
 other nodes needs something of those pods. It needs only what others
 match against and reach: whether a pod is an operator pod or a tenant
 pod, its labels, its listeners with who may open each, and its node. Its
-broker, its upstreams and its containers are its own node's alone. So a
-pod's file comes apart here into the part every such node holds and the
-rest, and a caller list by label stays a rule and not a list of pods,
-across nodes as on one: ten thousand pods are a few megabytes of that
-part on each node that holds it. Not designed.
+egress proxy, its upstreams and its containers are its own node's alone.
+So a pod's file comes apart here into the part every such node holds and
+the rest, and a caller list by label stays a rule and not a list of
+pods, across nodes as on one: ten thousand pods are a few megabytes of
+that part on each node that holds it. Not designed.
 
 The connection between pamirds carries control messages only, as the pipe
 does on one machine. So a restart of either pamird stops no flow
@@ -265,8 +265,9 @@ rewrites them as nodes join and leave.
 A function, not a service: given a request, pick the node with room that
 matches its labels. A caller may use it or name a node itself. Two callers
 placing at once can both pick the last free node; one is refused and tries
-again. The control node's own operator pods are placed there by name
-(yaac's server, proxy, router and tunnels).
+again. The control node's own operator pods are placed there because
+their request names that node (yaac's server, proxy, router and
+tunnels).
 
 **One request may ask for a pod on every node**, as yaac's mountd and
 memory pod are wanted: a pod on each node, handed to each as it joins.
@@ -342,12 +343,11 @@ Pamir still mounts only host paths. What is new is where they come from:
   It takes about as long as Kubernetes takes to release such a disk from
   a node that stopped answering.
 
-The NFS server trusts whatever uid a client claims, so a worker's root is
-root on the export, and a worker is trusted with the whole shared tier.
-Nothing in a pod is: sandboxes have no
-interface to reach it with, `egress` pods' floor drops every node's
-address that no opening names for them, and a sandbox sees only the
-paths mountd binds in.
+The NFS server trusts whatever uid a client claims, so a worker's root
+is root on the export, and a worker is trusted with the whole shared
+tier. Nothing in a pod is: sandboxes have no interface to reach it with,
+`internet` pods' floor drops every node's address that no opening names
+for them, and a sandbox sees only the paths mountd binds in.
 
 Images live in each node's containerd store, so a pod's image must be on
 the node it is placed on. The control node's registry, served from its
@@ -381,22 +381,22 @@ each node's containerd a cache the image GC prunes.
 A flow between machines is spliced at both ends, as on one machine: its
 sockets are plain ones, and the encryption is the tunnel's, beneath them.
 
-**The tunnel is the limit, and it is low.** Between two containers of one
-loaded machine a stream through both relays inside the tunnel carried
-about 170 MB/s, where the same stream on one machine carries 2 GB/s and
-plain TCP between the containers 3.4 GB/s. The relays cost nothing
-there: plain TCP inside the tunnel carried the same. Nor do more streams
-add: a tunnel is one flow to the kernel, encrypted on one core, which
-was full. Opening a connection took 1.5 ms at the median against
+**The tunnel is the limit, and it is low.** Between two containers of
+one loaded machine a stream through both relays inside the tunnel
+carried about 170 MB/s, where the same stream on one machine carries 2
+GB/s and plain TCP between the containers 3.4 GB/s. The relays cost
+nothing there: plain TCP inside the tunnel carried the same. Nor do more
+streams add: a tunnel is one flow to the kernel, encrypted on one core,
+which was full. Opening a connection took 1.5 ms at the median against
 0.44 ms on one machine, most of it the tunnel's round trip on that
 machine (spike 1). Each worker has a tunnel of its own, so the limit is
 a worker's and not the fleet's, and two real machines may do better than
 two containers sharing one machine's cores. It is the limit on all a
 worker carries at once, though, and not on one flow: every sandbox's
-egress to its broker, every stream the server holds to a workspace
-there and an image being pulled share it, since more streams added
-nothing. TLS between the same two
-containers carried 630 to 800 MB/s through a tool that copies.
+connections to its egress proxy, every stream the server holds to a
+workspace there and an image being pulled share it, since more streams
+added nothing. TLS between the same two containers carried 630 to 800
+MB/s through a tool that copies.
 
 Which to build on waits for two measurements: the tunnel between two
 real machines, and TLS in the kernel with the relays splicing. The mark
@@ -413,8 +413,8 @@ behind NAT.
 A flow between two workers crosses the control node's relay. Two choices
 stay open beyond that:
 
-- **A pod's broker may run on its own node**, so its egress leaves there
-  rather than through the control node.
+- **A pod's egress proxy may run on its own node**, so its egress leaves
+  there rather than through the control node.
 - **Workers may dial each other for a flow.** The control half then hands
   each node the peers its tunnel may accept, with the placements it
   already sends, as Tailscale's network map does, and each receiving relay
@@ -470,7 +470,8 @@ there.
      that namespace reached its addresses: not the machine's own
      namespace, a pod's, or the router. The relay ran there as
      `pamir-relay` with `CAP_SYS_ADMIN` and `CAP_NET_BIND_SERVICE`.
-   - A pod on each worker reached a broker on the control node, and a
+   - A pod on each worker reached an egress proxy on the control node,
+     and a
      program on the control node reached a pod's socket on each worker,
      the one behind NAT included, each with the stamp in front.
    - Behind NAT with the keepalive at 25 s, the control node dialed the
@@ -483,7 +484,8 @@ there.
    - A removed peer could open nothing more, but its open connection
      stood after 90 s until the relays set a keepalive and a send
      timeout, with which both ends closed within 15 s.
-   - One 2 GB stream, in MB/s: 2,000 through a relay and broker on one
+   - One 2 GB stream, in MB/s: 2,000 through a relay and egress proxy on
+     one
      machine; 3,450 plain TCP between the containers; 160 to 180 plain
      TCP inside the tunnel; 165 to 185 through both relays inside it,
      either way; 135 to 145 through the NAT; 170 to 180 in all for two
@@ -513,6 +515,12 @@ there.
 ## Not planned, for now
 
 - **Carrying images between nodes** rather than pulling from a registry.
+- **What becomes of a pod with `restart: always` whose node is fenced
+  or declared dead.** "A pod id runs in at most one place" has that
+  node's pods reported as died and their ids free, and
+  docs/plans/pamir.md has a pod with `restart: always` stay until it is
+  removed. Whether its record survives its node, and where it is then
+  started, is deferred.
 - **TLS between the relays in place of the tunnel** is not ruled out but
   undecided ("Connections between machines"): a connection of its own
   for each carried one, between keys pinned the same way, encrypted in

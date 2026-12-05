@@ -16,8 +16,8 @@ ones nobody vetted: a pull request's preview stack, or the Postgres and
 Redis an agent's workspace needs beside it. Docker runs those with a
 shared kernel, a bridge network that reaches the internet and the host,
 and a daemon that is root. Pamir runs each service in gVisor with no
-network interface, and its outbound connections go to a broker that
-knows which service made each one.
+network interface, and its outbound connections go to an egress proxy
+that knows which service made each one.
 
 **It translates; it does not imitate Docker.** Answering Docker's API, so
 that stock `docker compose` drives Pamir, would mean container networks,
@@ -31,7 +31,7 @@ calls; this turns one into pods.
 | Part | What it is | Why it exists |
 |---|---|---|
 | The CLI | `pamir-compose` on the host, a client of the controller | Users type Compose commands |
-| The controller | An operator pod with `restart: always`, one for each namespace, under gVisor with `egress` | Compose's start order, healthchecks and service names need something that stays up |
+| The controller | An operator pod with `restart: always`, one for each namespace, under gVisor with `internet` | Compose's start order, healthchecks and service names need something that stays up |
 | The shim | A small container added to every service pod | Services reach each other on ports nobody declared |
 
 The controller is several jobs in one program, each forced by a Compose
@@ -40,7 +40,7 @@ feature:
 - **It manages the project's pods** through the namespace's management
   socket, which it names as an upstream ("The API"), and keeps each project's state
   in SQLite on a host path.
-- **It is the broker** every service pod names, so it carries
+- **It is the egress proxy** every service pod names, so it carries
   service-to-service traffic and outbound traffic ("Service names").
 - **It copies images** into the namespace's registry, which is
   another of its upstreams ("Images").
@@ -153,10 +153,11 @@ An operator runs `sudo pamir-compose install --namespace <name> --group
 - makes the namespace, with limits ("A namespace's pods are held to its
   limits"): the `gvisor` runtime alone, host paths beneath `<dir>` and
   any project roots the operator names, the `none` network mode alone
-  (the controller's `egress` is its own as an operator pod, not the
-  namespace's leave), a builder's capabilities, and room for each pod's
-  connections above the relay's default of 1,024, which a busy database
-  or the controller's own load could pass ("The relay caps what it carries");
+  (the controller's `internet` mode is its own as an operator pod, not
+  the namespace's leave), a builder's capabilities, and room for each
+  pod's connections above the relay's default of 1,024, which a busy
+  database or the controller's own load could pass ("The relay caps what
+  it carries");
 - makes the controller an operator pod in that namespace, with
   `restart: always` and its state directory under `<dir>`;
 - adds a public key to the namespace's registry config, whose private
@@ -226,9 +227,9 @@ A service reaches `db:5432` as on Docker, through what Pamir already
 carries:
 
 1. Every service pod asks for transparent egress delivered to the
-   controller ("A pod can ask for transparent egress, delivered to a
-   broker"). netshim answers the lookup of `db` with an address of its
-   own and hands the connection to the relay.
+   controller ("A pod can ask for transparent egress, delivered to an
+   egress proxy"). netshim answers the lookup of `db` with an address of
+   its own and hands the connection to the relay.
 2. The relay delivers it to the controller, stamped with the calling
    pod's id, the name looked up and the port dialed ("A stamp's name is
    what the pod looked up, not what the connection says").
@@ -249,12 +250,12 @@ carries:
    pods, not within one").
 
 Every name a pod looks up that is not its project's goes the same way,
-and the controller dials it from its own `egress` pod under the
+and the controller dials it from its own `internet` pod under the
 project's egress policy. That is "public internet" unless the file
 narrows it with an extension (`x-pamir: {egress: [...]}`) or the
 namespace's default does. The floor drops the host's own addresses and
-private ones for the controller as for any `egress` pod (docs/plans/
-pamir.md "`egress` is the kernel's forwarding").
+private ones for the controller as for any `internet` pod (docs/plans/
+pamir.md "`internet` is the kernel's forwarding").
 
 - **One upstream, fixed at the controller's start.** `compose-in` is one
   name, so the controller's upstream to every socket of it is in its
@@ -281,7 +282,7 @@ outside registry"). So the controller copies:
 
 - **`image: node:22`** is resolved upstream to a digest for the
   machine's platform. If the namespace's registry lacks it, the
-  controller streams its blobs from upstream, through its own `egress`,
+  controller streams its blobs from upstream, through its own interface,
   and pushes them under a token it signs. The pod then starts by that
   digest. The copy uses `go-containerregistry`, which reads manifests
   and passes layers through without unpacking them.
@@ -306,7 +307,7 @@ matter.
 as yaac's untrusted builds do (docs/image-builds.md). The CLI sends the
 build context through the controller, as `docker build` sends its
 context to the daemon, so the context need not be under a namespace
-prefix. The builder's base images come through its broker, the
+prefix. The builder's base images come through its egress proxy, the
 controller, under the same allowlist. It pushes the result to the
 registry under a token for that one repository.
 
@@ -407,10 +408,10 @@ What a user meets that Docker does not do:
 - **The memory limit is the pod's**, so with `network_mode: service:`
   services share one.
 - **The controller carries every connection.** While it restarts, is
-  upgraded or has its spec changed, every project's connections
-  between services and outward are cut, and new ones are refused, where
-  Docker's bridge carries on without its daemon. Splitting the broker
-  into an operator pod of its own, which changes far less often than the
+  upgraded or has its spec changed, every project's connections between
+  services and outward are cut, and new ones are refused, where Docker's
+  bridge carries on without its daemon. Splitting the egress proxy into
+  an operator pod of its own, which changes far less often than the
   controller, is the way out if that matters.
 
 ## What it refuses
@@ -441,11 +442,12 @@ anything, for a file someone is deciding whether to run.
 
 Each is worth having if the next never comes.
 
-1. **Image-only projects.** Install, the controller with its broker and
-   image copy, the shim, and `up`, `down`, `ps`, `logs`, `exec`,
-   `forward` and `config`. Named volumes, the volumes images declare,
-   bind mounts, environment, and `depends_on` at `service_started`.
-   Spike 2 says how many of the corpus's projects that covers.
+1. **Image-only projects.** Install, the controller with its egress
+   proxy and image copy, the shim, and `up`, `down`, `ps`, `logs`,
+   `exec`, `forward` and `config`. Named volumes, the volumes images
+   declare, bind mounts, environment, and `depends_on` at
+   `service_started`. Spike 2 says how many of the corpus's projects
+   that covers.
 2. **Lifecycle**, once Pamir has what this plan asks of its restart
    rule, and the persistent root. Restart policies, starts after a
    reboot, a root kept across restarts, healthchecks, the other
@@ -466,11 +468,10 @@ Each is worth having if the next never comes.
   must cover (spike 2). Each project's stateful services are then
   killed, and the machine restarted, and what they wrote to their
   volumes, their images' volumes and their roots must still be there.
-- **The broker and the shim** against the fake Pamir API that pamird's
-  generated client allows (docs/plans/pamir.md "A published
-  schema"), with real
-  sockets: a name, a port and a stamp in, the right upstream and header
-  out, and every refusal.
+- **The egress proxy and the shim** against the fake Pamir API that
+  pamird's generated client allows (docs/plans/pamir.md "A published
+  schema"), with real sockets: a name, a port and a stamp in, the right
+  upstream and header out, and every refusal.
 - **The translation** as tables in unit tests: a Compose fragment in, a
   pod spec or a named refusal out.
 
@@ -479,11 +480,11 @@ Each is worth having if the next never comes.
 None has run.
 
 1. **The hop between services.** Two gVisor pods, `pgbench` from one to
-   Postgres in the other through netshim, the relay, the broker and the
-   shim, against the same run on Docker. Latency per round trip and
-   throughput, and whether a broker under gVisor holds up or wants to
-   run under runc, which would take a namespace whose runtimes include
-   both.
+   Postgres in the other through netshim, the relay, the egress proxy
+   and the shim, against the same run on Docker. Latency per round trip
+   and throughput, and whether an egress proxy under gVisor holds up or
+   wants to run under runc, which would take a namespace whose runtimes
+   include both.
 2. **What the corpus asks for.** `compose-go` over `awesome-compose`
    and a sample of public files: which keys appear, how many files
    carry a refused one, and how many reach services on ports no key
@@ -511,9 +512,9 @@ None has run.
 - **Order among a pod's containers.** Pamir starts netshim first and
   says nothing of the rest, which matters only for `network_mode:
   service:` groups.
-- **Where it lives.** Pamir's repository, as a reference tool beside
-  its reference broker, or a repository of its own. It knows nothing of
-  yaac either way.
+- **Where it lives.** Pamir's repository, as a reference tool beside its
+  reference egress proxy, or a repository of its own. It knows nothing
+  of yaac either way.
 - **yaac's workspaces.** A workspace that brings up its repository's
   Compose services would be yaac's server doing the controller's job in
   yaac's namespace. Whether the translation is a library both use, and
