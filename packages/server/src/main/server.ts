@@ -172,6 +172,10 @@ function apiRoutes(
       return c.json({
         ok: true,
         buildId,
+        // The release this server was built from, null when run from source,
+        // so a client can fetch the OpenAPI document of that release
+        // (docs/remote-hosting.md "Typed clients").
+        version: env.version ?? null,
         ready: isReady(),
         // `yaac server start` compares a running server's mode with the one
         // it was asked for, and prints a refused start's reason.
