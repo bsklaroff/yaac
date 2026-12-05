@@ -63,7 +63,7 @@ chose, which sets these rules:
 
 | Event | Sent when | Adds |
 |---|---|---|
-| `turn.ended` | the conversation emits `turn-end` | `stopReason`, and `excerpt`: the first 500 characters of the turn's final agent message ("The excerpt") |
+| `turn.ended` | the conversation emits `turn-end` | `stopReason`, and `message`: the turn's final agent message, cut to 64 KiB of UTF-8 with `truncated: true` when longer ("The turn's message") |
 | `error` | the conversation emits `error`, for example a failed handshake, the agent process exiting, a prompt that could not be delivered or was refused, or a refused model, mode or effort switch | `message`, its first 500 characters |
 
 An `error` that ends a turn follows that turn's `turn.ended`: a refused
@@ -107,19 +107,19 @@ to be parsed from each tool's transcript files.
 `#domain/webhooks`. The ACP driver fires it with each conversation's
 `turn-end` and `error` events (the notices included) and the identity it
 holds: `projectId`, `workspaceId`, `sessionId`, `conversationId` once the
-handshake has named the conversation, and a turn's excerpt. The sender
+handshake has named the conversation, and a turn's message. The sender
 looks the project's webhook up per event, so the only cost to a
-conversation whose project has none is following its excerpt.
+conversation whose project has none is following its message.
 
-### The excerpt
+### The turn's message
 
-The excerpt is the turn's final agent message: the main thread's (no
+The message is the turn's final agent message: the main thread's (no
 `thread`) last run of `agent` chunks after its last other content event
 (`user`, `thought`, `tool`, `plan`) or the start of a run the agent began
 by itself (`agent-turn`). Subagents' chunks and bookkeeping kinds
 (`usage`, `tool-output`, `commands` and the like) are skipped.
 
-The ACP driver follows it live (`TurnExcerpt` in `#runtime/agents`) from
+The ACP driver follows it live (`TurnMessage` in `#runtime/agents`) from
 every line its connection sends and receives, and fixes it at the reply
 that ends a prompt's turn. It reads each message on its own and keeps only
 the message so far and whether the agent is running, so it costs every
@@ -128,8 +128,16 @@ the next queued prompt goes out within microtasks of it, and where the
 record is read over NFS its final chunks may not be visible yet. Reading
 only the stream also needs no read of the record per turn. A turn that
 ends with no agent text (a cancel, a refusal, a tool call last) sends no
-`excerpt`, and a connection that attached mid-message has only what it saw
+`message`, and a connection that attached mid-message has only what it saw
 of it.
+
+It is sent whole, so a receiver rarely needs to read the reply back
+through the API, up to 64 KiB measured in UTF-8 bytes (`TURN_MESSAGE_BYTES`
+in `#domain/webhooks`), which keeps the whole body under common receiver
+limits such as express's default 100 KB. A longer message is cut on a code
+point boundary and the payload adds `truncated: true`; the field is absent
+otherwise. The driver keeps no more of a message than that cap needs, so
+a long reply costs each connection a bounded amount of memory.
 
 ## Delivery
 

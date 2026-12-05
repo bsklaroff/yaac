@@ -110,8 +110,9 @@ describe.skipIf(!CAN_RUN)('yaac config webhook (real CLI + real server)', () => 
         projectId,
         workspaceId,
         stopReason: 'end_turn',
-        excerpt: reply.slice(0, 500),
+        message: reply.trim(),
       })
+      expect(event).not.toHaveProperty('truncated')
       await vi.waitFor(async () => {
         expect((await webhook()).stdout).toMatch(/Last delivery: HTTP 204 at /)
       }, { timeout: 10_000, interval: 250 })

@@ -5,7 +5,7 @@ import { conversationTitle, getProjectConversations, getProjectWebhook, getWorks
 import type { AcpConversationEvent } from '#runtime/agents'
 import { errorText, serverLog } from '#lib/log'
 import type { WebhookDelivery, WebhookEvent } from '@yaac/shared/types'
-import { ATTEMPT_TIMEOUT_MS, MESSAGE_CHARS, QUEUE_LIMIT, RETRY_DELAYS_MS } from './limits'
+import { ATTEMPT_TIMEOUT_MS, MESSAGE_CHARS, QUEUE_LIMIT, RETRY_DELAYS_MS, TURN_MESSAGE_BYTES } from './limits'
 
 /*
  * Sends a project's webhook its agents' events (docs/webhooks.md
@@ -83,10 +83,17 @@ async function buildPayload(e: AcpConversationEvent, at: number): Promise<Webhoo
     sessionId: e.sessionId,
     ...(e.conversationId !== undefined ? { conversationId: e.conversationId } : {}),
     ...(e.event.type === 'turn-end'
-      ? { event: 'turn.ended' as const, stopReason: e.event.stopReason, ...(e.excerpt !== undefined ? { excerpt: e.excerpt } : {}) }
+      ? { event: 'turn.ended' as const, stopReason: e.event.stopReason, ...(e.message !== undefined ? turnMessage(e.message) : {}) }
       // By code point, so a character outside the BMP is never cut in half.
       : { event: 'error' as const, message: [...e.event.message].slice(0, MESSAGE_CHARS).join('') }),
   }
+}
+
+/** A turn's message, cut to `TURN_MESSAGE_BYTES`. `encodeInto` writes
+ *  only whole code points, so a character is never cut in half. */
+function turnMessage(text: string): { message: string; truncated?: true } {
+  const { read } = new TextEncoder().encodeInto(text, new Uint8Array(TURN_MESSAGE_BYTES))
+  return read < text.length ? { message: text.slice(0, read), truncated: true } : { message: text }
 }
 
 /** The title the workspace shows: the user's, its agent's, or the one

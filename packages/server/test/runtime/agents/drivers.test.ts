@@ -3439,10 +3439,10 @@ describe('onAcpConversationEvent', () => {
     const conversation = { projectId: 'demo', workspaceId: 'wt-1', sessionId: 'wt-1', conversationId: 'acp-1' }
     expect(tapped.slice(1)).toEqual([
       { ...conversation, event: { type: 'error', message: expect.stringContaining('would not switch') as string } },
-      { ...conversation, event: { type: 'turn-end', stopReason: 'max_tokens' }, excerpt: `Fixed: ${'é'.repeat(493)}` },
+      { ...conversation, event: { type: 'turn-end', stopReason: 'max_tokens' }, message: `Fixed: ${'é'.repeat(600)}` },
     ])
 
-    // The follow-up's turn ends on a tool call, so it has no excerpt.
+    // The follow-up's turn ends on a tool call, so it has no message.
     await vi.waitFor(() => expect(prompts()).toHaveLength(2))
     stream.feed(update({ sessionUpdate: 'tool_call', toolCallId: 'toolu_docs', title: 'edit docs', kind: 'edit', status: 'completed' }))
     stream.feed(line({ jsonrpc: '2.0', id: prompts()[1].id, result: { stopReason: 'end_turn' } }))
@@ -3460,7 +3460,7 @@ describe('onAcpConversationEvent', () => {
     stream.feed(say('The build passed.'))
     stream.feed(state('idle'))
     await vi.waitFor(() => expect(tapped).toHaveLength(5))
-    expect(tapped[4]).toEqual({ ...conversation, event: { type: 'turn-end', stopReason: 'end_turn' }, excerpt: 'The build passed.' })
+    expect(tapped[4]).toEqual({ ...conversation, event: { type: 'turn-end', stopReason: 'end_turn' }, message: 'The build passed.' })
   })
 
   it('knows a reattached conversation from its subagents before anything is sent on it', async () => {
@@ -3481,7 +3481,7 @@ describe('onAcpConversationEvent', () => {
     stream.feed(sdk('idle'))
     await vi.waitFor(() => expect(tapped.some((e) => e.event.type === 'turn-end')).toBe(true))
     expect(tapped.find((e) => e.event.type === 'turn-end')).toMatchObject({
-      conversationId: 'acp-live', excerpt: 'Woke up and checked the build.',
+      conversationId: 'acp-live', message: 'Woke up and checked the build.',
     })
   })
 
@@ -3516,6 +3516,6 @@ describe('onAcpConversationEvent', () => {
     stream.feed(line({ jsonrpc: '2.0', id: prompt.id, result: { stopReason: 'end_turn' } }))
     stream.feed(sdk({ subtype: 'session_state_changed', state: 'idle' }))
     await vi.waitFor(() => expect(tapped.some((e) => e.event.type === 'turn-end')).toBe(true))
-    expect(tapped.find((e) => e.event.type === 'turn-end')?.excerpt).toBe('Summary: the first line is "Hello World!"')
+    expect(tapped.find((e) => e.event.type === 'turn-end')?.message).toBe('Summary: the first line is "Hello World!"')
   })
 })

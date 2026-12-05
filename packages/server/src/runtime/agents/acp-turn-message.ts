@@ -1,7 +1,7 @@
 /**
- * The start of the final agent message of an `acp` conversation's turn,
- * followed live from the lines a connection sends and receives, for the
- * project webhook's `turn.ended` (docs/webhooks.md "The excerpt").
+ * The final agent message of an `acp` conversation's turn, followed live
+ * from the lines a connection sends and receives, for the project
+ * webhook's `turn.ended` (docs/webhooks.md "The turn's message").
  *
  * It is taken from the stream rather than acpd's record: the record may
  * already hold the next prompt by the time a reader gets to it, may not
@@ -16,8 +16,13 @@
 import { ACP, agentRunningReport, fromOtherSession, translateSessionUpdate } from './acp-protocol'
 import { asRecord, asString } from '#lib/narrow'
 
-/** How much of the message is kept, in code points. */
-const TURN_EXCERPT_CHARS = 500
+/**
+ * How much of the message is kept, in UTF-16 code units. A string's UTF-8
+ * length is never less than this, so the webhook's byte cap
+ * (`TURN_MESSAGE_BYTES` in `#domain/webhooks`) is reached before it, and
+ * a message cut here is longer than that cap and is reported cut.
+ */
+const MAX_MESSAGE_UNITS = 64 * 1024
 
 /** Updates that end the agent's message before them: the user's, a
  *  thought, a tool call and a plan. */
@@ -31,11 +36,11 @@ const RUN_STARTS = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_
 /** An unfinished line longer than this is skipped. */
 const MAX_LINE_CHARS = 32 * 1024 * 1024
 
-export class TurnExcerpt {
+export class TurnMessage {
   private residual = ''
   /** The main thread's agent text since its last other content, kept to a
-   *  little past what the excerpt takes. */
-  private message = ''
+   *  little past `MAX_MESSAGE_UNITS`. */
+  private text = ''
   /** Whether the agent last reported itself running. */
   private running = false
   /**
@@ -70,7 +75,7 @@ export class TurnExcerpt {
       if (msg === undefined) continue
       if (msg.method !== ACP.sessionPrompt && msg.method !== ACP.sessionSteer) continue
       // A message to the agent ends what it was saying.
-      this.message = ''
+      this.text = ''
       const id = typeof msg.id === 'string' || typeof msg.id === 'number' ? msg.id : undefined
       if (msg.method === ACP.sessionSteer) {
         if (id !== undefined) this.steers.add(id)
@@ -93,17 +98,17 @@ export class TurnExcerpt {
     }
   }
 
-  /** The excerpt of the turn that just ended, undefined when it ended on
+  /** The message of the turn that just ended, undefined when it ended on
    *  anything but agent text. */
-  get excerpt(): string | undefined {
-    const text = (this.atReply ?? this.message).trim()
-    return text === '' ? undefined : [...text].slice(0, TURN_EXCERPT_CHARS).join('')
+  get message(): string | undefined {
+    const text = (this.atReply ?? this.text).trim()
+    return text === '' ? undefined : text
   }
 
   private receive(msg: Record<string, unknown>): void {
     if (msg.method === undefined) {
       if (typeof msg.id !== 'string' && typeof msg.id !== 'number') return
-      if (this.prompts.delete(msg.id)) this.atReply = this.message
+      if (this.prompts.delete(msg.id)) this.atReply = this.text
       if (this.steers.delete(msg.id) && asRecord(msg.result)?.outcome === 'injected') this.steered = true
       return
     }
@@ -130,16 +135,16 @@ export class TurnExcerpt {
       const translated = translateSessionUpdate(msg.params)
       if (translated?.kind !== 'event' || translated.event.type !== 'agent') return
       for (const c of translated.event.content) {
-        if (c.type === 'text' && this.message.length < TURN_EXCERPT_CHARS * 4) this.message += c.text
+        if (c.type === 'text' && this.text.length <= MAX_MESSAGE_UNITS) this.text += c.text
       }
     } else if (kind !== undefined && MESSAGE_BREAKS.has(kind)) {
-      this.message = ''
+      this.text = ''
     }
   }
 
   /** A run the agent starts by itself is a new message. */
   private newRun(): void {
-    this.message = ''
+    this.text = ''
     this.atReply = undefined
     this.runEnded = false
   }
