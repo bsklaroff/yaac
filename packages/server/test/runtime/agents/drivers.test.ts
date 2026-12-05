@@ -35,6 +35,9 @@ import { _ACP_PROFILES, acpLaunchModel } from '#runtime/agents/acp-adapters'
 import type { AgentTool, PermissionMode } from '@yaac/shared/types'
 import { PI_DEFAULT_PROVIDER, piProviderInfo, type PiProvider } from '@yaac/shared/tool-providers'
 
+// Lowered so a long reply's cut is cheap to reach.
+vi.mock('#runtime/agents/acp-limits', () => ({ MAX_REPLY_UNITS: 1000 }))
+
 /** A pi conversation's model when none is named: the provider's default. */
 const PI_DEFAULT_MODEL = piProviderInfo(PI_DEFAULT_PROVIDER).defaultModel
 
@@ -3439,10 +3442,10 @@ describe('onAcpConversationEvent', () => {
     const conversation = { projectId: 'demo', workspaceId: 'wt-1', sessionId: 'wt-1', conversationId: 'acp-1' }
     expect(tapped.slice(1)).toEqual([
       { ...conversation, event: { type: 'error', message: expect.stringContaining('would not switch') as string } },
-      { ...conversation, event: { type: 'turn-end', stopReason: 'max_tokens' }, excerpt: `Fixed: ${'é'.repeat(493)}` },
+      { ...conversation, event: { type: 'turn-end', stopReason: 'max_tokens' }, reply: { text: `Fixed: ${'é'.repeat(600)}`, truncated: false } },
     ])
 
-    // The follow-up's turn ends on a tool call, so it has no excerpt.
+    // The follow-up's turn ends on a tool call, so it has no reply.
     await vi.waitFor(() => expect(prompts()).toHaveLength(2))
     stream.feed(update({ sessionUpdate: 'tool_call', toolCallId: 'toolu_docs', title: 'edit docs', kind: 'edit', status: 'completed' }))
     stream.feed(line({ jsonrpc: '2.0', id: prompts()[1].id, result: { stopReason: 'end_turn' } }))
@@ -3460,7 +3463,7 @@ describe('onAcpConversationEvent', () => {
     stream.feed(say('The build passed.'))
     stream.feed(state('idle'))
     await vi.waitFor(() => expect(tapped).toHaveLength(5))
-    expect(tapped[4]).toEqual({ ...conversation, event: { type: 'turn-end', stopReason: 'end_turn' }, excerpt: 'The build passed.' })
+    expect(tapped[4]).toEqual({ ...conversation, event: { type: 'turn-end', stopReason: 'end_turn' }, reply: { text: 'The build passed.', truncated: false } })
   })
 
   it('knows a reattached conversation from its subagents before anything is sent on it', async () => {
@@ -3481,7 +3484,7 @@ describe('onAcpConversationEvent', () => {
     stream.feed(sdk('idle'))
     await vi.waitFor(() => expect(tapped.some((e) => e.event.type === 'turn-end')).toBe(true))
     expect(tapped.find((e) => e.event.type === 'turn-end')).toMatchObject({
-      conversationId: 'acp-live', excerpt: 'Woke up and checked the build.',
+      conversationId: 'acp-live', reply: { text: 'Woke up and checked the build.', truncated: false },
     })
   })
 
@@ -3516,6 +3519,36 @@ describe('onAcpConversationEvent', () => {
     stream.feed(line({ jsonrpc: '2.0', id: prompt.id, result: { stopReason: 'end_turn' } }))
     stream.feed(sdk({ subtype: 'session_state_changed', state: 'idle' }))
     await vi.waitFor(() => expect(tapped.some((e) => e.event.type === 'turn-end')).toBe(true))
-    expect(tapped.find((e) => e.event.type === 'turn-end')?.excerpt).toBe('Summary: the first line is "Hello World!"')
+    expect(tapped.find((e) => e.event.type === 'turn-end')?.reply?.text).toBe('Summary: the first line is "Hello World!"')
+  })
+
+  it('reports a reply cut at its bound as truncated, though trimming brings it back under, and never keeps half a character', async () => {
+    const tapped: AcpConversationEvent[] = []
+    onAcpConversationEvent((e) => tapped.push(e))
+    const { stream } = await attachedUnder('bypass', 'acp-live')
+    const say = (text: string): string => `${JSON.stringify({
+      jsonrpc: '2.0', method: 'session/update',
+      params: { sessionId: 'acp-live', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } },
+    })}\n`
+    await agentDriver('acp').deliverPrompt(session, 'claude', 'write a lot', { tool: 'claude', conversationId: 'acp-live' })
+    await vi.waitFor(() => expect(stream.sent().some((m) => m.method === 'session/prompt')).toBe(true))
+    const prompt = stream.sent().find((m) => m.method === 'session/prompt')!
+    stream.feed(say('a'.repeat(999)))
+    stream.feed(say('\n\n'))
+    stream.feed(say('THE CONCLUSION'))
+    stream.feed(`${JSON.stringify({ jsonrpc: '2.0', id: prompt.id, result: { stopReason: 'end_turn' } })}\n`)
+    await vi.waitFor(() => expect(tapped.some((e) => e.event.type === 'turn-end')).toBe(true))
+    expect(tapped.find((e) => e.event.type === 'turn-end')?.reply).toEqual({ text: 'a'.repeat(999), truncated: true })
+
+    // The bound falls inside an emoji's surrogate pair, and the leading
+    // spaces trimmed away would make room to send its lone half.
+    await agentDriver('acp').deliverPrompt(session, 'claude', 'again', { tool: 'claude', conversationId: 'acp-live' })
+    await vi.waitFor(() => expect(stream.sent().filter((m) => m.method === 'session/prompt')).toHaveLength(2))
+    const again = stream.sent().filter((m) => m.method === 'session/prompt')[1]
+    stream.feed(say(`${' '.repeat(10)}${'a'.repeat(989)}`))
+    stream.feed(say('😀 and more'))
+    stream.feed(`${JSON.stringify({ jsonrpc: '2.0', id: again.id, result: { stopReason: 'end_turn' } })}\n`)
+    await vi.waitFor(() => expect(tapped.filter((e) => e.event.type === 'turn-end')).toHaveLength(2))
+    expect(tapped.filter((e) => e.event.type === 'turn-end')[1].reply).toEqual({ text: 'a'.repeat(989), truncated: true })
   })
 })

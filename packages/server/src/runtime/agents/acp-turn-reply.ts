@@ -1,7 +1,7 @@
 /**
- * The start of the final agent message of an `acp` conversation's turn,
+ * The final agent message of an `acp` conversation's turn (its reply),
  * followed live from the lines a connection sends and receives, for the
- * project webhook's `turn.ended` (docs/webhooks.md "The excerpt").
+ * project webhook's `turn.ended` (docs/webhooks.md "The reply").
  *
  * It is taken from the stream rather than acpd's record: the record may
  * already hold the next prompt by the time a reader gets to it, may not
@@ -14,10 +14,8 @@
  */
 
 import { ACP, agentRunningReport, fromOtherSession, translateSessionUpdate } from './acp-protocol'
+import { MAX_REPLY_UNITS } from './acp-limits'
 import { asRecord, asString } from '#lib/narrow'
-
-/** How much of the message is kept, in code points. */
-const TURN_EXCERPT_CHARS = 500
 
 /** Updates that end the agent's message before them: the user's, a
  *  thought, a tool call and a plan. */
@@ -31,11 +29,12 @@ const RUN_STARTS = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_
 /** An unfinished line longer than this is skipped. */
 const MAX_LINE_CHARS = 32 * 1024 * 1024
 
-export class TurnExcerpt {
+export class TurnReply {
   private residual = ''
-  /** The main thread's agent text since its last other content, kept to a
-   *  little past what the excerpt takes. */
-  private message = ''
+  /** The main thread's agent text since its last other content, up to
+   *  `MAX_REPLY_UNITS`, and whether more was dropped. */
+  private text = ''
+  private cut = false
   /** Whether the agent last reported itself running. */
   private running = false
   /**
@@ -57,7 +56,7 @@ export class TurnExcerpt {
    * turn, but the conversation says so only after the rest of its chunk
    * has been read, which may already hold more.
    */
-  private atReply: string | undefined
+  private atReply: { text: string; cut: boolean } | undefined
 
   /** `sessionId` answers the conversation's own session once known, so a
    *  subagent's session can be told apart. */
@@ -70,7 +69,7 @@ export class TurnExcerpt {
       if (msg === undefined) continue
       if (msg.method !== ACP.sessionPrompt && msg.method !== ACP.sessionSteer) continue
       // A message to the agent ends what it was saying.
-      this.message = ''
+      this.clearText()
       const id = typeof msg.id === 'string' || typeof msg.id === 'number' ? msg.id : undefined
       if (msg.method === ACP.sessionSteer) {
         if (id !== undefined) this.steers.add(id)
@@ -93,17 +92,19 @@ export class TurnExcerpt {
     }
   }
 
-  /** The excerpt of the turn that just ended, undefined when it ended on
-   *  anything but agent text. */
-  get excerpt(): string | undefined {
-    const text = (this.atReply ?? this.message).trim()
-    return text === '' ? undefined : [...text].slice(0, TURN_EXCERPT_CHARS).join('')
+  /** The reply of the turn that just ended, undefined when it ended on
+   *  anything but agent text. `truncated` says text past
+   *  `MAX_REPLY_UNITS` was dropped. */
+  get reply(): { text: string; truncated: boolean } | undefined {
+    const { text, cut } = this.atReply ?? { text: this.text, cut: this.cut }
+    const trimmed = text.trim()
+    return trimmed === '' ? undefined : { text: trimmed, truncated: cut }
   }
 
   private receive(msg: Record<string, unknown>): void {
     if (msg.method === undefined) {
       if (typeof msg.id !== 'string' && typeof msg.id !== 'number') return
-      if (this.prompts.delete(msg.id)) this.atReply = this.message
+      if (this.prompts.delete(msg.id)) this.atReply = { text: this.text, cut: this.cut }
       if (this.steers.delete(msg.id) && asRecord(msg.result)?.outcome === 'injected') this.steered = true
       return
     }
@@ -130,19 +131,38 @@ export class TurnExcerpt {
       const translated = translateSessionUpdate(msg.params)
       if (translated?.kind !== 'event' || translated.event.type !== 'agent') return
       for (const c of translated.event.content) {
-        if (c.type === 'text' && this.message.length < TURN_EXCERPT_CHARS * 4) this.message += c.text
+        if (c.type !== 'text') continue
+        const room = MAX_REPLY_UNITS - this.text.length
+        if (c.text.length <= room) {
+          this.text += c.text
+          continue
+        }
+        // Never keep half of a surrogate pair: trimming could free room for
+        // the webhook to send it, and a lone surrogate is not valid UTF-8.
+        const end = isHighSurrogate(c.text.charCodeAt(room - 1)) ? room - 1 : room
+        this.text += c.text.slice(0, end)
+        this.cut = true
       }
     } else if (kind !== undefined && MESSAGE_BREAKS.has(kind)) {
-      this.message = ''
+      this.clearText()
     }
   }
 
   /** A run the agent starts by itself is a new message. */
   private newRun(): void {
-    this.message = ''
+    this.clearText()
     this.atReply = undefined
     this.runEnded = false
   }
+
+  private clearText(): void {
+    this.text = ''
+    this.cut = false
+  }
+}
+
+function isHighSurrogate(unit: number): boolean {
+  return unit >= 0xd800 && unit <= 0xdbff
 }
 
 function parse(line: string): Record<string, unknown> | undefined {

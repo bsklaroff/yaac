@@ -21,14 +21,15 @@ import { recordQueuedLaunch } from '#test/support/queued-launch'
 /**
  * Delivering a project's webhook: what is sent and how it is signed,
  * retries, the queue's bound, and the queue dropped when the webhook
- * changes. `fetch` and DNS are faked; the database is real. The excerpt is
- * the tap's (drivers.test.ts, `onAcpConversationEvent`).
+ * changes. `fetch` and DNS are faked; the database is real. The turn's
+ * reply is the tap's (drivers.test.ts, `onAcpConversationEvent`).
  */
 
 vi.mock('node:dns/promises', () => ({ lookup: vi.fn() }))
 vi.mock('#domain/webhooks/limits', async (importOriginal) => ({
   ...await importOriginal<object>(),
   QUEUE_LIMIT: 3,
+  TURN_REPLY_BYTES: 20,
 }))
 
 const PROJECT = 'b6c1f0b4-6f63-4c43-8d3c-0f5b8d2b5f10'
@@ -130,8 +131,8 @@ afterEach(() => {
 })
 
 describe('sendWebhookEvent', () => {
-  it("posts a signed turn.ended carrying the turn's excerpt", async () => {
-    sendWebhookEvent(turnEnded({ excerpt: 'Fixed the parser.' }))
+  it("posts a signed turn.ended carrying the turn's reply", async () => {
+    sendWebhookEvent(turnEnded({ reply: { text: 'Fixed the parser.', truncated: false } }))
     await until(() => calls.length === 1)
 
     const [call] = calls
@@ -147,7 +148,7 @@ describe('sendWebhookEvent', () => {
       sessionId: 'session-1',
       conversationId: CONVERSATION,
       stopReason: 'end_turn',
-      excerpt: 'Fixed the parser.',
+      reply: 'Fixed the parser.',
     })
     expect(call.headers).toMatchObject({
       'content-type': 'application/json',
@@ -161,16 +162,36 @@ describe('sendWebhookEvent', () => {
     expect((await readWebhook(owner, PROJECT)).webhook?.lastDelivery).toEqual({ at: NOW, status: 204 })
   })
 
-  it('sends a turn.ended without an excerpt, and an error with its message, capped, and its launch', async () => {
+  it('cuts a reply to its JSON-escaped byte cap on a code point, flagging it truncated', async () => {
+    const reply = (text: string): AcpConversationEvent => turnEnded({ reply: { text, truncated: false } })
+    // The cap of 20 counts JSON-escaped UTF-8: an emoji is 4 bytes and never
+    // cut in half, a quote 2 (`\"`), a control character 6 (`\u0001`).
+    sendWebhookEvent(reply(`Fixed: ${'😀'.repeat(4)}`))
+    sendWebhookEvent(reply('"'.repeat(15)))
+    sendWebhookEvent(reply('\x01'.repeat(5)))
+    await until(() => calls.length === 3)
+    expect(calls.map((c) => c.payload)).toMatchObject([
+      { event: 'turn.ended', reply: `Fixed: ${'😀'.repeat(3)}`, truncated: true },
+      { reply: '"'.repeat(10), truncated: true },
+      { reply: '\x01'.repeat(3), truncated: true },
+    ])
+  })
+
+  it('sends a turn.ended without a reply, one the driver cut, and an error with its message, capped, and its launch', async () => {
     sendWebhookEvent(turnEnded({ event: { type: 'turn-end', stopReason: 'cancelled' } }))
+    // One the driver already cut is reported cut though it fits.
+    sendWebhookEvent(turnEnded({ reply: { text: 'Fits.', truncated: true } }))
     // A failed handshake has no conversation yet.
     sendWebhookEvent({ ...failed(`ACP handshake failed: ${'é'.repeat(600)}`), workspaceId: ROUTINE_WS })
-    await until(() => calls.length === 2)
+    await until(() => calls.length === 3)
     expect(calls[0].payload).toMatchObject({ event: 'turn.ended', stopReason: 'cancelled' })
-    expect(calls[0].payload).not.toHaveProperty('excerpt')
-    expect(calls[1].headers['x-yaac-event']).toBe('error')
+    expect(calls[0].payload).not.toHaveProperty('reply')
+    expect(calls[0].payload).not.toHaveProperty('truncated')
+    expect(calls[1].payload).toMatchObject({ reply: 'Fits.', truncated: true })
+    const errored = calls[2]
+    expect(errored.headers['x-yaac-event']).toBe('error')
     // A routine's run names its queue entry and routine, and has no title.
-    expect(calls[1].payload).toEqual({
+    expect(errored.payload).toEqual({
       id: expect.any(String) as string,
       at: NOW,
       event: 'error',
@@ -182,7 +203,7 @@ describe('sendWebhookEvent', () => {
       message: `ACP handshake failed: ${'é'.repeat(478)}`,
     })
     expect(launch.routineId).toBeDefined()
-    expect(calls[1].payload.id).not.toBe(calls[0].payload.id)
+    expect(errored.payload.id).not.toBe(calls[0].payload.id)
   })
 
   it('sends nothing for a project with no webhook', async () => {
