@@ -11,7 +11,9 @@ own rule, where pamird is to speak netlink.
 Everything ran on one machine (x86-64, Linux 7.0), most of it in a
 privileged container with a containerd of its own. The scripts name
 `/home/ben/pamir-spikes`, where they ran, and call others that are not
-kept, so they are to be read and not run as they are.
+kept, so they are to be read and not run as they are. The reports,
+the scripts and their file names call the netwall "the floor", the
+name it had when they ran.
 
 ## Reports
 
@@ -33,6 +35,7 @@ the plan's numbering:
 | 43 | `r43` |
 | 44 | `r44` |
 | 45 | `r45` |
+| 47 | `r47-netwall-table-loads` |
 | Several machines, spike 1 | `r15` |
 
 ## Code
@@ -41,11 +44,8 @@ the plan's numbering:
 |---|---|
 | `net-rs` | the spike's relay, netshim and a broker: the wire format between them, how a connection is copied and ended, pooled pipes, and the copying of container output |
 | `node-rs` | the stand-in for pamird's worker half: containerd through its gRPC API from Rust, with leases, id-mapped snapshots, unpacking and the start order |
-| `nft-rs` | the followers of nftables' events and of the host's addresses |
-| `r27/units` | the systemd units of spike 27: the floor's early unit, the relay's socket unit and the relay's |
 | `r31` | the draft `.proto`, the stand-in that reads a stamp ahead of gRPC, and a Connect client and fake in TypeScript |
 | `r34/regindex` | the registry's index of what each repository holds |
-| `r41` | the floor's and the host's nftables files as spike 40 ran them, and the follower of the host's routes |
 | `r29/pquota.c`, `r35/nspair.c` | a project quota on a directory, and a user namespace made with its network namespace and pinned |
 
 ## Scripts that show a failure
@@ -57,16 +57,15 @@ the plan's numbering:
 | `r32/full.sh` | a container that hangs when its output cannot be written |
 | `r38/many.sh` | a running container stopped by another's many-layered image, on an older gVisor |
 | `r40/run.sh`, `r40/inside.sh` | an old systemd binding the relay's sockets in the host's namespace |
-| `r42/ipv6.sh` | IPv6 crossing the floor's table once forwarding for it is on |
 | `r43/run.sh` with `parts345.sh` | a gVisor pod's whole sandbox killed when it crosses a host process limit, and `fork` refused inside by `RLIMIT_NPROC` |
 | `r45/race.sh` with an `ORDER=` knob | a control connection missed when either end dials or looks before it is in place |
 | `r45/flood2.sh` | a pod saturating the relay by connecting to its `control.sock` in a loop |
 | `r33/send3.py` with `envoy.yaml`, `haproxy.cfg` | what a stock proxy reads of a stamp |
 | `r33/send4.py` with `echo.py`, `envoy.yaml`, `haproxy-found.cfg` | a stock proxy taking a stamp's field that has no value, and telling it from none |
-| `r36/mon.py`, `r37/follow.py` | nftables' events as they arrive, and a log followed across its files |
+| `r37/follow.py` | a log followed across its files |
 
 ## Surveys
 
 `survey/pamir-alternatives.md` asks whether anything maintained already
 does what Pamir does, and `survey/floor-blocklist.md` whether the
-floor's list of non-public addresses is enough.
+netwall's list of non-public addresses is enough.

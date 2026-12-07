@@ -69,7 +69,7 @@ long that is has not been measured.
 |---|---|
 | A carried connection | its two descriptors and which is the caller's; its pod, that pod's run number and its kind; each direction open or ended, with its pipe if one holds bytes; bytes held in the relay's own buffer, where its cap on pipes put them there; its deadline if it has one; its counts |
 | A connection whose header is not read yet | its descriptor, what was read of the header, and the deadline the header has |
-| A listening socket | its descriptor and what it is: a pod's socket, by pod and run number, or a published port |
+| A listening socket | its descriptor and what it is: a pod's socket, by pod and run number, a published port, or one of the resolver's two |
 | A pod | what its netshim last reported bound, so a connection to a path listener is carried before that netshim reports again |
 
 Deadlines are written as times on the clock that does not stop or jump,
@@ -88,7 +88,9 @@ which the new relay reads the same.
   the only writer"). The shim holds a reading end, so nothing a
   container printed is lost;
 - a DNS query sent on and not yet answered. The pod's resolver asks
-  again. The resolver's own sockets are systemd's and stay bound;
+  again. The resolver's own sockets, which pamird bound and handed the
+  relay (docs/plans/pamir.md "Three programs"), are in the table and
+  stay bound;
 - locked memory, which the new relay locks again.
 
 **The new relay checks the table against pamird's files.** A pod may
@@ -101,8 +103,8 @@ pod with no listening socket in the table has its sockets bound.
 
 The process is the same one. Its id, its unit, its user, its one
 capability, its limits and its confinement are unchanged, and systemd
-sees no exit and starts nothing. The sockets systemd bound for the
-resolver stay open in it. The new relay tells systemd it is ready and
+sees no exit and starts nothing. The resolver's sockets stay open in
+it with the rest. The new relay tells systemd it is ready and
 alive once its loop runs. If reading the table for a relay at its caps
 takes more of the watchdog's interval than is safe, the old relay asks
 systemd for a longer one for that change alone, which a unit may do.
@@ -113,8 +115,9 @@ systemd for a longer one for that change alone, which a unit may do.
   The call returns into the old relay, which has changed nothing but
   its loop being stopped, and runs on. Install reports it.
 - **The new relay does not know the table's format.** It closes every
-  descriptor but those systemd handed it and starts as a relay does
-  from nothing. Every connection is reset, which is today's restart.
+  descriptor and starts as a relay does from nothing, asking pamird
+  again for the resolver's sockets where it has an `internet` pod.
+  Every connection is reset, which is today's restart.
 - **The new relay dies after the change.** systemd starts it again,
   with no table. The same.
 
@@ -179,7 +182,7 @@ upgrade is to do.
    the file in memory allowed by the unit's system-call filter; the
    capability kept, shown by a pipe grown to 1 MiB afterwards; memory
    locked again; systemd reporting one process throughout, with the
-   resolver's sockets still its; the watchdog not ending a relay at its
+   resolver's sockets still open in it; the watchdog not ending a relay at its
    caps.
 3. **Connections opened during the change.** A pod dialing in a loop
    while the relay is replaced: every dial answered, none refused, up

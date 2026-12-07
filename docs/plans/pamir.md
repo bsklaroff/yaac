@@ -18,7 +18,7 @@ docs/plans/pamir-multi-node.md, which adds nodes behind the same API.
 
 **One path for one machine and for many.** The control half (the API,
 namespaces, Pamir's config) reaches the worker half (pods, the relay, the
-floor) only through the protocol a remote node's connection will carry:
+netwall) only through the protocol a remote node's connection will carry:
 the worker half serves it and the control half is its client, joined here by
 an in-memory pipe instead of a network connection. The protocol is gRPC
 over HTTP/2, which pamird already speaks to containerd, so the
@@ -57,7 +57,7 @@ push's:
 
 | Program | Started as | Does | Runs as | Hears from |
 |---|---|---|---|---|
-| pamird | `pamir daemon` | the API, Pamir's config, pods through containerd, the floor, the image API | root | the callers of its API sockets |
+| pamird | `pamir daemon` | the API, Pamir's config, pods through containerd, the netwall, the image API | root | the callers of its API sockets |
 | The relay | `pamir relay` | carries every connection: pods' sockets, upstreams, egress proxies, published ports, `internet` pods' DNS; writes what containers print | `pamir-relay`, a user of its own, with `CAP_SYS_RESOURCE` alone | the header of each connection, from pods no one trusts |
 | The registry | `pamir registry` | serves each namespace's registry over containerd's store | root | builds no one trusts, through the relay |
 
@@ -85,11 +85,25 @@ others is as it would be with three files. With any other argument
 **`pamir install` writes the units.** They are compiled into the
 program, so a release is that one file and its checksum, and nothing is
 unpacked onto a host. It writes them under
-`/usr/local/lib/systemd/system`, enables and starts none, and expects
-the program at `/usr/local/bin/pamir`, which is what the units name. It
+`/usr/local/lib/systemd/system`, and expects the program at
+`/usr/local/bin/pamir`, which is what the units name. It
 does not put the program there: the script that fetches a release does.
-Everything else this plan asks of install is this command's to do, and
-is not built.
+On the machine it sets up, it refuses to run from anywhere else. It
+reads the host and refuses before it writes anything, where the services
+would not start or the netwall would not hold, and otherwise says what
+it found and goes on. Beside the units it writes pamird's settings to
+`/etc/pamir/pamird.conf`, the relay's user as a file under
+`/etc/sysusers.d`, and this host's drop-ins under
+`/etc/systemd/system`: containerd's `TasksMax=infinity` among them, so a
+distribution's unit is never edited, and the relay's grant of low ports
+where the node allows them. Then it has systemd take what it wrote, as
+an installer for a host's service does, at every run: it makes the
+relay's user, reloads the units, restarts each running service that
+started before a file it reads changed, and enables and starts the
+units. Under another root, a host's image, it makes the user and enables
+the units for the image's first boot. With `--no-start` it leaves all of
+that to the operator, whom it tells the commands. It is run again at
+every upgrade, and keeps the settings it finds.
 
 **pamird is the only writer.** What may connect to what is decided there
 and nowhere else: pods and their sockets, caller lists, upstreams,
@@ -98,7 +112,9 @@ egress proxies, published ports. It writes the outcome as files under
 the machine, as containerd leaves each container's spec on disk for its
 shim. These files, the registry's files ("The registry reads files and
 never asks") and the statuses the relay writes back are Pamir's state
-files: all that its services share while they run. A pod's file holds
+files. They are all that its services share while they run, but for
+the resolver's sockets, which pamird hands the relay (below). A pod's
+file holds
 what the relay needs and no more: the pod's id and namespace, its run
 number, whether it is an operator pod or a tenant pod ("Pods are of two
 kinds"), its labels, its egress proxy, its upstreams, its listeners with
@@ -220,17 +236,30 @@ program finds the directory as it left it.
   below 1,024 ("On the host, a socket is a published port"), which
   exempts it from the
   kernel's allowance of pipes for one user ("Performance"). Its
-  resolver's socket would have asked for more: it is in the floor's
+  resolver's socket would have asked for more: it is in the netwall's
   namespace, on port 53, and joining a namespace takes `CAP_SYS_ADMIN`,
-  which opens anything on the host. So systemd binds it. A socket unit
-  of the relay's names the floor's namespace (`NetworkNamespacePath=`)
-  and hands the relay the bound sockets, one for UDP and one for TCP,
-  when it starts, so the relay never enters the namespace (spike 27).
-  The relay asks the kernel which namespace each of them is in and
-  starts only where that is the floor's, since a systemd too old for
-  the setting binds them in the host's ("What a host must have").
-  systemd keeps them while the relay restarts, so a query sent meanwhile
-  waits and is answered. The files it binds in and connects to it reaches as its user
+  which opens anything on the host. So pamird binds it. pamird is root
+  and already acts in the netwall's namespace: it makes the two sockets
+  there, one for UDP and one for TCP, and hands them to the relay over
+  a unix socket of its own when the relay asks, so the relay never
+  enters the namespace. The relay asks when it comes to have an
+  `internet` pod, and holding the sockets is part of applying such a
+  pod's file. It is the one thing the relay asks pamird for: a
+  descriptor cannot be left in a file, and everything else it learns
+  from files (above). Once it holds them, pamird's being down changes
+  nothing. A relay that restarts asks again, so an `internet` pod's DNS
+  is refused for the moment the relay is away, and until pamird is
+  back where pamird is down too. Nothing holds the sockets meanwhile:
+  pamird keeps no copy, so a query sent then is refused and its lookup
+  fails, for the 0.4 s or so a relay takes to come back (spike 31). The
+  same restart cuts every connection the relay carries, and an
+  `internet` pod's open connections to the internet are the kernel's
+  and carry on.
+  The message that carries the sockets holds the version of the
+  relay's format, so a change to it restarts both services, as a
+  change to a state file does ("What a restart costs"). Not run: spike
+  27 had systemd bind them, and the relay answered on sockets it was
+  handed. The files it binds in and connects to it reaches as its user
   ("On the host, a socket is a published port"), and containerd's socket
   and the admin socket are root's, which it cannot open.
 
@@ -309,7 +338,8 @@ each as a rule, tens for a registry or a pamird with thousands of
 images or pods, and the relay's 450 MB only at its caps. The unit's
 limit is not optional. Under the usual one of 8 MiB the lock is taken,
 and the relay then dies at the allocation that passes it, near 1,500
-connections, so install sets the limit and checks it took. That word is
+connections, so the unit sets the limit, and each program refuses to
+start under a finite one. That word is
 the one thing each program does on a timer, a system call every 5
 seconds on the host. It is there so that no caller has to ping
 through its pod, netshim and the relay to learn the same thing ("What
@@ -373,8 +403,8 @@ taken whole still holds what it held. Not run.
 
 | Restarted | Stops meanwhile | Carries on | Comes back by |
 |---|---|---|---|
-| pamird | API calls, which a client retries; watches, which resume; pod starts and stops; an exec in flight; reloading the host's table and following the host's addresses | pods; every carried connection, and new ones; DNS; the floor; pushes and pulls; what containers print | reading its worker database and containerd, then writing the relay's and the registry's files again, which replaces none that was right |
-| The relay | every connection it carries, which reconnect, a push among them; published ports, for the moment; the writing of what containers print, which waits in each one's FIFO | pods; the API; the floor; a DNS query, which waits in the socket systemd holds and is answered once the relay is back | reading the directory |
+| pamird | API calls, which a client retries; watches, which resume; pod starts and stops; an exec in flight; reloading the host's table and following the host's addresses; handing the resolver's sockets to a relay that starts | pods; every carried connection, and new ones; DNS; the netwall; pushes and pulls; what containers print | reading its worker database and containerd, then writing the relay's and the registry's files again, which replaces none that was right |
+| The relay | every connection it carries, which reconnect, a push among them; published ports, for the moment; the writing of what containers print, which waits in each one's FIFO; an `internet` pod's DNS, for the moment, or until pamird is back where pamird is down too | pods; the API; the netwall | reading the directory, and asking pamird for the resolver's sockets where it has an `internet` pod |
 | The registry | pushes and pulls in flight, which a build retries | pods; the API; every other connection | reading its directory |
 
 The three are restarted apart, the formats of those files being all they
@@ -383,15 +413,15 @@ three kinds of file and the status share, and the registry's. Each file
 carries the version of its format, and a service reads its own version
 and no other: nothing is read across versions.
 
-- **An upgrade restarts the services whose code changed, and no
-  others.** It keeps the version of each one's code, pamird's, the
-  relay's and the registry's, and restarts those whose version is new,
-  in no prescribed order. Replacing pamird alone is then a restart of
-  it alone, which stops no pod, no connection and no push.
+- **An upgrade restarts each service that runs the program it
+  replaced.** The three are one file, so a new release is new code for
+  all three. `pamir install`, run after the file is replaced, restarts
+  each running service that started before a file it reads changed, the
+  program among them, in no prescribed order.
 - **A change to a format changes the code of both services that touch
-  it**, since each has to write or read the new version. So both are
-  among those restarted, and nothing compares the versions of files to
-  know it. A change to the relay's format therefore ends every
+  it**, since each has to write or read the new version. An upgrade
+  restarts both, and nothing compares the versions of files to know
+  it. A change to the relay's format therefore ends every
   connection the relay carries, as any restart of it does.
 - **A service checks the version of every file it reads.** One of
   another version it ignores, changing nothing it holds, and it waits
@@ -425,7 +455,7 @@ own:
 | | The control half's | The worker half's, on every node |
 |---|---|---|
 | Is the record of | what was asked for | what is there |
-| Holds | Pamir's config; each pod's spec as it was sent, who manages it, whether it is restarted, where it was placed, and the last its node said of it | each of its pods' specs as pamird filled it in, each run of each pod with its containers' exit statuses, the node's own settings and counters |
+| Holds | Pamir's config; each pod's spec as it was sent, who manages it, whether it is restarted, where it was placed, and the last its node said of it | each of its pods' specs as pamird filled it in, each run of each pod with its containers' exit statuses, the node's own settings as it last applied them, its counters, and the last of Pamir's config it was sent for its netwall |
 | Is written by | the control half alone | the worker half alone |
 
 A pamird that restarts finds its pods still running and takes them up
@@ -509,7 +539,7 @@ pamird does not start on it, and stops nothing.
 **What a start makes, something always unmakes.** A pod's start makes
 more than containers: its network namespace, its file for the relay and
 its socket directory, the binds of its host paths, its scratch files, a
-veth and the floor's entries for an `internet` pod, its snapshots and
+veth and the netwall's entries for an `internet` pod, its snapshots and
 their lease, a quota for a runc pod's root, and the files its containers
 print to. pamird commits the pod's record before any of them ("Both are
 SQLite, in files of root's"), and they go in one of three ways:
@@ -1095,7 +1125,7 @@ of it each serves:
 
 | Socket | Who opens it | What it serves |
 |---|---|---|
-| `/run/pamir/admin.sock` | root, through `sudo pamir …` | the whole API: namespaces and their limits, operator pods, published ports, the floor's openings, and every namespace's pods and images |
+| `/run/pamir/admin.sock` | root, through `sudo pamir …` | the whole API: namespaces and their limits, operator pods, published ports, the netwall's openings, and every namespace's pods and images |
 | `/run/pamir/ns/<name>/api.sock`, the namespace's management socket for pods | the relay alone, for a pod the namespace's config names, through an upstream (yaac's server) | that namespace's pods within its limits, and its images, and nothing else, each call known by the pod that made it |
 | `/run/pamir/ns/<name>/host.sock`, its management socket for the host, bound only where its config names a group | a program on the host in that group (a test rig's user for a test run) | the same, each call known by the user that made it |
 | `/run/pamir/ns/<name>/registry.sock`, the namespace's registry, which the registry program serves | the relay alone, for a pod the config names, through an upstream or an egress proxy (yaac's proxy, carrying builds), and for a program on the host, through a published port | what a signed token's scopes allow (below) |
@@ -1146,7 +1176,7 @@ log says who did what even where a group admits several users or a
 config names several pods. Opening the socket is the credential, which
 is the model local daemons share (Docker, containerd, podman, Incus).
 
-**Pamir's config** holds what an operator sets: namespaces, the floor's
+**Pamir's config** holds what an operator sets: namespaces, the netwall's
 openings, each with the pods it is for, the destinations it drops beside
 its own list, and published ports. No pod is in it: an operator pod is a
 pod's record like any other ("Every pod is one kind of record"). The
@@ -1160,7 +1190,10 @@ of one of its pods is kept once it has ended, an hour unless it says
 otherwise. A few settings are a node's own, chosen by install on that
 machine because they depend on it: its pods' address range, whether its
 relay may bind a port below 1,024, and which of its devices are its
-uplinks.
+uplinks. Install writes the range and the uplinks to
+`/etc/pamir/pamird.conf`, and pamird reads that file at every start. The
+relay's drop-in for low ports is there exactly where the relay may bind
+one.
 
 **A namespace's pods are held to its limits**, set in its section of
 Pamir's config. They hold every tenant pod, and an operator pod wherever
@@ -1176,7 +1209,7 @@ it was given no more:
   the limits;
 - the network modes they may use (for yaac, `none` alone; a namespace
   whose pods need the internet directly, a CI pool's say, may be allowed
-  `internet` too, behind the same floor);
+  `internet` too, behind the same netwall);
 - the largest root filesystem a container of one may have, set apart
   for pods under gVisor and pods under runc, which a container whose
   spec names no size is then given ("A pod's root filesystem has a
@@ -1277,7 +1310,7 @@ operator pods. For that to hold:
   API, so a taken management socket cannot break the operator pods' next
   start.
 - **The management socket pulls no image from outside.** containerd
-  would make the fetch from the host's own network, past the floor
+  would make the fetch from the host's own network, past the netwall
   ("Only the admin socket pulls from an outside registry").
 - **A runc pod's containers are held to Pamir's baseline**: the default
   system-call filter, no new privileges and the usual masked paths,
@@ -1317,8 +1350,8 @@ the runtime handler is:
 - **`internet`**, for a pod that must reach the internet itself, an
   operator pod (yaac's proxy, server and site tunnels) or a tenant pod
   in a namespace whose limits allow it: the same namespace plus one
-  veth, whose other end is in the floor's namespace (below) and whose
-  traffic leaves by the host's uplink, masqueraded. The floor passes
+  veth, whose other end is in the netwall's namespace (below) and whose
+  traffic leaves by the host's uplink, masqueraded. The netwall passes
   public destinations other than the host's own addresses, what an
   opening names, and return traffic, and drops the rest. It is kernel
   state outside the pod, so nothing in the pod can change it, and it
@@ -1327,7 +1360,7 @@ the runtime handler is:
   namespace's socket.
 
 **`internet` is the kernel's forwarding and not the relay's carrying.**
-A pod with an interface is what most of this section is for: the floor's
+A pod with an interface is what most of this section is for: the netwall's
 namespace and its table, the host's table and its reloading, the host's
 addresses followed, forwarding turned on, a resolver. Carrying those
 pods' connections through the relay instead, to an egress proxy of
@@ -1347,7 +1380,7 @@ what it would cost the pods `internet` is for:
   source port or an address of its own.
 
 `internet` pods are few and their operator's: operator pods, or tenant
-pods in a namespace whose limits allow them. What the floor costs is
+pods in a namespace whose limits allow them. What the netwall costs is
 paid once for a machine, in pamird and in what install checks, and none
 of it is on a sandbox's path.
 
@@ -1370,7 +1403,7 @@ start takes no longer (spike 35). Three things follow:
   that sends its connections to netshim. So nothing Pamir puts in a
   pod's network namespace is a wall. The walls are outside it: a `none`
   pod has no interface, so undoing the rule only breaks its own dials,
-  and an `internet` pod's packets still meet the floor, which dropped
+  and an `internet` pod's packets still meet the netwall, which dropped
   every destination and every spoofed source it should. A container's
   capabilities are containerd's usual set less `CAP_NET_RAW` unless its
   spec names others, and `CAP_NET_ADMIN` and `CAP_NET_RAW` are a tenant
@@ -1385,23 +1418,24 @@ cannot join one made for it, and it needs none of this, the sentry
 having a `/sys` and a network stack of its own. An unmapped pod's
 network namespace is the host's root's, which is that pod's own root.
 
-**The floor has a network namespace of its own.** nftables rules belong
+**The netwall has a network namespace of its own.** nftables rules belong
 to a network namespace, and the host's is shared with whatever else
 manages its firewall: a distribution's tooling may wipe the whole
 ruleset (`flush ruleset`, as Ubuntu's `nftables.service` config begins),
 and ufw, firewalld and Docker rewrite theirs. So Pamir makes one
-namespace that nothing else enters, pinned at `/run/pamir/floor`, and
+namespace that nothing else enters, pinned at `/run/pamir/netwall`, and
 every `internet` pod's veth ends there, not in the host's. One more
-veth, `pamir0` on the host's side and `up` on the floor's, joins it to
+veth, `pamir0` on the host's side and `up` on the netwall's, joins it to
 the host, which routes the pods' range to it and masquerades what comes
 out.
 
 ```
-pod ── pmr… ──► floor's namespace (the rules) ── up / pamir0 ──► host (NAT) ──► uplink
+pod ── pmr… ──► netwall's namespace (the rules) ── up / pamir0 ──► host (NAT) ──► uplink
 ```
 
 - No other program's flush or reload reaches the rules, and they stand
-  while pamird is down, so nothing has to watch them.
+  while pamird is down, and pamird follows them all the same, as it
+  follows the host's table, since they are the wall.
 - Every interface there but `up` is a pod's, so the rules need no mark to
   tell a pod's veth from a stranger's, and Pamir restricts no interface
   it did not make.
@@ -1409,18 +1443,24 @@ pod ── pmr… ──► floor's namespace (the rules) ── up / pamir0 ─
   every connection into a pod is a socket the relay carries, which is
   what keeps a CNI's rules in the host's namespace.
 
-The namespace and its table exist before any pod's veth does. A unit of
-its own makes the namespace once at boot (`pamir daemon floor-init`): it pins
-the namespace and puts the resolver's address on its loopback, since the
-socket systemd binds there for the relay ("Three programs") fails
-without the address. The socket's unit requires it and is ordered after
-it, and so is pamird's. The registry's is ordered after it and wants it
-without requiring it: the floor's unit also makes `/run/pamir/ns`, the
-one directory the registry's unit lets it write in and cannot start
-without, and a restart of the floor's unit is no reason to end a push.
-It makes the three directories the services leave files for each other
-in as well, since it runs ahead of all of them, the relay is not root
-and cannot make its own, and a relay that starts before pamird has ever
+The namespace and its table exist before any pod's veth does. pamird
+makes the namespace at its first start after a boot: it puts the
+resolver's address on the namespace's loopback, since a socket bound
+there for the relay ("Three programs") fails without the address
+(spike 27), and pins the namespace. At every later start it finds the
+namespace there. The pin is what keeps it while pamird is down or
+being replaced. No unit makes it, and nothing of it has to happen
+early in a boot. A netwall pamird cannot make right (a `pamir0` it did
+not make, no `nft`, a table the kernel refuses, a namespace the kernel
+will not make) keeps pamird from starting, and it says why: each is a
+broken install, not a passing fault. pamird tells systemd it is ready
+only once the netwall stands.
+
+The services' directories under `/run/pamir` have to be there before
+the services are: `/run/pamir/ns`, the one directory the registry's
+unit lets it write in and cannot start without, and the three the
+services leave files for each other in. The relay is not root and
+cannot make its own, and a relay that starts before pamird has ever
 run needs a directory there to watch:
 
 | Directory | Owner | Mode | A file in it |
@@ -1429,58 +1469,92 @@ run needs a directory there to watch:
 | `/run/pamir/registry` | root | `0700` | root's, `0600` |
 | `/run/pamir/relay-status` | `pamir-relay` | `0750` | the relay's, `0640` |
 
-Two things follow for the unit (spike 27):
+pamird makes them as the first act of each start, and corrects an
+owner or a mode that is wrong. The relay's and the registry's units are
+ordered after pamird's (`After=` and `Wants=`, which carry no stop or
+restart), so each service still restarts alone.
 
-- **It is an early unit**, ordered before systemd's `sockets.target`
-  with no default dependencies. A socket unit is ordered before that
-  target, which comes before the `basic.target` an ordinary unit waits
-  for, so behind an ordinary unit the socket is in an ordering cycle,
-  which systemd breaks without reporting it.
-- **An upgrade does not restart it.** A restart keeps the namespace but
-  has systemd close the relay's sockets and restart the relay and
-  pamird with it.
-
-pamird
-renders the table as text and loads it whole with `nft -f` when it
-starts, and adds and removes the `opened` set's entries as pods start and
-stop, in the floor's table and in the host's copy of it, each change one
-transaction, so it needs no nftables library and no packet meets half a
-table. `sudo nsenter --net=/run/pamir/floor nft list ruleset` shows it.
+pamird renders each table as text and loads it whole with `nft -f`, at
+its start and whenever its inputs change, so it needs no nftables
+library. A replacement in one transaction is not atomic for packets: for
+a moment the new rules are in force while the new sets match nothing,
+and a pod's packet to a non-public address passed (spike 47). So each
+load defines the table under the one of its two names that is free, and
+a second transaction deletes the other. The netwall's table is
+`pamir-netwall-a` or `pamir-netwall-b`, and the host's `pamir-host-a` or
+`pamir-host-b`, so either ruleset says which half of Pamir it holds. A
+drop in either table is final, so while both stand the old one covers
+the new one's moment, and neither load lets a packet through: nothing
+passed at any size, and both steps in one transaction leaked (spike 47).
+The second step deletes the table under the other name, so the same two
+serve a first start, a restart, an upgrade that changes the table's
+shape, and a table left by a crash between them. `sudo nsenter
+--net=/run/pamir/netwall nft list ruleset` shows it.
 
 **pamird runs `nft` for what is rare, and speaks netlink for what a
 pod's start waits on.** A program run costs 4 to 11 ms, and a netlink
 message from pamird's own process far under one:
 
-- **Routes, rules, addresses and veths are netlink**, on the socket
-  pamird already follows the host's addresses and routes by: a pod's
-  veth and address, a runc pod's loopback route, the range's route and
-  the rule that keeps it in the main table.
-- **Whole tables and the sets' entries are `nft`.** The tables load when
-  pamird starts and when one is found changed, and a set changes when an
-  `internet` pod starts or stops or the host's addresses or routes do.
-  None is on a sandbox's start, and the text stays what a person reads.
-- **A runc pod's NAT rule is one fixed netlink message.** It is the one
+- **Routes, rules, addresses and veths are netlink**, each on a socket
+  in its own namespace: the host's namespace, the netwall's namespace,
+  where pamird opens the socket once at its start, and a pod's
+  namespace, where pamird opens the socket for the pod's start. The
+  socket that follows the host's addresses and routes only listens, so
+  a loss never discards an answer. They are a pod's veth and address, a
+  runc pod's loopback route, the range's route and the rule that keeps
+  it in the main table.
+- **Whole tables are `nft`.** Each table loads when pamird starts, when
+  its inputs change, and when it is found changed. Its inputs change
+  when an operator pod that an opening names starts or stops, a
+  namespace gains or loses a block, the host's addresses or routes
+  change, or Pamir's config does. None is on a sandbox's start, and the
+  text stays what a person reads.
+- **A runc pod's NAT rule is one fixed batch of netlink messages.** It is the one
   write to nftables a pod's start makes, and it is the same for every
   pod: the table, the chain and the rule that sends the pod's
   connections to netshim. So pamird sends those bytes on a socket opened
-  in the pod's namespace, with no library and no program run. A test
-  loads them into a namespace and compares what `nft` then lists with
+  in the pod's namespace, with no library and no program run. A system
+  test loads them into a namespace and compares what `nft` then lists with
   the rule as text, so the bytes cannot drift from what they are meant
   to say. Not run.
 
-A pod's veth is named `pmr` and 12 hex digits of a hash of the pod's id
-on the floor's side, which fits Linux's 15-character limit and is only
-for people reading `ip link`. It gets a `/31` from a private range
-install picks after checking the host's routes for a free one
-(`10.250.0.0/16` unless that is taken; the operator may name another
-inside the non-public list, so that every pod's address and the link's is
-one the floor drops as a destination). The `/31` gives the floor's
-namespace its route back to the pod, which the reverse-path check relies
-on. A veth there whose pod is gone is an orphan pamird deletes.
+A pod's veth is named `pmr` and 12 hex digits of a SHA-256 of its
+namespace's name and the pod's id on the netwall's side, which fits
+Linux's 15-character limit and is only for people reading `ip link`. It
+gets a `/31` from the node's range: `10.250.0.0/16`, or another private
+`/16` the operator names with `--range`, so that every pod's address and
+the link's is one the netwall drops as a destination. Install refuses a
+range it is given, or the default, where a route of the host's takes it. The `/31` gives
+the netwall's namespace its route back to the pod, which the
+reverse-path check relies on. A veth there whose pod is gone is an
+orphan pamird deletes.
+
+The range's first pair holds the resolver's address. Its second pair is
+the link: `up` has the even address and `pamir0` the odd. The rest of
+the first `/24` is unused. Every later `/24` is a block of 128 pairs,
+held by one namespace while one of its `internet` pods has a pair in
+it, so an opening for a namespace's pods is one entry for each block
+and not one for each pod. A pod takes a pair from its namespace's
+oldest block with one free, and a namespace takes the next free block
+when its blocks are full and gives a block up once no pod holds a pair
+in it, after the tables are loaded without that block. A pair belongs
+to one pod: the even address on the netwall's end of the veth, and the
+odd address in the pod, on `eth0`. The host routes the range to `up`'s
+address, and the netwall's default route is `pamir0`'s address. A new
+range takes effect at pamird's next start, which refuses while a pod
+holds an address outside it, and install refuses one while a pod's veth
+is in the netwall.
+
+At a pod's end pamird deletes the connection records of its address,
+in the netwall's namespace and the host's, once its veth is gone, so a
+late reply to the dead pod reaches no pod given the address later. A
+late reply did reach such a pod without it, over TCP and UDP, and a
+record left by a pod killed with a connection open lasts five days
+(spike 47).
 
 ```
-# in the floor's namespace
-table inet pamir {
+# in the netwall's namespace, as pamir-netwall-a or pamir-netwall-b
+table inet pamir-netwall-a {
   set nonpublic { type ipv4_addr; flags interval;
                   elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8,
                                169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24,
@@ -1498,9 +1572,10 @@ table inet pamir {
   }
   chain forward {
     type filter hook forward priority 0; policy drop;
-    meta nfproto ipv6 drop                                          # the floor is IPv4's
+    meta nfproto ipv6 drop                                          # the netwall is IPv4's
     iifname "up" ct state established,related accept                # replies to a pod, and nothing else in
     iifname != "up" ip hdrlength != 5 drop                          # no packet with options
+    iifname != "up" ct state invalid drop                           # the host would not translate it
     iifname != "up" oifname "up" ip saddr . ip daddr . tcp dport @opened accept
     iifname != "up" oifname "up" ip daddr @nodeaddrs drop           # the host itself, unless opened
     iifname != "up" oifname "up" ip daddr @nonpublic drop
@@ -1514,9 +1589,9 @@ table inet pamir {
   }
 }
 
-# in the host's namespace
-table inet pamir {
-  set opened { type ipv4_addr . ipv4_addr . inet_service; flags interval; }   # a copy of the floor's
+# in the host's namespace, as pamir-host-a or pamir-host-b
+table inet pamir-host-a {
+  set opened { type ipv4_addr . ipv4_addr . inet_service; flags interval; }   # a copy of the netwall's
   set uplinks { type ifname; }                                                # the devices that lead to the internet
   chain input {                            # a pod to this host itself
     type filter hook input priority 0;
@@ -1531,7 +1606,7 @@ table inet pamir {
     type filter hook forward priority 0;
     iifname "pamir0" ip saddr . ip daddr . tcp dport @opened accept
     iifname "pamir0" oifname != @uplinks drop      # a pod leaves by an uplink, unless opened
-    iifname != "pamir0" oifname != "pamir0" drop   # only where pamird turned forwarding on
+    meta nfproto ipv4 iifname != "pamir0" oifname != "pamir0" drop   # only where pamird turned IPv4's forwarding on
   }
 }
 ```
@@ -1544,7 +1619,7 @@ table inet pamir {
   and the reserved space, and each address a cloud serves credentials
   at that could be found is inside it. No prefix is to be added to it:
   what it lacks is what only a host or its operator knows.
-- `denied` is that: destinations Pamir's config names for the floor to
+- `denied` is that: destinations Pamir's config names for the netwall to
   drop on every node, checked after `opened`, so an opening still
   passes. A fixed list cannot know them, and each is a real destination
   somewhere else, so none is a default: public ranges a network numbers
@@ -1575,7 +1650,7 @@ table inet pamir {
   - It is as old as pamird's last look. A route added while pamird is
     down is not in it, so the host's `forward` chain drops what a pod
     sends that would leave by anything but an uplink, behind the same
-    openings. The floor's set stands through a flush of the host's
+    openings. The netwall's set stands through a flush of the host's
     table, and that rule through pamird being down. The masquerade
     stays as it is, on every device but `pamir0`, so an opened
     destination behind a tunnel is still answered.
@@ -1589,8 +1664,10 @@ table inet pamir {
   uplink, and while one holds the default route pods have no internet:
   Pamir drops what would go by it and sends nothing round it. Names
   suit a server whose network card is fixed, and not a laptop that
-  moves between them.
-- A pod's packets are plain ones. The floor drops any with IP options,
+  moves between them. A device that carries both halves of the
+  internet, `0.0.0.0/1` and `128.0.0.0/1`, carries a default route, as
+  OpenVPN takes the default route that way.
+- A pod's packets are plain ones. The netwall drops any with IP options,
   and passes TCP, UDP and ICMP to a public address and no other
   protocol, so no pod tunnels another packet inside one (GRE, IP in
   IP, IPv6 in IPv4) to something that would unwrap it: with the rule
@@ -1599,18 +1676,24 @@ table inet pamir {
   namespace pamird sets `accept_source_route`, `accept_redirects` and
   `send_redirects` to 0 itself, for `all` and for `default`, before it
   makes any veth: a new namespace has the last of them on, and the
-  kernel sends redirects where either says so (spike 40).
-- `opened` holds the operator's internal openings, each as a pod's
-  address with the address and port opened for it, checked before the
-  drop. An opening in Pamir's config names who it is for, an operator
-  pod or a namespace's `internet` pods, and pamird adds an entry for
-  each such pod when it starts and removes it when it stops. The
-  reverse-path check is what makes a pod's source address its own. So an
+  kernel sends redirects where either says so (spike 40). It also turns
+  forwarding on there (`net.ipv4.ip_forward`), once the table is loaded,
+  since the netwall is a router between each pod's veth and `up`. A new
+  namespace copies the machine's own IPv4 settings, forwarding among
+  them, so pamird turns forwarding off when it makes the namespace.
+- `opened` holds the operator's internal openings, each as a source
+  with the address or prefix and the TCP port opened for it, checked
+  before the drop. An opening in Pamir's config names who it is for:
+  one operator pod, whose address is the source while it runs; a
+  namespace's `internet` pods, operator pods among them, whose blocks
+  are the sources; or every `internet` pod on the node, with the range
+  as the source. The reverse-path check is what makes a pod's source
+  address its own. So an
   internal mirror opened for yaac's proxy is opened for nothing else, a
   namespace's own `internet` pods least of all.
 - `nodeaddrs` holds every IPv4 address the host has, a public one
   included, and is checked after `opened`, so a pod's packet to the host
-  leaves the floor only where an opening names that address and port for
+  leaves the netwall only where an opening names that address and port for
   it. It holds each address with the subnet the host has it in, which an
   interface's address says as its prefix length and the kernel reports
   with the address. A private subnet is in `nonpublic` already. A
@@ -1627,7 +1710,7 @@ table inet pamir {
   neither, an opening let one pod through to one of them, and the
   internet still left by the gateway (spike 40). A host on a very large
   subnet loses all of it, so install says what will be blocked. It asks
-  nothing: an operator who wants part of it reached opens that. It is what keeps a pod off the host, and it is in the floor because
+  nothing: an operator who wants part of it reached opens that. It is what keeps a pod off the host, and it is in the netwall because
   the host's own table cannot do it alone: other tooling flushes that
   one, and a destination the host rewrites itself, a port Docker
   publishes say, is forwarded there and never meets its `input` rule.
@@ -1638,7 +1721,7 @@ table inet pamir {
   pamird then discards whatever is still queued on the socket and reads
   all the addresses again: a notification queued before the loss and
   applied after the re-read would undo it (spike 11).
-- The floor's `forward` drops by default, so what no rule names does not
+- The netwall's `forward` drops by default, so what no rule names does not
   pass: one pod to another, and anything the host or the internet would
   open into a pod.
 - **IPv6 is dropped by a rule of its own.** The table is of the `inet`
@@ -1647,10 +1730,10 @@ table inet pamir {
   IPv4's. The drops ahead of it are of IPv4 addresses and pass an IPv6
   packet by. So the chain's first rule drops IPv6, and pamird sets
   `net.ipv6.conf.all.disable_ipv6` and `default.disable_ipv6` to 1 in
-  the floor's namespace before it makes any veth, with the settings
-  above. Without either, a new namespace forwards no IPv6 and the floor
+  the netwall's namespace before it makes any veth, with the settings
+  above. Without either, a new namespace forwards no IPv6 and the netwall
   has no IPv6 route, and that was all that kept it in: with forwarding
-  turned on there, a pod's IPv6 connection crossed the floor and was
+  turned on there, a pod's IPv6 connection crossed the netwall and was
   answered, and with the rule or the setting none did (spike 42).
 - The host's `input` rule is a second layer for the same. It refuses a
   pod whatever the host itself answers, whichever address is dialed, its
@@ -1658,13 +1741,13 @@ table inet pamir {
   covers an address the host gains while pamird is down, which
   the set learns only when that is back. Ahead of the drop it accepts
   what an opening names, from a copy of `opened` pamird keeps
-  beside the floor's, so an opening for a host address reaches a service
+  beside the netwall's, so an opening for a host address reaches a service
   the host answers itself as it reaches one the host forwards. A wrong
-  copy admits nothing, since a packet meets the floor's first, and the
+  copy admits nothing, since a packet meets the netwall's first, and the
   accept ends only Pamir's chain, so the host's own firewall still
   decides.
 - The kernel follows each connection of an `internet` pod in a table of
-  a fixed size, in the floor's namespace and again in the host's for the
+  a fixed size, in the netwall's namespace and again in the host's for the
   masquerade, which the host's own connections share, and drops new ones
   when it is full. pamird warns when it starts if the host's holds fewer
   than 262,144 entries (`net.netfilter.nf_conntrack_max`), the kernel's
@@ -1677,8 +1760,13 @@ table inet pamir {
 - The host forwards between `pamir0` and its uplink, so pamird
   turns on `net.ipv4.ip_forward` when it starts, as Docker does, and adds
   the route for the range. A firewall whose forward policy drops (ufw's,
-  Docker's) must let `pamir0`'s traffic through, which install checks.
-  Install refuses a host that already has an interface named `pamir0`.
+  Docker's) must let `pamir0`'s traffic through. Install warns of each
+  other table's chain that hooks forwarding with a policy of drop, and
+  names that firewall's own command where it knows it: it cannot tell
+  from another's rules whether they drop `pamir0`'s traffic, and rules
+  loaded through the older iptables are not in nftables at all.
+  Install refuses a host that already has an interface named `pamir0`
+  that pamird did not make.
 - **The way back to a pod is in the host's main routing table, and
   pamird sees that it is the one consulted.** A host that sends its own
   traffic through a tailnet's exit node has a rule putting that
@@ -1699,10 +1787,10 @@ table inet pamir {
   - It makes the pods' range Pamir's in every table. A network the host
     reaches through a tunnel at those same addresses can then not be
     reached from the host, as it could not through the main table
-    either. Install picks a range no route of the host's has, and a
-    route may come later: pamird, reading every route as it does for
-    `routed`, says when one covers part of the range, and the operator
-    names another range.
+    either. Install refuses a range it is given, or the default, where a
+    route of the host's takes it, and a route may come later: pamird,
+    reading every route as it does for `routed`, says when one covers
+    part of the range, and the operator names another range.
 
   Not run: a real Tailscale, or the rule removed under pamird.
 - That switch is the whole host's. One that had it off would now pass
@@ -1730,12 +1818,12 @@ table inet pamir {
     the table ("What is left on the host"). No pod's wall rests on it.
 
 **An `internet` pod's DNS is the host's, carried by Pamir.** The
-resolver a host uses is often one the floor drops: a router's or a cloud
+resolver a host uses is often one the netwall drops: a router's or a cloud
 network's private address, a company's server, or a stub on the host's
 own loopback. A public one is often blocked, and knows none of the names
 a proxy must resolve for an internal mirror or a tailnet. So the relay
-serves a socket in the floor's namespace, on port 53 of the range's
-first address, which no pod is given and which systemd binds for it
+serves a socket in the netwall's namespace, on port 53 of the range's
+first address, which no pod is given and which pamird binds for it
 ("Three programs"), and Pamir writes that address into each `internet`
 pod's `resolv.conf`. It sends each query on to whatever the host's own
 `resolv.conf` names and returns the answer unread, so a pod's names
@@ -1745,10 +1833,10 @@ watches (inotify) the directory the file is in and the directory of each
 link on the way to what it names, since the file is most often a link,
 sometimes to another, and is replaced by a rename. A pod's queries are
 capped in rate. An answer that names a private address opens nothing:
-the floor still drops what is sent there unless an opening covers it.
+the netwall still drops what is sent there unless an opening covers it.
 
 **The relay passes on only a plain lookup.** The host's resolver is a
-service the floor would keep a pod from, and it takes what the relay
+service the netwall would keep a pod from, and it takes what the relay
 sends as the host's own. So the relay reads each query's header and
 question, and passes on a standard query for one name, in the internet
 class, and nothing else:
@@ -1792,24 +1880,33 @@ pamird reads to that end and acts only where a message of the
 transaction named its own table: what other programs do to theirs, as
 Docker does at every container's start, costs it the reading. A flush of
 the whole ruleset deletes pamird's table with the rest, and so names it.
-Three hundred changes to another table cost one comparison, for the one
+Three hundred changes to another table cost one action, for the one
 change to Pamir's set among them, where acting on every one cost three
 hundred and one and over a second of CPU (spike 36). Two changes send no
 message at all, an element timing out of a set and a rule adding to one
-as packets pass, so Pamir's tables use neither. When a transaction did
-name its table, pamird compares the live table, a 4 ms `nft` listing,
-with the listing it took after its own last change, and reloads the
-table when it is gone or changed, and reports it. A dropped event is not silent: the socket's next
-read fails with `ENOBUFS`, and pamird compares then too. Three things keep
-that from loading the table over and over:
+as packets pass, so Pamir's tables use neither. pamird follows the
+netwall's table the same way, on a socket in its namespace, though
+nothing but root entering that namespace reaches it. Three things keep
+pamird from loading a table over and over:
 
-- **A listing is compared with a listing, never with the text pamird
-  rendered.** `nft` prints a table otherwise than it was fed: a set
-  given as `{ tcp, udp, icmp }` is listed as `{ icmp, tcp, udp }`. Held
-  against the text, each of pamird's own loads would look like a change
-  to undo. Two listings of one table are the same, so pamird's own
-  change, which names its table as any other does, is found equal and
-  ends there.
+- **pamird knows its own changes by the ruleset's generation**, never by
+  listing the table. Each committed transaction raises the generation by
+  one, and the message that ends it carries the number. pamird reads the
+  generation before and after each load it makes, and keeps the one at
+  which it last knew the table to be its own. A load is its own where
+  the generation rose by exactly its own transactions, or where as many
+  transactions in its span named the table as it committed. A
+  transaction that names its table later, outside the span of a load of
+  pamird's own, came from elsewhere: pamird loads again, and reports the
+  program once until the next load begins. A dropped event is not
+  silent: the socket's next read fails with `ENOBUFS`, and pamird reads
+  the generation then, loading again only if it has moved past its own.
+  The socket's buffer is forced to 16 MiB, since a whole load of a large
+  table put more events on it than the kernel's usual 213 KB, and a
+  follower that lost its own load's events loaded without end. With the
+  buffer, the follower's loads equalled the foreign transactions that
+  named the table, through flushes, refused and killed loads, and
+  Docker's churn, and none followed once those stopped (spike 47).
 - **pamird does not go by who made a change.** An event names the
   process that made it, by the host's id for it. Where pamird runs in a
   process namespace of its own, as in the e2e tier, that is not the id
@@ -1821,17 +1918,17 @@ that from loading the table over and over:
   otherwise have pamird load it without end. A reload within ten
   seconds of the last waits first, twice as long each time up to a
   minute, and pamird reports the table as fought over, with the process
-  the events name. Pods have no internet meanwhile, and the floor
+  the events name. Pods have no internet meanwhile, and the netwall
   stands. That wait is the one timer here, and runs only then.
 
 Otherwise it
-reads nothing on a timer: the wall is the floor's, and what a missed
-change here would cost is a pod's internet. Until it has reloaded:
+reads nothing on a timer: the netwall is what holds a pod in, and what
+a missed change here would cost is a pod's internet. Until it has reloaded:
 
 - `internet` pods lose the internet, since nothing masquerades them. The
-  floor is untouched, so a wipe costs the connection and not the wall.
+  netwall is untouched, so a wipe costs the connection and no more.
 - A pod still reaches nothing on the host that no opening names for it,
-  since `nodeaddrs` is in the floor, which is what it reaches with the
+  since `nodeaddrs` is in the netwall, which is what it reaches with the
   table in place. The one address outside the set is a public one the
   host gained
   while pamird was down too, which lasts until that is back;
@@ -1841,7 +1938,7 @@ change here would cost is a pod's internet. Until it has reloaded:
 
 Nothing of Pamir's would answer there in any case: its programs listen
 only on unix sockets and, for the published ports below, on loopback,
-and on the resolver's port inside the floor's namespace, and the floor
+and on the resolver's port inside the netwall's namespace, and the netwall
 never passes `127.0.0.0/8`. A published port on another address
 authenticates every request. Health and metrics are on socket files
 under `/run/pamir`, root's and a group's, and on no port: a loopback
@@ -1850,7 +1947,7 @@ fetch a URL, and the metrics name each pod and what it carries.
 
 **There is no host mode.** A pod in the host's own namespace would reach
 the host's loopback, where a local server treats a caller as its owner,
-and would have no floor. yaac needs none: the browser's port is one
+and would have no netwall. yaac needs none: the browser's port is one
 the relay itself listens on, and node setup is an install step.
 
 **netshim goes in every pod that carries a connection, and in no
@@ -2809,8 +2906,8 @@ a start's unpack is ("The store keeps a reserve of free space").
 **Only the admin socket pulls from an outside registry.** A pull by
 digest puts a stock image that nobody builds into a namespace's store,
 Envoy for yaac's site router say. containerd makes the fetch, from the
-host's own network and so past the floor. A management socket that could
-ask for one would have the host fetch from what the floor keeps that
+host's own network and so past the netwall. A management socket that could
+ask for one would have the host fetch from what the netwall keeps that
 namespace's own `internet` pods from: the host's loopback, a cloud's
 metadata address, a registry on an internal network. So the route is on
 the admin socket and no other, as making an operator pod is. A
@@ -2929,7 +3026,7 @@ the same schema generates ("Testing").
   thing made again that answers as already there having been made.
   Nothing between a caller and containerd retries a call.
 - **Neither program waits for containerd to say it is ready.** pamird's
-  admin socket, the floor and the relay's files need none of it. Calls
+  admin socket, the netwall and the relay's files need none of it. Calls
   that need containerd are answered as unavailable until it is there,
   and each program tries it again after 100 ms and twice as long each
   time up to 5 seconds, a timer that runs only while containerd is
@@ -3343,7 +3440,7 @@ signal) and keeps heap headroom for its collector; a single-threaded Rust
 event loop makes no system call while nothing happens, and async tasks
 cost far less than goroutines per connection. What Go would have given
 most, the containerd client's pull and unpack helpers, containerd's
-transfer service does on its own side, and the floor is text loaded by
+transfer service does on its own side, and the netwall is text loaded by
 `nft`, so neither needs Go's libraries. yaac's own programs (mountd,
 acpd) stay Go.
 
@@ -3495,7 +3592,7 @@ itself keep TCP below what a kernel-routed container gets:
     needs a user range for each pod ("Not planned, for now").
 - **UDP is not carried.** A pod that needs it and can be trusted with an
   interface uses `internet`, which is kernel forwarding behind the
-  floor.
+  netwall.
 
 The runtime's own cost (gVisor's network stack, vsock under a micro-VM) is
 separate from all of this.
@@ -3513,40 +3610,31 @@ and not a host Pamir has run on.
 | A host has | Because | Which leaves out |
 |---|---|---|
 | Linux | namespaces, nftables, containerd and gVisor are Linux's | every other system. A Mac runs Pamir in a Linux VM (docs/plans/off-kubernetes.md) |
-| systemd, 242 or later | it binds the relay's resolver sockets in the floor's namespace, orders the floor's unit ahead of them and is the three programs' watchdog ("Three programs"). 242 is where its notes give socket units a namespace, and the units ran unchanged on 243 to 259 (spike 39) | Alpine, Void, Devuan and a default Gentoo, which have none; RHEL 8 and its rebuilds, at 239 |
-| A kernel of 5.19 or later, as far as is known | a host path bound by descriptor (`openat2`, 5.6; `open_tree` and `move_mount`, 5.2); an image's layers mounted id-mapped under overlayfs for a pod with a user mapping (5.19); the floor's sets of an address, an address and a port (5.6); a runc pod's root size (`quotactl_fd`, 5.14) | the kernels Ubuntu 22.04 and RHEL 9 first shipped, 5.15 and 5.14, unless theirs carries the later work |
+| systemd | it is the three programs' watchdog and starts each again when it dies ("Three programs"). A unit whose word stopped was ended and started again on every version tried, 239 to 259 (spike 39) | Alpine, Void, Devuan and a default Gentoo, which have none |
+| A kernel of 5.19 or later, as far as is known | a host path bound by descriptor (`openat2`, 5.6; `open_tree` and `move_mount`, 5.2); an image's layers mounted id-mapped under overlayfs for a pod with a user mapping (5.19); the netwall's sets of an address, an address and a port (5.6); a runc pod's root size (`quotactl_fd`, 5.14) | the kernels Ubuntu 22.04 and RHEL 9 first shipped, 5.15 and 5.14, unless theirs carries the later work |
 | cgroup v2 | a pod's memory limit with its swap, and the event when it is passed | a host still on the first hierarchy |
 | containerd, run at 2.4 | its transfer service, the id-mapping of a snapshot by its labels, a lease's labels and its events. The schema Pamir's client is generated from is that release's | whatever older one a distribution packages, until it is tried. pamird asks containerd its version each time it finds it, and starts, unpacks and pulls nothing on one older than 2.4, saying which it found. A newer one it warns of and uses |
 | runc, run at 1.5 | it joins a user namespace made for it, by its path, for a user-mapped runc pod | an older one, until it is tried |
 | gVisor, 20261123.2 or later for one shim to a pod | "The engine". An older one runs, with a shim to each container | |
-| `nft` on the host | pamird loads the floor's tables and the host's by running it | |
+| `nft` on the host | pamird loads the netwall's tables and the host's by running it | the oldest `nft` that takes the tables as rendered, which is not known: the spikes ran 1.1.6 |
 | containerd's snapshots on ext4, xfs or btrfs | overlayfs has to sit on it and id-map it. xfs or ext4 with project quotas on, for a runc pod's root size alone ("A pod's root filesystem has a size") | |
 | Access-control lists on `/run` | the relay is let into each pod's socket directory by one | |
 | A data directory on a mount with `nosuid` and `nodev` | "A namespace's pods are held to its limits". An install binds the directory onto itself to have one | |
-| IPv4, and a private `/16` no route of the host's uses | an `internet` pod's addresses and the floor's rules are IPv4's | `internet` on a host with IPv6 alone |
-| Forwarding allowed for `pamir0` | an `internet` pod's way out. A firewall manager whose policy drops forwarded packets has to let it through, which install checks | |
+| IPv4, and a private `/16` no route of the host's uses | an `internet` pod's addresses and the netwall's rules are IPv4's | `internet` on a host with IPv6 alone |
+| Forwarding allowed for `pamir0` | an `internet` pod's way out. A firewall manager whose policy drops forwarded packets has to let it through, which install warns of where it can see it | |
 | `fs.nr_open` and `fs.file-max` not lowered, `net.core.somaxconn` of 4,096 or more | the relay's and netshim's descriptors, and the relay's queue of connections | |
 | `fs.inotify.max_user_instances` and `max_user_watches` not lowered beneath their defaults | pamird, the relay and the registry each learn of what changes by a watch. pamird holds one on the relay's status directory, which serves every pod's start, and one for each log followed, and the relay one for each pod it holds no control connection to. Install checks both | |
 | root, for install and the admin socket | | |
 
-**An older systemd does not refuse the socket unit. It binds in the
-wrong place.** systemd 239 logged the setting as unknown and went on to
-bind the resolver's sockets in the host's own namespace, where they came
-up wherever the host held that address too. So install does not go by
-the version alone: it refuses a systemd older than 242, and once the
-socket unit has started it checks that the sockets are in the floor's
-namespace and in no other. The relay checks too. It asks the kernel
-which namespace each socket it is handed is in, and does not start on
-one that is not the floor's, whatever made it.
-
-What Pamir uses of systemd is those three things and a unit's ordinary
-ones: a user, capabilities, limits on descriptors and locked memory,
+What Pamir uses of systemd is its watchdog and a unit's ordinary
+things: a user, capabilities, limits on descriptors and locked memory,
 starting a program again when it dies, and the settings that confine a
-unit, which are not relied on. A host without systemd would
-need the first three another way: pamird binding the resolver's sockets
-in the floor and handing them to the relay as systemd does, the
-supervisor's own ordering, and a check of each program's liveness in
-the watchdog's place. None of that is built.
+unit, which are not relied on. It binds no socket for Pamir and no
+unit of Pamir's has to come early in a boot: pamird makes the
+netwall's namespace and binds the resolver's sockets itself ("Three
+programs"). A host without systemd would need a supervisor that
+starts each program again, and a check of each program's liveness in
+the watchdog's place. Neither is built.
 
 Not looked at, and each may turn out to be a requirement. They stay
 unknown until there is an e2e tier to run on such a host, which is what
@@ -3584,14 +3672,21 @@ answer it imitates names the file of containerd's source that gives it.
 The same tests run against a real containerd when they are given its
 binary, and the system tests, a tier of their own between these tests and
 the e2e tier, run them against the pinned one, which is what holds the
-fake to the real thing.
+fake to the real thing. The netwall's code that needs the kernel has
+system tests of its own, each as root of a user namespace with network
+namespaces of its own, made through `rootlesskit` as the containerd
+tests' are: `nft` loads each rendered table, each netlink message has
+its effect, the namespace is made and pinned, port 53 is bound, and
+each answer of the kernel that a test without root reads from a
+recording is asked of the kernel again and compared. No fake kernel
+stands beside them, since nothing generates one to hold it to.
 
 The e2e tier runs the three programs inside a privileged container of
-their own that boots systemd, as kind's node does, since the relay's
-resolver sockets come from a socket unit, so a test run never loads or
+their own that boots systemd, as kind's node does, since the three
+run as its units under its watchdog, so a test run never loads or
 wipes nftables tables on the developer's or CI machine. Almost
 everything pamird touches is per network namespace (nftables tables,
-interfaces, routes, `ip_forward`, the floor's namespace beneath it), and
+interfaces, routes, `ip_forward`, the netwall's namespace beneath it), and
 the rest (`/run/netns`, `/run/pamir`, the socket root, a containerd of
 its own) is per mount namespace, so the container is a machine to it.
 gVisor already runs inside kind's node containers. pamird therefore
@@ -3614,8 +3709,8 @@ by those. One starts pamird with forwarding off and shows that a packet
 routed between two other interfaces of the host is dropped, and that
 with forwarding on beforehand, or the rule turned off, it passes. One
 gives an `internet` pod an IPv6 address and a route by hand, turns IPv6
-forwarding on in the floor's namespace, and shows that nothing the pod
-sends over IPv6 leaves the floor. One brings a tunnel up on the host
+forwarding on in the netwall's namespace, and shows that nothing the pod
+sends over IPv6 leaves the netwall. One brings a tunnel up on the host
 that routes a public range, in the main table and in one of its own, and
 shows that no pod reaches it but through an opening, with pamird running
 and with a route added while it is stopped. One writes past a pod's root
@@ -3675,7 +3770,14 @@ start failed with that reason and no other pod touched. One sends the
 relay and netshim each a header whose framing does not read and a
 control message whose name does not, and shows the first closed, the
 second dropped with its connection kept, and after two such closes
-running no further dial. One holds a few thousand idle connections open
+running no further dial. One starts pamird where a `pamir0` it did not
+make exists, and shows pamird not started and saying why. One removes
+the rule at priority 1,000 and the range's route under pamird, and
+shows both back. One removes a table each time it appears, and shows it
+loaded more slowly and reported as fought over. One removes an
+`internet` pod with a connection open, starts another that is given its
+address, and shows the server's late data and datagram reach neither.
+One holds a few thousand idle connections open
 through the relay and shows that a program of root's with no
 capabilities is still given a pipe of the default size. One kills pamird
 every few seconds under a caller that subscribes again at once, with no
@@ -3683,13 +3785,14 @@ ping set, and shows that no call is left open with nothing behind it.
 Another restarts each program under load: an upstream's connection, an
 `internet` pod's and a push outlive pamird's restart while new ones open
 and DNS answers, and the relay and the registry each come back from
-their files with pamird stopped.
+their files with pamird stopped, an `internet` pod's DNS alone waiting
+for pamird where the relay was the one restarted.
 
 ## What is built
 
 The three programs on one machine: start, stop, exec and watch a pod
 under a caller's id; the control half's database and each node's;
-namespaces and their sockets; the two network modes and the floor;
+namespaces and their sockets; the two network modes and the netwall;
 netshim, the relay and egress proxies; listeners with their callers;
 published ports and upstreams; the registry and the image API; logs;
 operator and tenant pods, a pod's restarts and runs, and namespace
@@ -3707,7 +3810,8 @@ far enough to run them, and pamird and relay again in Go. A restart of
 that container stood in for a reboot of the machine. Spike 10 ran
 against that machine's own kernel, in containers under a user id nothing
 else on it used, and spikes 11 to 26 in the privileged container again,
-its network namespace standing for the host's.
+its network namespace standing for the host's. The spikes' reports, scripts and file
+names call the netwall "the floor", the name it had when they ran.
 
 1. **The worker half alone.** One Rust program, through containerd's gRPC
    API alone, starts a two-container gVisor pod in 0.3 to 0.4 s with the
@@ -3752,12 +3856,12 @@ its network namespace standing for the host's.
    same id. A socket file bound in one container is opened from another
    over a tmpfs the sandbox shares and over a host directory with
    `host-uds`. An `internet` pod's DNS goes through the relay's resolver
-   in the floor's namespace over UDP, and an answer too large for a
-   datagram comes back truncated and then whole over TCP. The floor's
+   in the netwall's namespace over UDP, and an answer too large for a
+   datagram comes back truncated and then whole over TCP. The netwall's
    two tables, as they were before `nodeaddrs` (spike 11), drop every
    non-public destination, the host's own address and a spoofed source,
    and a flush of the host's ruleset costs the internet and not the
-   wall. Envoy on a path listener reads the relay's stamp, its TLVs as
+   netwall. Envoy on a path listener reads the relay's stamp, its TLVs as
    connection metadata. The measurements are in "Language and footprint"
    and "Performance".
 
@@ -3844,14 +3948,14 @@ its network namespace standing for the host's.
     - inside gVisor none of it applied: a user with no capabilities held
       3,000 default pipes and grew 500 to 1 MiB, and nothing was counted
       against any user of the host.
-11. **The host's addresses in the floor.** Two `internet` pods, a host
+11. **The host's addresses in the netwall.** Two `internet` pods, a host
     with
     a public address, a service it answers itself and a port it forwards
     to a backend (a `dnat` rule, as Docker's `-p` makes), and a small
     program in pamird's place feeding `nodeaddrs` from netlink:
     - without `nodeaddrs`, and with the host's table in place, both pods
       reached the forwarded port, which never meets the host's `input`
-      rule. That is why the set is in the floor;
+      rule. That is why the set is in the netwall;
     - with the tables as written above, neither pod reached the host's
       own service or the forwarded port, with the host's table in place
       or deleted, nor either on an address the host gained afterwards,
@@ -3870,7 +3974,7 @@ its network namespace standing for the host's.
     as `pamir-relay` under one set of capabilities at a time, and then
     the spike's relay as that user against a gVisor pod with a user
     mapping, whose netshim ran as the pod's mapped root:
-    - `CAP_SYS_ADMIN` is what joining the floor's namespace takes, and it
+    - `CAP_SYS_ADMIN` is what joining the netwall's namespace takes, and it
       also exempts the relay from the pipe allowance;
       `CAP_NET_BIND_SERVICE` is what port 53 there takes. Nothing else
       was needed: the relay binds only in pods' directories, and reaches
@@ -3879,7 +3983,7 @@ its network namespace standing for the host's.
     - the relay bound its sockets in the pod's directory, netshim
       connected to them, a dialed connection reached an egress proxy
       stamped with its pod and destination, and the resolver answered in
-      the floor's namespace;
+      the netwall's namespace;
     - a pod's directory with the relay's group failed under gVisor:
       netshim could make no file there, its names file among them, so
       lookups got no answer, and a socket it bound came out with the
@@ -4220,11 +4324,11 @@ its network namespace standing for the host's.
     container booting systemd 259 as its first process (Ubuntu 26.04,
     Linux 7.0): the relay as `pamir-relay` under a unit granting that
     one capability, its resolver's sockets bound by a socket unit that
-    names the floor's namespace, the namespace made by a oneshot unit, a
+    names the netwall's namespace, the namespace made by a oneshot unit, a
     network namespace with a veth as the `internet` pod, and stand-ins for
     pamird and the host's resolver:
     - the socket unit bound port 53 on the resolver's address inside the
-      floor's namespace, UDP and TCP, and the relay answered the pod on
+      netwall's namespace, UDP and TCP, and the relay answered the pod on
       the sockets it was handed: over UDP, and a truncated answer whole
       over TCP;
     - the address has to be there first. Without it the socket unit
@@ -4233,7 +4337,7 @@ its network namespace standing for the host's.
       loopback, put there by the unit that makes the namespace, it
       worked;
     - a process with the relay's user and capability could not join the
-      floor's namespace (`EPERM`), nor open a socket of root's with mode
+      netwall's namespace (`EPERM`), nor open a socket of root's with mode
       `0660` or `0600`;
     - with 3,000 idle connections and a pipe each way held for each, all
       6,000 of the relay's pipes were 1 MiB. Meanwhile a process of
@@ -4256,9 +4360,15 @@ its network namespace standing for the host's.
       pod's queries were answered with no help;
     - the relay could not bind a host port below 1,024.
 
-    Not run: the real pamird, its `floor-init` or its table; a reboot of
-    a real machine; a gVisor or runc pod behind the floor; or the socket
+    Not run: the real pamird, its `netwall-init` or its table; a reboot of
+    a real machine; a gVisor or runc pod behind the netwall; or the socket
     unit wanting the namespace's unit in place of requiring it.
+
+    The two units are not what is built: pamird makes the namespace
+    and binds the sockets ("Three programs"). What stands of this
+    spike is the relay answering, as its user with its one capability,
+    on sockets another process bound in the netwall, and that the
+    address has to be there first.
 28. **What a start can overlap with netshim's wait.** The pod of spike
     26 (user-mapped, netshim first, a workspace and a tree) on gVisor
     20261116.0 with its image unpacked: 100 starts in each order, the
@@ -4603,7 +4713,7 @@ its network namespace standing for the host's.
       capabilities. With none it could change nothing. With containerd's
       default set it could bind port 80 and open a raw socket. With
       `CAP_NET_ADMIN` it changed its routes and addresses and flushed
-      the rule Pamir had put there. In every case the floor outside
+      the rule Pamir had put there. In every case the netwall outside
       still dropped a non-public destination, the host's addresses,
       another pod and a spoofed source.
     - making and pinning the pair took 1.3 to 1.6 ms. A start took 150
@@ -4750,14 +4860,14 @@ its network namespace standing for the host's.
     239 (AlmaLinux 8), 243 (Fedora 31), 245 (Ubuntu 20.04), 247 (Debian
     11), 249 (Ubuntu 22.04), 252 (Debian 12 and AlmaLinux 9) and 255
     (Ubuntu 24.04).
-    - from 243 up, on every one: the socket bound in the floor's
+    - from 243 up, on every one: the socket bound in the netwall's
       namespace and nowhere else, the relay answered a pod's query over
       UDP and TCP on the sockets it was handed, and the early unit came
       up ahead of `sockets.target` with no ordering cycle. systemd's
       notes give socket units a namespace from 242, which was not to
       hand.
     - 239 logged `Unknown lvalue 'NetworkNamespacePath'` and bound in
-      the host's namespace. With the resolver's address on the floor's
+      the host's namespace. With the resolver's address on the netwall's
       loopback alone the bind failed and the relay never started; with
       it on the host's loopback too, the socket came up active in the
       host's namespace.
@@ -4766,8 +4876,11 @@ its network namespace standing for the host's.
 
     Not run: 242 itself, or a host with no systemd.
 
-40. **What the floor is still to learn of a host.** Spike 11's rig, in
-    network namespaces, with the plan's listing as the floor.
+    The socket unit is not what is built, so of this spike only the
+    watchdog bears on a host now.
+
+40. **What the netwall is still to learn of a host.** Spike 11's rig, in
+    network namespaces, with the plan's listing as the netwall.
     - packets with IP options: a record-route ping was dropped by the
       options rule, and source-routed ones by the kernel ahead of it,
       or by the rule where the kernel was set to take them. None
@@ -4789,7 +4902,7 @@ its network namespace standing for the host's.
       were dropped; an opening passed one pod to the neighbour; the
       internet still left by the gateway. A broadcast to the subnet,
       which only the host's own table had stopped, was dropped at the
-      floor.
+      netwall.
     - a set of every route the host sends out of a device that carries
       no default route, read from every routing table and followed over
       netlink: without it both pods reached services behind a tunnel in
@@ -4826,19 +4939,19 @@ its network namespace standing for the host's.
     those bytes or racing them.
 
     Not run: the same over TCP.
-42. **IPv6 at the floor.** A pod, the floor and a host as three network
-    namespaces, spike 40's table loaded in the floor, and what the real
-    floor has none of given by hand: IPv6 addresses, routes and every
-    neighbour, since the floor's `input` chain drops neighbour
+42. **IPv6 at the netwall.** A pod, the netwall and a host as three network
+    namespaces, spike 40's table loaded in the netwall, and what the real
+    netwall has none of given by hand: IPv6 addresses, routes and every
+    neighbour, since the netwall's `input` chain drops neighbour
     discovery. One IPv6 TCP connection from the pod to the host under
     each setting:
 
-    | In the floor | The pod's connection |
+    | In the netwall | The pod's connection |
     |---|---|
     | IPv6 forwarding off, a new namespace's default | dropped |
-    | Forwarding on | crossed the floor, and the host answered it |
+    | Forwarding on | crossed the netwall, and the host answered it |
     | Forwarding on, `meta nfproto ipv6 drop` first in the chain | dropped |
-    | Forwarding on, no such rule, `disable_ipv6` set | dropped, the floor holding no IPv6 address |
+    | Forwarding on, no such rule, `disable_ipv6` set | dropped, the netwall holding no IPv6 address |
 
     Not run: pamird's own table, or a pod sending from a link-local
     address.
@@ -4958,6 +5071,58 @@ its network namespace standing for the host's.
     Not run: netshim redialing once when its connection drops; a bound
     on B's flood; more than 1,000 pods.
 
+47. **The netwall's table loads, its follower, and a dead pod's
+    connection records.** The plan's two tables, `nft` 1.1.6 on Linux
+    7.0, in network namespaces under `rootlesskit`, with `opened`
+    holding up to 90,000 entries.
+    - A whole load took 10 ms empty, 27 ms at 1,000 entries, 126 ms at
+      10,000 and 1.2 s at 90,000. An entry added in place took 4 to
+      12 ms at any size, and one removed from an interval set as long
+      as a whole load or longer: 100 removed in one run took 1 to 15 s.
+    - A replacement in one transaction let packets through at every
+      size, an empty table among them: for a moment the new rules were
+      in force while the new interval sets matched nothing, and a
+      pod's packet to a non-public address met the last rule and
+      passed. With a listener subscribed the moment lasted about
+      1.5 µs an entry, 17 ms at 10,000. Changes in place let nothing
+      through and dropped nothing.
+    - A successful `nft -f` was one transaction and one step of the
+      generation, and a refused one none. Over a million transactions
+      the generation never went back, and every gap came with
+      `ENOBUFS`. A follower that counted its own loads, or went by the
+      generation, loaded without end once a load's own events passed
+      the kernel's usual buffer of 213 KB, about 900 entries; with the
+      buffer forced to hold a whole load, the one that went by the
+      generation was right in every case and stopped when the foreign
+      changes did. A table owned by its socket (`flags owner,
+      persist`) shut out every other change but needs Linux 6.9, and
+      made other tools' restores of the whole ruleset fail.
+    - A pod removed with a connection open left its records, five days
+      for an established one, and the server's late data and a late
+      datagram reached the next pod given its address. Deleting the
+      records in the netwall's namespace stopped every late reply, and
+      in the host's freed its table. Records deleted while the veth
+      stood came back within 2 s, and none after it was gone. A dump
+      filtered by the kernel to the address, and a delete for each
+      record by its tuple and id, took 4 ms in a namespace with 1,000
+      other records and 73 ms with 262,144, on kernels from 5.8.
+
+    - A table in force brought to what was rendered, with packets
+      flowing and changes back to back: loaded whole under a second
+      name and the old one deleted in a second transaction, nothing was
+      let through at any size, and 0.03% to 0.45% of the allowed
+      packets were dropped while the swaps ran with an interval
+      `opened`, none with a hash one. The deletion took 7 to 30 ms. On
+      the host, two `nat` chains at once masqueraded a new connection
+      once, and every connection record and flow outlived the old
+      table. Kept and rewritten in one transaction, every chain and set
+      flushed and filled again, nothing passed and nothing dropped, but
+      a set's type or a chain's hook cannot change that way. A follower
+      of the generation that counted its own two transactions and
+      watched both names passed every case.
+
+    Not run: a buffer above 8 MiB, which a user namespace cannot set.
+
 ## Not planned, for now
 
 - **An exec that brings its own program.** Pamir's exec runs a path in
@@ -5038,7 +5203,7 @@ its network namespace standing for the host's.
   reads: an image's 28,570 small files in 4.1 to 4.5 s against 29 to 30
   on overlayfs.
 - **Name allowlists for `internet` pods**, much later and only for a
-  user who needs them. The floor could take a per-pod set of allowed
+  user who needs them. The netwall could take a per-pod set of allowed
   addresses filled from the pod's DNS answers, as Cilium's FQDN policy
   does, giving kernel-speed UDP under a name allowlist. It binds
   addresses, not names, so a name sharing an address with an allowed one

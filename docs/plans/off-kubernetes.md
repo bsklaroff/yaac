@@ -145,9 +145,9 @@ addresses whatever an allowlist names, where today an exact entry admits
 them. It goes on routing by the request's own name, the TLS server name
 or the `Host`, and refuses a connection whose stamp names another
 (docs/plans/pamir.md "A stamp's name is what the pod looked up"). What
-Pamir's config names for the floor to drop beside its own list, install
+Pamir's config names for the netwall to drop beside its own list, install
 gives the proxy as well, so that the two refuse the same destinations
-(docs/plans/pamir.md "The floor has a network namespace of its own"). A
+(docs/plans/pamir.md "The netwall has a network namespace of its own"). A
 sandbox's names are capped, at 131,072 unless Pamir's config raises it:
 past that a name it has never looked up fails to resolve until the
 workspace is restarted, and the names it already has go on working.
@@ -300,7 +300,7 @@ are folders of the data dir, as they already are on kind
 | The kubelet's Summary API, for what each workspace uses (docs/server-health.md) | Pamir's call for what a namespace's pods use, read once a minute as now, with its history the server's own |
 | netd's relay, its pod watch, and netshim | Pamir's relay and its netshim, delivering to the proxy as each sandbox's egress proxy |
 | The proxy's object watches (registration ConfigMaps, credential Secrets) and its auth secret on the relay's connections | the server feeding the proxy directly, and the socket the proxy serves as an egress proxy, a path in its pod, where only Pamir's relay delivers |
-| NetworkPolicy around yaac's own pods, and the CNI that enforces it | Pamir's two network modes: pods have no interface but loopback, the proxy, server and tunnels reach only public addresses through Pamir's floor, and yaac's parts reach each other through sockets Pamir carries |
+| NetworkPolicy around yaac's own pods, and the CNI that enforces it | Pamir's two network modes: pods have no interface but loopback, the proxy, server and tunnels reach only public addresses through Pamir's netwall, and yaac's parts reach each other through sockets Pamir carries |
 | PVCs and static PVs | directories of the data dir |
 | Main registry, write gate, mirror digests | Pamir's registry over containerd's store, checking the server's signed tokens |
 | `podman build` and `push` at install | BuildKit on containerd, straight into its store |

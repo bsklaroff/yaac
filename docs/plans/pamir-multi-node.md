@@ -63,7 +63,7 @@ worker half for its own pods, among them the operator pods placed on it
 (yaac's server, proxy, router and tunnels), and the control half, and it
 alone runs the registry. A worker is a machine whose pamird runs only
 the worker half: it dials the control node with its join token and
-identity, and runs its relay, its floor and the pods placed on it. The
+identity, and runs its relay, its netwall and the pods placed on it. The
 control half reaches its own node through the in-process link
 docs/plans/pamir.md describes and a worker through that worker's
 connection, behind one interface, so the control node's pods are pods on
@@ -130,7 +130,7 @@ shared filesystem's own traffic is another matter, and not settled
 - **The control half replaces its key** by announcing the next one to
   every node through the tunnel before switching to it.
 
-**The tunnel has a network namespace of its own**, as the floor has. Its
+**The tunnel has a network namespace of its own**, as the netwall has. Its
 interface is made in the host's namespace, so its encrypted packets leave
 by the host's network, and is then moved into one where only pamird and
 the relay open sockets, which WireGuard provides for. Nothing else on the
@@ -139,8 +139,8 @@ could.
 
 On one machine the relay holds no capability that lets it enter a
 namespace (docs/plans/pamir.md "Three programs"). Its listener in the
-tunnel's namespace systemd can bind for it, as it binds the resolver's
-in the floor's. A dial there has to be made from inside: by a thread
+tunnel's namespace pamird can bind for it and hand over, as it does
+the resolver's sockets in the netwall's. A dial there has to be made from inside: by a thread
 that entered the namespace before the relay gave the capability up, or
 with the capability kept. Neither is chosen. TLS between the relays
 needs neither, which counts for it beside its speed ("Connections
@@ -162,7 +162,7 @@ first-boot user data until then, which a cloud's metadata service
 serves. So a provider also checks at join that the machine is the one it
 created, by matching its server id and address through the cloud's API.
 A stolen token then adds no rogue worker. Sandboxes have no interface to
-read metadata with, and the floor drops it for `internet` pods.
+read metadata with, and the netwall drops it for `internet` pods.
 
 **A node speaks only for its own pods.** Every connection a node holds
 comes from its tunnel address, which the kernel takes only from the
@@ -249,13 +249,13 @@ a TCP one for joining, and works through NAT, and all traffic passing
 through the control node costs yaac little, since its proxy, server and
 site router are there already.
 
-Each node renders its own floor from Pamir's config and its own
+Each node renders its own netwall from Pamir's config and its own
 settings. It keeps the last of that config it was sent in its
 `worker.db`, so a node that boots with the control node out of reach still
-has its floor and starts again the pods whose `restart` is `always`,
+has its netwall and starts again the pods whose `restart` is `always`,
 whose records it holds (docs/plans/pamir.md "Pods are of two kinds").
 Its `nodeaddrs` set, which on one machine holds the host's own
-addresses (docs/plans/pamir.md "The floor has a network namespace of its
+addresses (docs/plans/pamir.md "The netwall has a network namespace of its
 own"), gains every other node's, public ones included, which no host's
 `input` rule covers. The control half sends them to each node and
 rewrites them as nodes join and leave.
@@ -346,7 +346,7 @@ Pamir still mounts only host paths. What is new is where they come from:
 The NFS server trusts whatever uid a client claims, so a worker's root
 is root on the export, and a worker is trusted with the whole shared
 tier. Nothing in a pod is: sandboxes have no interface to reach it with,
-`internet` pods' floor drops every node's address that no opening names
+`internet` pods' netwall drops every node's address that no opening names
 for them, and a sandbox sees only the paths mountd binds in.
 
 Images live in each node's containerd store, so a pod's image must be on
@@ -427,7 +427,7 @@ each the single-machine tier's privileged container (docs/plans/pamir.md
 "Testing"), with its own network and mount namespaces and containerd, and
 all of them on a test bridge, so each has an address of its own. It adds
 to the single-machine tier exactly what this plan adds: the transport,
-joining, the nodes' floor set, the placement check, and a node's
+joining, the nodes' netwall set, the placement check, and a node's
 connection dropping and coming back, by pausing or disconnecting its
 container. Machine-wide kernel settings and the kernel itself stay shared,
 the WireGuard module among them, so no test may depend on nodes differing

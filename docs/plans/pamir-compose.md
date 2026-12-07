@@ -253,7 +253,7 @@ Every name a pod looks up that is not its project's goes the same way,
 and the controller dials it from its own `internet` pod under the
 project's egress policy. That is "public internet" unless the file
 narrows it with an extension (`x-pamir: {egress: [...]}`) or the
-namespace's default does. The floor drops the host's own addresses and
+namespace's default does. The netwall drops the host's own addresses and
 private ones for the controller as for any `internet` pod (docs/plans/
 pamir.md "`internet` is the kernel's forwarding").
 
@@ -297,7 +297,7 @@ outside registry"). So the controller copies:
   copied, so a start does not wait on it ("An image is unpacked when its
   caller asks").
 
-The fetch leaves through the floor, which is what the admin-only rule
+The fetch leaves through the netwall, which is what the admin-only rule
 protects. Doing the copy in the controller, and not in a pod of its own,
 keeps the parts few. It is the one place the controller reads bytes from
 the internet, and a mirror pod is the way out if that turns out to
