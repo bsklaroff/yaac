@@ -11,9 +11,10 @@ own rule, where pamird is to speak netlink.
 Everything ran on one machine (x86-64, Linux 7.0), most of it in a
 privileged container with a containerd of its own. The scripts name
 `/home/ben/pamir-spikes`, where they ran, and call others that are not
-kept, so they are to be read and not run as they are. The reports,
-the scripts and their file names call the netwall "the floor", the
-name it had when they ran.
+kept, so they are to be read and not run as they are. Spike 46's
+stand-in and its scripts are not kept at all, though its report names
+them. The reports, the scripts and their file names call the netwall
+"the floor", the name it had when they ran.
 
 ## Reports
 
@@ -35,6 +36,7 @@ the plan's numbering:
 | 43 | `r43` |
 | 44 | `r44` |
 | 45 | `r45` |
+| 46 | `r46` |
 | 47 | `r47-netwall-table-loads` |
 | Several machines, spike 1 | `r15` |
 

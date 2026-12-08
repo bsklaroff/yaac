@@ -44,7 +44,12 @@ descriptors open and a table that says what each one is.
 ## The handover
 
 Install puts the new relay's file in place and asks the unit to reload,
-which sends the relay a signal. The relay then:
+which sends the relay a signal. Which signal, and how a reload comes to
+send it, is not chosen: the one way systemd sends a signal on a reload
+without running a command (`Type=notify-reload`) is newer than the
+oldest systemd a unit of Pamir's has run under, 239
+(docs/plans/pamir.md, spike 39). Until this is built the relay catches
+the two signals that stop it and no other. The relay then:
 
 1. stops its loop between two steps of its work. It has one thread for
    connections, so no copy is part way through;
@@ -91,7 +96,9 @@ which the new relay reads the same.
   again. The resolver's own sockets, which pamird bound and handed the
   relay (docs/plans/pamir.md "Three programs"), are in the table and
   stay bound;
-- locked memory, which the new relay locks again.
+- locked memory, which the new relay locks again, and the mark that it
+  is not to be dumped, which a program loses when it becomes another
+  (docs/plans/pamir.md "No program leaves a core").
 
 **The new relay checks the table against pamird's files.** A pod may
 have gone or been started again between the writing of the table and the
@@ -103,7 +110,9 @@ pod with no listening socket in the table has its sockets bound.
 
 The process is the same one. Its id, its unit, its user, its one
 capability, its limits and its confinement are unchanged, and systemd
-sees no exit and starts nothing. The resolver's sockets stay open in
+sees no exit and starts nothing. Its environment is the old relay's
+too, so a setting a drop-in has changed since, the log level among
+them, waits for a restart. The resolver's sockets stay open in
 it with the rest. The new relay tells systemd it is ready and
 alive once its loop runs. If reading the table for a relay at its caps
 takes more of the watchdog's interval than is safe, the old relay asks

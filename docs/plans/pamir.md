@@ -142,7 +142,9 @@ may hold the pod's environment.
   is a DNS label"), so a file's name comes apart one way only, and the
   relay knows which pod a file that went was for.
 - **Each file is replaced whole**, written under another name and
-  renamed, so the relay never reads half of one.
+  renamed, so the relay never reads half of one. The three programs
+  write, read and watch these files through one library, so a file is
+  put in place and looked for the same way at both ends.
 - **Each is at most 256 KiB**, and a usual pod's is about one. A list
   by label is a rule and not the pods it admits, so a pod that every
   other pod of its namespace may open has a file no longer than one
@@ -319,33 +321,63 @@ reaches itself: no pushed byte passes through pamird.
   The same bytes under the two are two blobs to containerd.
 
 **systemd's watchdog ends a program that hangs.** A program that dies
-closes what it held, and whoever was waiting on it sees that at once. One
-that hangs without dying closes nothing: a hung pamird is a watch gone
-quiet, and a hung relay is every connection stalled and none refused. So
-each of the three runs under systemd's own watchdog (`WatchdogSec=`),
-which is what it is for: the program tells systemd it is alive from the
-loop that does its work, at half the interval, and systemd kills and
-starts again one it has not heard from for the whole of it. The word has
-to come from that loop: sent from a thread of its own it went on
-arriving through a hang, and nothing was ended (spike 31). The interval
-is 10 seconds unless install sets another, so a hung relay is ended and
-back well within what a pod's start waits for it ("A start returns when
-the pod's containers are running"). What could make a live program miss
-it is a machine short of memory, where a program waits to have its own
-pages read back in. So each of the three locks its memory in RAM
-(`mlockall`, with the unit's `LimitMEMLOCK=infinity`): megabytes for
-each as a rule, tens for a registry or a pamird with thousands of
-images or pods, and the relay's 450 MB only at its caps. The unit's
-limit is not optional. Under the usual one of 8 MiB the lock is taken,
-and the relay then dies at the allocation that passes it, near 1,500
-connections, so the unit sets the limit, and each program refuses to
-start under a finite one. That word is
-the one thing each program does on a timer, a system call every 5
-seconds on the host. It is there so that no caller has to ping
-through its pod, netshim and the relay to learn the same thing ("What
-the connection costs, and what a caller sets"). netshim has none: it is
-in a pod, where no systemd is, and one that hangs costs its own pod its
-connections.
+closes what it held, and whoever was waiting on it sees that at once.
+One that hangs without dying closes nothing: a hung pamird is a watch
+gone quiet, and a hung relay is every connection stalled and none
+refused. So each of the three runs under systemd's own watchdog
+(`WatchdogSec=`), which is what it is for: the program tells systemd it
+is alive from the loop that does its work, at half the interval, and
+systemd kills and starts again one it has not heard from for the whole
+of it. The word has to come from that loop: sent from a thread of its
+own it went on arriving through a hang, and nothing was ended (spike
+31). A thread beside the loop is not under the watchdog: a database's
+thread, or the relay's that writes what containers print, ends nothing
+by waiting on a disk, and the loop alone answers. The interval is 10
+seconds unless install sets another, so a hung relay is ended and back
+well within what a pod's start waits for it ("A start returns when the
+pod's containers are running"). A program reads the interval from what
+systemd gives it (`WATCHDOG_USEC`), so the unit is the one place it is
+written. What could make a live program miss it is a machine short of
+memory, where a program waits to have its own pages read back in. So
+each of the three locks its memory in RAM (`mlockall` with `MCL_CURRENT`
+and `MCL_FUTURE`, and the unit's `LimitMEMLOCK=infinity`): megabytes for
+each as a rule, tens for a registry or a pamird with thousands of images
+or pods, and the relay's 450 MB only at its caps. A page is resident
+from the moment it is mapped, a thread's whole stack among them
+("Language and footprint"). `MCL_ONFAULT` would lock a page only once it
+is touched, and leave code never yet run to be read from disk the first
+time it runs: up to 10 ms a read in a cgroup at its limit, for paths
+that most often run first when something has gone wrong (spike 46). The
+unit's limit is not optional. Under the usual one of 8 MiB the lock is
+taken, and the relay then dies at the allocation that passes it, near
+1,500 connections. Before that, a thread whose stack would pass it is
+refused, and glibc's `malloc` in any thread but the first tries for an
+arena the limit refuses on every allocation, which made it 300 times
+slower (spike 46). Where the program already maps more than the limit,
+the lock itself is refused. So the unit sets the limit, and each program
+refuses to start under a finite one. A test starts one unlocked, by a
+variable no unit sets, and a program that runs so says it at every
+start. That word is the one thing each program does on a timer, a system
+call every 5 seconds on the host. It is there so that no caller has to
+ping through its pod, netshim and the relay to learn the same thing
+("What the connection costs, and what a caller sets"). netshim has none:
+it is in a pod, where no systemd is, and one that hangs costs its own
+pod its connections.
+
+**Each program speaks to systemd itself.** It says that it is ready,
+that it is alive and that it is stopping, each a datagram of text on
+the socket systemd gives it. systemd documents that protocol as stable
+and as one a program may write for itself, and Pamir takes no library
+for it. The socket's queue is the host's, shared by every service that
+sends systemd a word, and a send waits when it is full, which is
+systemd not reading. So a word is sent by a task of the loop's: a full
+queue holds that task and no other, and the word goes the moment
+systemd reads. pamird says it is ready once its start is done and its
+API is served. The relay's and the registry's units are ordered after
+pamird's, and a unit ordered after one that reports ready waits for
+that report, so at a boot the two start then, when no pod is running
+to need them. Not run: what a systemd that is busy for seconds does to
+its services' watchdogs.
 
 **A program that dies is started again at once.** While the relay is
 down nothing is carried, so how long systemd waits before starting it
@@ -359,6 +391,47 @@ would be spent in a second, and the unit left dead. A program that
 keeps dying is started more slowly, up to five seconds apart
 (`RestartSteps=`, `RestartMaxDelaySec=`), where systemd has those
 settings, which is from 254; an older one keeps to 100 ms. Not run.
+A program asked to stop has 10 seconds (`TimeoutStopSec=`), the
+watchdog's own interval, so that one that hangs is ended as fast when
+it is being replaced as when it is not. A second signal to stop ends
+it at once.
+
+**No program leaves a core.** A core is a copy of a program's memory,
+written when a signal ends it, as a panic and the watchdog both do.
+pamird's memory holds each pod's spec, and a spec may hold the pod's
+environment. So each unit sets the largest core to nothing
+(`LimitCORE=0`), and each program marks itself not to be dumped when
+it starts, for a host that hands cores to a program of its own, where
+the kernel does not go by the limit. Under the mark a program still
+reaches a socket through its own descriptor, as the relay does. Root
+still reads a marked program's memory with a debugger, having stopped
+the watchdog for that unit, since the watchdog ends a hung loop within
+its interval. The mark does not follow the limit: a drop-in that
+lifted the limit for every service of a host would then lift the mark
+from Pamir's with no one meaning it.
+
+**Each program logs to the journal through its standard error.** A
+line is an event in the stock format of the logging library the
+programs' dependencies already speak (`tracing`): its level, its
+target, its message and its fields, with no time, which the journal
+has. One writer of Pamir's own stands between that format and
+standard error. Where standard error is the journal's it puts the
+journal's priority before each line, so `journalctl -p` finds a
+program's errors, and it writes a newline within a line as `\n`, so
+no text a caller gives starts a line with a priority of its choosing,
+within journald's line limit (`LineMax=`).
+It sends without waiting. A line the journal has no room for is
+dropped and counted, and the count is logged once a line gets
+through: a write that waited would stop the loop. Each unit's stream
+to the journal has a buffer of its own, 8 MiB as measured, so only a
+program's own lines fill it. The journal's own socket is not used:
+its queue is the host's, and another program's flood would cost Pamir
+its lines. The level is set in the unit's environment (`PAMIR_LOG`,
+`info` unless set, which may name a crate), a value that does not
+parse fails the start, and it changes by a restart. Nothing is logged
+for each connection ("The relay counts what it carries"). A panic is
+logged as an error ahead of its usual message, and ends the program
+in every build.
 
 **Each unit is confined to what its program does.** A user and a
 capability bound what a program is. systemd also bounds what it can
@@ -378,8 +451,11 @@ taken whole still holds what it held. Not run.
   (`SystemCallFilter=@system-service`). The relay opens unix and IP
   sockets and no other family (`RestrictAddressFamilies=`). The registry
   opens unix sockets alone, so it has no network at all
-  (`PrivateNetwork=`). Each has a few threads, and its unit lets it no
-  more than a few tasks (`TasksMax=`).
+  (`PrivateNetwork=`). The relay has two threads and the registry one, and
+  each at most two of tokio's for blocking work ("Language and
+  footprint"), so its unit lets it no more than 16 tasks (`TasksMax=`).
+  A thread the limit refuses fails the program's start, and never
+  panics later (spike 46).
 - **The registry is root with no capability.** It needs root's name to
   open containerd's socket and none of root's powers. The one it would
   have used is giving `registry.sock` the relay's group, so pamird makes
@@ -983,7 +1059,17 @@ for one stream alone or for what was printed since a time.
   printer took them to 1.7 ms and a slow disk to a second each. It
   learns each container's name from the pod's file, and from that and
   the run's number where its FIFOs and its files are, as it
-  learns everything else.
+  learns everything else. How the thread waits on its FIFOs and hears
+  from the loop of a pod started or stopped is not chosen. It runs a
+  loop of its own, as spike 37's copier did with its own epoll set.
+  The ways open: a single-threaded tokio runtime of its own, whose
+  channel, pipes and timers wake it, with the rate below as timers; an
+  epoll loop with a descriptor the loop makes readable for each job it
+  hands; or an epoll loop to which the main loop adds each new FIFO
+  itself, so that a pod started needs no job at all. Reading the FIFOs
+  on the main loop and handing the thread only the bytes is not one:
+  reading at full speed took a whole core, which on the main loop
+  every connection would pay.
 - **A container that prints faster than a rate waits.** Copying one
   container's output at full speed took that thread's whole core, and
   every other container's output waits behind it. So each container
@@ -1454,7 +1540,8 @@ early in a boot. A netwall pamird cannot make right (a `pamir0` it did
 not make, no `nft`, a table the kernel refuses, a namespace the kernel
 will not make) keeps pamird from starting, and it says why: each is a
 broken install, not a passing fault. pamird tells systemd it is ready
-only once the netwall stands.
+only once the netwall stands and the rest of its start is done ("Each
+program speaks to systemd itself").
 
 The services' directories under `/run/pamir` have to be there before
 the services are: `/run/pamir/ns`, the one directory the registry's
@@ -1943,7 +2030,8 @@ never passes `127.0.0.0/8`. A published port on another address
 authenticates every request. Health and metrics are on socket files
 under `/run/pamir`, root's and a group's, and on no port: a loopback
 port answers every user of the host and any program that can be made to
-fetch a URL, and the metrics name each pod and what it carries.
+fetch a URL, and the metrics name each pod and what it carries. What
+each serves there is not designed ("Not planned, for now").
 
 **There is no host mode.** A pod in the host's own namespace would reach
 the host's loopback, where a local server treats a caller as its owner,
@@ -3467,6 +3555,47 @@ pays on pamird's side is code: talking to containerd without
 its Go client takes about three times as much, the points under
 "The engine" among it.
 
+**One event loop, and a thread only where this plan names one.**
+pamird, the relay and the registry each run tokio's
+current-thread runtime, built by hand rather than by `#[tokio::main]`,
+with the features `rt`, `net`, `time`, `io-util`, `sync`, `macros` and
+`signal`, with `process` where pamird runs `nft`, and not `fs`. The
+other threads are the relay's for what
+containers print and one for each of pamird's two databases ("Pamir
+keeps what each container prints", "Pods"). They talk to the loop over
+channels and do their file work with `std::fs`. Under the lock a
+thread's whole stack is resident from its start ("systemd's watchdog
+ends a program that hangs"): 2 MiB at Rust's default. So each of these
+threads is given 256 KiB, where their work used 16 KiB at most,
+SQLite's included. tokio's blocking pool is capped at two threads of
+256 KiB (`max_blocking_threads`, `thread_stack_size`). Without `fs`,
+only a host name looked up or a `spawn_blocking` reaches it, and a
+stand-in that listened, ticked, took signals and wrote through its
+thread under load never started one. Blocking work past the cap waits
+its turn and completes. So the relay is at most four threads, the
+registry three and pamird five, and spike 5's single thread for pamird
+predates its databases'. A thread refused by `std::thread::spawn`, or
+a `spawn_blocking` refused with no pool thread alive, panics and the
+program aborts. So each thread is started with `Builder::spawn` at the
+program's start, where a refusal fails the start (spike 46).
+
+**glibc's malloc is held to a few arenas.** `pamir` runs on the host's
+glibc, which gives each thread a heap of its own, an arena: 126 kB more
+locked for each thread and 64 MiB counted against the memlock limit.
+Under the lock an arena never gives back what it freed, since the kernel
+refuses the call glibc gives it back with, so each arena's peak stays
+locked for good. So each unit holds glibc to a few arenas, enough that
+the loop never shares its heap with a thread that allocates
+(`MALLOC_ARENA_MAX`, by `Environment=`): two for the relay, whose output
+thread takes the second, and for the registry, where a pool thread
+would; three for pamird, whose two database threads take the second and
+the third. Past the limit glibc gives a thread the first arena it can
+lock, beginning with the main heap, so with two a database thread would
+share the loop's. A thread of 256 KiB then locks 284 kB, against 400 kB,
+and the loop and the relay's output thread never wait on each other's
+allocations, which on one shared arena ran four to fourteen times slower
+when both allocated at once (spike 46).
+
 netshim is Rust as well. In Rust it measured 1.6 to 1.9 MB resident per
 pod, about 2 MB less than yaac's Go netshim, which is 3 to 6.5% of what an
 idle sandbox already holds, depending on the measure; neither wakes while
@@ -3623,10 +3752,11 @@ and not a host Pamir has run on.
 | IPv4, and a private `/16` no route of the host's uses | an `internet` pod's addresses and the netwall's rules are IPv4's | `internet` on a host with IPv6 alone |
 | Forwarding allowed for `pamir0` | an `internet` pod's way out. A firewall manager whose policy drops forwarded packets has to let it through, which install warns of where it can see it | |
 | `fs.nr_open` and `fs.file-max` not lowered, `net.core.somaxconn` of 4,096 or more | the relay's and netshim's descriptors, and the relay's queue of connections | |
-| `fs.inotify.max_user_instances` and `max_user_watches` not lowered beneath their defaults | pamird, the relay and the registry each learn of what changes by a watch. pamird holds one on the relay's status directory, which serves every pod's start, and one for each log followed, and the relay one for each pod it holds no control connection to. Install checks both | |
+| `fs.inotify.max_user_instances` and `max_user_watches` not lowered beneath their defaults | pamird, the relay and the registry each learn of what changes by a watch. pamird holds one on the relay's status directory, which serves every pod's start, and one for each log followed, and the relay one for each pod it holds no control connection to. The instances are few: pamird holds one, the registry one and the relay two, the relay's counted against a user nothing else runs as. Install checks both | |
 | root, for install and the admin socket | | |
 
-What Pamir uses of systemd is its watchdog and a unit's ordinary
+What Pamir uses of systemd is its watchdog, its journal, which takes
+what each program writes to standard error, and a unit's ordinary
 things: a user, capabilities, limits on descriptors and locked memory,
 starting a program again when it dies, and the settings that confine a
 unit, which are not relied on. It binds no socket for Pamir and no
@@ -3679,7 +3809,11 @@ tests' are: `nft` loads each rendered table, each netlink message has
 its effect, the namespace is made and pinned, port 53 is bound, and
 each answer of the kernel that a test without root reads from a
 recording is asked of the kernel again and compared. No fake kernel
-stands beside them, since nothing generates one to hold it to.
+stands beside them, since nothing generates one to hold it to. How a
+program starts, reports ready, answers the watchdog and stops has
+system tests under the user's own systemd, which needs no root. What
+needs the limit on locked memory lifted is the e2e tier's, since the
+root of a user namespace cannot lift it.
 
 The e2e tier runs the three programs inside a privileged container of
 their own that boots systemd, as kind's node does, since the three
@@ -3786,7 +3920,13 @@ Another restarts each program under load: an upstream's connection, an
 `internet` pod's and a push outlive pamird's restart while new ones open
 and DNS answers, and the relay and the registry each come back from
 their files with pamird stopped, an `internet` pod's DNS alone waiting
-for pamird where the relay was the one restarted.
+for pamird where the relay was the one restarted. One freezes each of
+the three and shows it ended and back within the watchdog's interval.
+One asks a hung program to stop and shows it gone within 10 seconds.
+One starts a unit with its limit on locked memory at the host's
+default and shows the program refusing, and saying why. One logs at
+each level and shows the journal file each line under its priority,
+and a line with a newline in it as one entry.
 
 ## What is built
 
@@ -5071,6 +5211,64 @@ names call the netwall "the floor", the name it had when they ran.
     Not run: netshim redialing once when its connection drops; a bound
     on B's flood; more than 1,000 pods.
 
+46. **What a thread costs under the lock, and what bounds tokio's
+    blocking pool.** A stand-in on tokio 1.54.1's current-thread
+    runtime with the plan's features, built against glibc 2.28 as
+    `pamir` is and for musl as netshim is, run on glibc 2.43 and 2.28,
+    as units of systemd 259 and 239 with `TasksMax=16` and
+    `LimitMEMLOCK=infinity`:
+
+    | Each thread beyond the loop, locked | Rust's default, 2 MiB | 1 MiB | 256 KiB | 64 KiB |
+    |---|---|---|---|---|
+    | glibc, `MCL_CURRENT \| MCL_FUTURE`, glibc's arenas | 2,192 kB | 1,168 | 400 | 208 |
+    | glibc, `MALLOC_ARENA_MAX=2` | | | 284 | |
+    | glibc, `MALLOC_ARENA_MAX=1` | | | 268 | |
+    | glibc, with `MCL_ONFAULT` | 14 to 22 kB | | | |
+    | musl, `MCL_CURRENT \| MCL_FUTURE` | 2,066 kB | 1,042 | 274 | 82 |
+
+    A thread of tokio's blocking pool costs what a `std::thread` of
+    its stack does. The whole stack is locked when the thread starts,
+    used or not. glibc keeps an ended thread's stack, locked, for the
+    next, and with its arenas at the default each thread's arena, which
+    counts 64 MiB against the memlock limit. Under the lock no arena
+    gave back what was freed in it (`madvise` refused, and
+    `malloc_trim` with it), and the main heap only by `brk` from its
+    top: four threads taking turns at 16 MiB left 70 MB locked with an
+    arena each, 21 MB with two, and 4 to 6 MB with one. Two threads
+    allocating at once on one arena ran 4 to 14 times slower; on two,
+    the main thread and one other ran as fast as with an arena each.
+    `MALLOC_ARENA_MAX` and `GLIBC_TUNABLES` in the unit did what
+    `mallopt` did, for the relay's user and capability too. Under a
+    memlock limit of 64 MiB, a thread other than the main one
+    allocated 300 times slower, glibc retrying an arena on every call.
+
+    In a cgroup of 48 or 64 MiB that a hog kept at its limit, nothing
+    touched once was read in again under the lock, either way. Unlocked,
+    a stand-in's file-backed pages were dropped and read back at up to
+    16 ms a fault, and its stack pages swapped out and read back at up
+    to 23 ms. Under `MCL_ONFAULT`, a stack page's first touch took 1 to
+    3 µs, and once 8 ms. A 4 MiB file mapped the way code is took a read
+    of up to 11 ms for each 128 KiB when first touched, and 18 to 49 ms
+    for all of it. Without `MCL_ONFAULT` the cost moves to the start:
+    mapping the file took 16 to 68 ms, and starting a 2 MiB thread 16 to
+    21 ms.
+
+    At 16 tasks, a refused thread is `EAGAIN`: `Builder::spawn`
+    returns it and `std::thread::spawn` panics. `spawn_blocking` past
+    the limit queues on the pool's threads and completes, as it does
+    past `max_blocking_threads`, and panics only when no pool thread
+    is alive to take it. Nothing hung.
+
+    Idle and busy (200 connections, file writes through its thread,
+    500 signals, a child process), the stand-in held its loop and its
+    one thread. Only a host name looked up started a pool thread, one
+    for each lookup at once up to the cap, and each was gone 10 s
+    later. File work like the relay's used under 8 KiB of stack, and
+    SQLite statements like pamird's 16 KiB.
+
+    Not run: a machine short of memory as a whole; Pamir's own
+    programs.
+
 47. **The netwall's table loads, its follower, and a dead pod's
     connection records.** The plan's two tables, `nft` 1.1.6 on Linux
     7.0, in network namespaces under `rootlesskit`, with `opened`
@@ -5141,6 +5339,18 @@ names call the netwall "the floor", the name it had when they ran.
 - **Upstreams by label.** An upstream that leads only to the pods of a label,
   narrowing which pod a caller may name on each connection. Choosing
   among those pods for the caller is a Service, and is refused.
+- **Health and metrics.** They are to be on socket files under
+  `/run/pamir` and on no port ("Networking"). Their format, their paths
+  and the group that reads them are not designed. The relay's counts
+  wait on them ("The relay counts what it carries"), and the
+  registry's unit lets it bind nothing under `/run/pamir` outside
+  `/run/pamir/ns`.
+- **Changing a program's log level while it runs.** The level is read
+  at a start, so changing it is a restart, which for the relay ends
+  the connections a person would turn the detail on to watch. The
+  logging library can swap a filter in a running program. What would
+  set it, a call of pamird's API or a file pamird writes for the other
+  two, is not designed.
 - **Replacing the relay** without dropping the connections it carries.
   It is a follow-up of its own, docs/plans/pamir-relay-handover.md: the
   relay becomes the newer one in place and hands it every connection.
