@@ -79,11 +79,14 @@ agent reading them is open to injection. The reference doc says both.
 ### Outputs, for every step
 
 A step may write JSON to the file `$YAAC_STEP_OUTPUT`. When it settles, the
-server copies the file to a place in the workspace the steps cannot write,
-and later steps read every output they `need`, directly or transitively, as
+server copies the file into a server-written outputs dir mounted read-only
+at pod start, as the attachments dir is (`CONTAINER_ATTACHMENTS_DIR`), and
+later steps read every output they `need`, directly or transitively, as
 one JSON object from `$YAAC_STEP_INPUTS`, keyed by full step name
 (`post-deploy.review`). A step that wrote nothing has no key. An output that
-is not valid JSON fails its step.
+is not valid JSON fails its step. Under containerless every step runs as
+the user the server runs as, so no dir is out of the steps' reach and a
+later step can still rewrite an earlier output.
 
 ### The agent step
 
@@ -100,8 +103,9 @@ is not valid JSON fails its step.
   the whole workspace, failing whatever is running.
 - **Non-interactive launches only.** Refused, at launch, by an interactive
   create, `step add --workflow` (and `yaac-mama create --workspace …
-  --workflow`), `rerun --interactive` and a site's deploy, and refused when a
-  workflow is marked `init`. A site's release could not call `step done`
+  --workflow`), `rerun --interactive` and a site's deploy. Refused too when
+  a workflow with one is marked `init`, and when a workflow marked `init` is
+  edited to contain one, as an edit adding one beside run secrets is. A site's release could not call `step done`
   anyway, since a release may not call yaac.
 - **Its session.** Once its `needs` settle, the server opens the step's
   session and records it against the step and the life. `assertInteractive`
