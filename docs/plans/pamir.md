@@ -3584,17 +3584,17 @@ glibc, which gives each thread a heap of its own, an arena: 126 kB more
 locked for each thread and 64 MiB counted against the memlock limit.
 Under the lock an arena never gives back what it freed, since the kernel
 refuses the call glibc gives it back with, so each arena's peak stays
-locked for good. So each unit holds glibc to a few arenas, enough that
-the loop never shares its heap with a thread that allocates
-(`MALLOC_ARENA_MAX`, by `Environment=`): two for the relay, whose output
-thread takes the second, and for the registry, where a pool thread
-would; three for pamird, whose two database threads take the second and
-the third. Past the limit glibc gives a thread the first arena it can
-lock, beginning with the main heap, so with two a database thread would
-share the loop's. A thread of 256 KiB then locks 284 kB, against 400 kB,
-and the loop and the relay's output thread never wait on each other's
-allocations, which on one shared arena ran four to fourteen times slower
-when both allocated at once (spike 46).
+locked for good. So each unit holds glibc to one arena for the event
+loop and one for each job thread (`MALLOC_ARENA_MAX`, by
+`Environment=`): three for pamird, whose two database threads take the
+second and the third, two for the relay, whose output thread takes the
+second, and one for the registry, which has no job thread. Past the
+limit glibc gives a thread the first arena it can lock, beginning with
+the main heap, so with two a database thread would share the loop's. A
+thread of 256 KiB then locks 284 kB, against 400 kB, and the loop and
+the relay's output thread never wait on each other's allocations, which
+on one shared arena ran four to fourteen times slower when both
+allocated at once (spike 46).
 
 netshim is Rust as well. In Rust it measured 1.6 to 1.9 MB resident per
 pod, about 2 MB less than yaac's Go netshim, which is 3 to 6.5% of what an
