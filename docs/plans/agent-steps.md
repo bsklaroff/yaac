@@ -5,9 +5,10 @@
 Let one workflow graph mix scripts and agents: script A gathers input,
 agent B works on it and hands back structured output, script C acts on that
 output. This is the GitHub Actions shape with an LLM step, run unattended.
-The first case is post-deploy review, started per deployment by a watcher
-(docs/plans/watcher-workspaces.md) with `yaac-mama create --non-interactive
---workflow post-deploy --commit <sha> --input deployment=<id>`:
+The first case is post-deploy review, started per deployment by whatever
+notices the deployment (a person, a routine, a polling script) with
+`yaac-mama create --non-interactive --workflow post-deploy --commit <sha>
+--input deployment=<id>`:
 
 ```json
 {
