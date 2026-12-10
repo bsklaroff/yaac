@@ -244,7 +244,7 @@ const ROUTE_MATRIX: RouteCase[] = [
   // NDJSON stream.
   { method: 'POST', path: '/api/workspace/restart', body: { workspaceId: ID.workspace }, access: 'delegate', k8s: MISSING, containerless: MISSING },
   { method: 'POST', path: '/api/workspace/rerun', body: { workspaceId: ID.workspace }, access: 'delegate', k8s: MISSING, containerless: MISSING },
-  { method: 'POST', path: '/api/workspace/timeout', body: { workspaceId: ID.workspace, timeout: 30 }, access: 'owner', k8s: MISSING, containerless: MISSING },
+  { method: 'POST', path: '/api/workspace/timeout', body: { workspaceId: ID.workspace, timeout: 30 }, access: 'delegate', k8s: MISSING, containerless: MISSING },
   { method: 'POST', path: '/api/workspace/stop', body: { workspaceId: ID.workspace }, access: 'delegate', k8s: [404, 503], containerless: MISSING },
   { method: 'POST', path: '/api/workspace/delete', body: { workspaceId: ID.workspace }, access: 'owner', k8s: MISSING, containerless: MISSING },
   { method: 'POST', path: '/api/workspace/mark-death-seen', body: { projectId: ID.project, workspaceId: ID.workspace }, access: 'reader', callerScoped: true, k8s: MISSING, containerless: MISSING },

@@ -3262,6 +3262,7 @@ export const MAMA_COMMANDS = [
   'icon-remove',
   'stop',
   'restart',
+  'timeout',
   'rerun',
   'status',
   'group-create',

@@ -31,6 +31,7 @@
 #   yaac-mama stop [<workspace>]
 #   yaac-mama stop --agent [<agent>]
 #   yaac-mama restart [--timeout D] [--no-volume] <workspace>
+#   yaac-mama timeout [<workspace>] <duration|none>
 #   yaac-mama rerun [--interactive] [--wait] <workspace>
 #   yaac-mama status <workspace> [<step>]
 #   yaac-mama logs <workspace> [<step> [--tail N]]
@@ -54,21 +55,22 @@
 #
 # A strict subset of the `yaac` CLI: see what this project is running or has
 # stopped, start another workspace, message a running one's agent, file
-# workspaces into named groups, and stop or restart one. Stopping is in reach
-# because it is reversible — the checkout and the conversation survive it —
-# and restarting a stopped workspace only undoes a stop, in a permission mode
-# no more permissive than the caller's, which also caps what a routine it
-# makes or edits launches. The things it deletes are a queued workspace,
-# which never ran, and a routine, whose schedule and run history go but
-# whose runs' workspaces stay. The settings it changes are the caller's own
-# base branch, a group's workspace limit, which an orchestrator sets for the
-# workers it queues there, and the project's icon, which every viewer of the
-# project sees and whose old picture is not kept, but which, like a title,
-# changes nothing that runs. It also writes the project's workflows and its
-# unpublished sites: what it writes runs with run secrets, or in front of a
-# published site's visitors, only once a person approves it, so those
-# launches wait for one (docs/workflows.md "Approvals"). The rest stays with
-# the user.
+# workspaces into named groups, and stop or restart one. Stopping is in
+# reach because it is reversible — the checkout and the conversation survive
+# it — and restarting a stopped workspace only undoes a stop, in a
+# permission mode no more permissive than the caller's, which also caps what
+# a routine it makes or edits launches. The things it deletes are a queued
+# workspace, which never ran, and a routine, whose schedule and run history
+# go but whose runs' workspaces stay. The settings it changes are the
+# caller's own base branch, a running workspace's deadline, which is a
+# budget rather than a boundary against the project's agents, a group's
+# workspace limit, which an orchestrator sets for the workers it queues
+# there, and the project's icon, which every viewer of the project sees and
+# whose old picture is not kept, but which, like a title, changes nothing
+# that runs. It also writes the project's workflows and its unpublished
+# sites: what it writes runs with run secrets, or in front of a published
+# site's visitors, only once a person approves it, so those launches wait
+# for one (docs/workflows.md "Approvals"). The rest stays with the user.
 # `as-repo` runs one command with `GH_TOKEN` set to another of this
 # workspace's repos' token, where the project lets that repo's be one.
 # `fetch` reads another workspace's branches into this
@@ -188,6 +190,9 @@ Usage:
 @u restart
   yaac-mama restart [--timeout <d>] [--no-volume] <workspace>
                                                    # restart a stopped one
+@u timeout
+  yaac-mama timeout [<workspace>] <d|none>         # stop it this long from now,
+                                                   # or never (default: yourself)
 @u rerun
   yaac-mama rerun [--interactive] [--wait] <workspace>
                                                    # rerun a non-interactive one
@@ -581,6 +586,13 @@ its agents' turns). One that had a timeout gets the same length
 again unless --timeout names another, or none to have no timeout. It prints
 once the restart is under way; watch `yaac-mama list` for it to run, then
 `send` it what to do next.
+
+@d timeout
+timeout gives a running workspace, yours by default, a new deadline this
+long from now (45m, 2h, 1h30m), replacing any it had, or none to have no
+timeout; it prints the new deadline. Extend one only when the user's task
+needs the time. It is refused for a stopped workspace (restart it with
+--timeout instead) and for a site's release.
 EOF
 }
 
@@ -1339,6 +1351,21 @@ EOF
     run restart '' workspace "$1" timeout "$timeout" no-volume "$no_volume"
     ;;
 
+  timeout)
+    shift
+    # One argument times the caller, two the workspace named first. An empty
+    # one is refused, as stop refuses it, rather than read as "me".
+    if [ $# -lt 1 ] || [ $# -gt 2 ] || [ -z "$1" ] || { [ $# -eq 2 ] && [ -z "$2" ]; }; then
+      echo 'usage: yaac-mama timeout [<workspace>] <duration|none>' >&2
+      exit 2
+    fi
+    if [ $# -eq 1 ]; then
+      run timeout "$1"
+    else
+      run timeout "$2" workspace "$1"
+    fi
+    ;;
+
   rerun)
     shift
     interactive=""; wait=""
@@ -1486,7 +1513,7 @@ EOF
     ;;
 
   *)
-    echo "yaac-mama: unknown command '$1' (expected: list, create, queue, edit-queued, run-queued, delete-queued, routine, send, rename, set-base, as-repo, icon, stop, restart, rerun, status, logs, group, models, volumes, workflow, site, fetch, history)" >&2
+    echo "yaac-mama: unknown command '$1' (expected: list, create, queue, edit-queued, run-queued, delete-queued, routine, send, rename, set-base, as-repo, icon, stop, restart, timeout, rerun, status, logs, group, models, volumes, workflow, site, fetch, history)" >&2
     echo 'run "yaac-mama --help" for usage' >&2
     exit 2
     ;;
