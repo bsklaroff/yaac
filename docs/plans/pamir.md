@@ -178,7 +178,10 @@ program finds the directory as it left it.
     sockets bound, its upstreams set up, its containers' FIFOs held;
   - *netshim ready*, once the relay holds a control connection to the
     pod's netshim ("An upstream leads to one socket, or to every socket of
-    a name"), which is when the caller's containers may start;
+    a name"), which is when the caller's containers may start. The relay
+    holds one once its dial is taken into netshim's queue, before netshim
+    has read it, so a netshim that hangs after it moved its socket into
+    place is reported ready all the same (spike 45);
   - *failed*, with why, for a file it cannot apply, and pamird reports
     that pod's start as failed with the relay's reason.
 
@@ -749,7 +752,11 @@ Not run.
 its `restart` is `never`.
 netshim is Pamir's and does not count, as a sidecar does not in
 Kubernetes: once the caller's last container exits, Pamir stops netshim
-and reports the pod as ended, with each container's exit status. Each
+and reports the pod as ended, with each container's exit status. It
+stops netshim as it stops any container, with `SIGTERM` and then
+`SIGKILL` after the wait: netshim handles the first, having nothing to
+save, and exits with success, where a first process of its container
+with no handler would ignore it under runc. Each
 container's exit is an event on the watch as it happens, so a caller for
 whom one container is the pod, as the workspace's container is for yaac,
 stops the pod itself when that one goes. Pamir does not choose which of
@@ -1120,7 +1127,12 @@ for one stream alone or for what was printed since a time.
   of how long a run is kept.
 - **What netshim prints is kept as a container's is**, under its own
   name, `netshim`, which no caller's container has. A pod that ends "by
-  netshim" then says why somewhere.
+  netshim" then says why somewhere. netshim prints little: a line at its
+  start, why it ends, and the first of each kind of fault, and nothing
+  for each connection or lookup. So it never fills its FIFO, and never
+  waits on a relay that is down or on its rate. A line for each
+  connection, if one is ever wanted, is the relay's to write: it sees
+  both ends, knows the caller by the socket, and knows what it decided.
 - **pamird trusts no name in a directory the relay writes.** The relay
   is not root so that a fault in it is not root's, and pamird, which is
   root, reads what the relay wrote: a container's files for the logs
@@ -1197,7 +1209,11 @@ it.
   socket or upstream is named `ingress` or `egress`, which are Pamir's
   own in a pod's directory, and a pod's sockets and upstreams share
   `/run/pod`, so no two of them share a name. No container is named
-  `netshim`, which is Pamir's own in a pod.
+  `netshim`, which is Pamir's own in a pod. No port listener is on
+  10301 or 10302, the loopback ports a pod's dialed connections and
+  lookups are sent to, which are netshim's ("A pod can ask for
+  transparent egress"). These are in the crate that holds the names,
+  so the words, the files they name, and the ports are written once.
 - **An operator pod's id and a tenant pod's share one space** in a
   namespace. A start whose id is taken by a pod of the other kind is
   refused, so a stamp's caller is one pod whichever kind it is.
@@ -1291,8 +1307,9 @@ it was given no more:
 - no privilege, and capabilities from a short list (for yaac, a builder's
   engine capabilities and its bind helper's, inside gVisor), which an
   exec's process is held to as a container's is. netshim is
-  Pamir's own container, not the caller's, so its `NET_ADMIN` is outside
-  the limits;
+  Pamir's own container, not the caller's, so its capabilities are
+  outside the limits: `CHOWN` and `DAC_OVERRIDE`, and `NET_ADMIN` under
+  gVisor ("Inside a pod, a socket is a file");
 - the network modes they may use (for yaac, `none` alone; a namespace
   whose pods need the internet directly, a CI pool's say, may be allowed
   `internet` too, behind the same netwall);
@@ -2051,7 +2068,17 @@ and a port's number, and each upstream with its shape and its files'
 owner and mode, as records in the format netshim and the relay share
 ("The hop between netshim and the relay is a format of Pamir's own").
 pamird writes it once, and never again into a directory a pod has since
-run in. Not run.
+run in. netshim reads it whole, at most 256 KiB as a pod's file for the
+relay is, and refuses all of it if any of it does not read: it binds
+nothing then and exits, and the pod's start fails with what it printed.
+netshim is told what it runs under in one argument of its container's
+spec, a fact and not a runtime's name, as
+docs/plans/pamir-direct-runtimes.md asks of pamird's own logic: that the
+pod's kernel is its own, which only a program inside reaches, so netshim
+sets its own route and rules and grows its pipes. A gVisor pod has it,
+and a runc pod does not. netshim keeps its names in a file under every
+runtime, so one started again alone, under runc or in a sandbox with no
+first container, has them back.
 
 **pamird puts netshim's image into each namespace's store itself.** A
 container's layer is prepared over a snapshot of its own containerd
@@ -2091,7 +2118,12 @@ and a second again once one has run for ten minutes, each restart an
 event on the watch. Meanwhile the pod's dials are refused and deliveries
 to it closed, and what netshim was carrying ends; the route and the rule
 that send the pod's connections to netshim stay, and the new netshim
-reads its list of names back.
+reads its list of names back. It removes the files of its upstreams
+that the last one left, each a socket nothing listens on, and binds
+each again as the relay names its pod, so a program watching for one
+sees it go and come back, and never a file that refuses ("An upstream's
+file is there while its socket is"). A path listener's file is its
+program's, and is never removed.
 
 **A pod can ask for transparent egress, delivered to an egress proxy.**
 netshim then takes every TCP connection the pod's other containers make,
@@ -2100,9 +2132,26 @@ answers their DNS queries itself, each name with an address of its own
 from a reserved block, so the name travels with the connection. Any
 other UDP goes nowhere. Nor does a connection to an IPv6 address, for
 now: netshim sets no IPv6 route in the pod, so the dial fails at once as
-unreachable, and no name leads to one. The relay delivers each
-connection to the egress proxy the pod's spec names, a socket served by
-another pod of its namespace, stamped with:
+unreachable, and no name leads to one. A connection or a lookup to
+`127.0.0.0/8` is left alone, so a pod's programs reach one another on
+loopback as they would with no netshim.
+
+- **A lookup reaches netshim at any address.** pamird writes each of
+  the caller's containers' `resolv.conf` with one line, `nameserver
+  192.0.2.53`, an address of the block kept for documentation, which no
+  server has and which every client the spikes tried took (spike 25).
+  It has no `search` line: netshim gives an address to every name it is
+  asked, so with one a program that asked for `db` would have its
+  connection stamped `db.example.net`. A pod with no egress proxy is
+  given no resolver.
+- **A lookup over TCP is netshim's too.** A connection to port 53, at
+  any address, is answered as a lookup over UDP is, and never reaches
+  the egress proxy, so the made-up resolver never leaves the pod and a
+  name is always given by netshim. netshim's answers are never cut
+  short, so only a program set to ask over TCP does.
+
+The relay delivers each connection to the egress proxy the pod's spec
+names, a socket served by another pod of its namespace, stamped with:
 
 - the pod's id, from where the connection arrived, never from netshim;
 - the destination address and port, and the name when there is one.
@@ -2175,7 +2224,8 @@ own:
   longest it can write is 350.
 
 **The hop between netshim and the relay is a format of Pamir's own**,
-shared by the two in one crate, and no part of the stamp. Every
+shared by the two in one crate, with the code that carries a
+connection, and no part of the stamp. Every
 connection between them, either way, opens with one header: a version,
 a kind, a length, and exactly that kind's fields, 264 bytes at most.
 The control connection's messages are in the same framing ("The relay
@@ -2202,7 +2252,9 @@ is no JSON's.
   it has heard nothing from that netshim, so pamird records the version
   with the pod and writes it into the pod's file ("Three programs"). A
   pod whose netshim speaks a version the relay does not has its file
-  answered as failed, and its start fails with that reason.
+  answered as failed, and its start fails with that reason. netshim
+  speaks the version its definitions file is written in, so the one
+  number pamird writes reaches netshim and the relay alike.
 - **A header that does not read closes its connection**, in the relay
   and in netshim, and neither answers it.
 
@@ -2232,26 +2284,36 @@ or a slash. Two rules keep that name from misleading:
   credential by the other would send a secret to the wrong place. The
   stamp decides alone only where the protocol carries no name.
 - **An address keeps its name.** A program may keep an address long
-  after it asked for it. So where a netshim can be started again alone,
-  which is under runc, it keeps its list in the pod's directory under
-  the socket root, where a restarted netshim reads it back and the relay
-  reads nothing. Under gVisor a netshim's exit ends its pod, so the list
-  is in its memory and nowhere else. The addresses come from
+  after it asked for it. So netshim keeps its list in the pod's
+  directory under the socket root, under every runtime, where a
+  restarted netshim reads it back and the relay reads nothing. The file
+  is the names in the order they were given, a name to a line, so a
+  name's line is its address, and it is only ever appended to: a new
+  name's line is written before its answer is sent. Under gVisor a
+  netshim's exit ends its pod today, so nothing reads the file back
+  there yet, and keeping it costs little: an append is one system call
+  for each new name, about 26 µs of the host's CPU under gVisor, and
+  reading 131,072 names back takes about 0.2 s, most of it checking each
+  name. The file is the host's memory under `/run`, and not the pod's.
+  The addresses come from
   `240.0.0.0/8`, leaving its first for the pod's own under runc, in the
   block the internet keeps reserved, which no destination a program
   means to reach is in, and which Istio gives its made-up addresses from
   too. Once a name has an address it keeps it for the pod's life, and
   no other name is ever given it, so a stamp never names a host its pod
   did not look up at that address.
-- **A pod's names are capped, and at the cap a new name gets no
-  answer.** netshim keeps at most 131,072 names for a pod. The cap is
+- **A pod's names are capped, and at the cap a new name is
+  refused.** netshim keeps at most 131,072 names for a pod. The cap is
   what bounds its memory, which is the pod's, and its file: about 40 MB
   with short names and 100 MB with the longest, and a file of 4 to 33 MB
   (spike 25). What a caller and its users need to know of it:
   - A name the pod has looked up before goes on resolving, and its
     connections go on working. Only a name the pod has never asked for
-    is refused, with a failure from the resolver, as a resolver that is
-    down gives.
+    is refused, with a server failure, as a resolver that is down
+    gives: at once, and as a failure that may pass. A question for
+    another type than an IPv4 address is answered with no records, and
+    a name netshim gives no address to with no such name. Neither
+    counts as a refusal.
   - Nothing gives an address back. The count falls only when the pod
     ends, so a pod at its cap stays there until it is started again.
   - netshim logs the first refusal and tells the relay how many it
@@ -2288,7 +2350,15 @@ reaches a host socket, whatever socket files its mounts hold, and none
 creates one. Under gVisor netshim sets its own route and rules when it
 starts, in its own process and not by running `ip` and `iptables`: a
 program run in a sandbox costs about 11 ms, and five of them were most
-of netshim's time to ready (spike 28). Under runc Pamir installs netshim's loopback route and NAT
+of netshim's time to ready (spike 28). It sets the route over netlink,
+and both rules by one socket option that takes the block of bytes
+`iptables-legacy-restore` would send for them, set on an ordinary UDP
+socket. gVisor took the block and redirected by it, and the two took
+about 2 ms. For that its container holds `CAP_NET_ADMIN`,
+and neither `CAP_NET_RAW` nor runsc's `net-raw`, which would be the
+whole sandbox's, from gVisor 20261123.2. An older gVisor takes the
+rules only through a raw socket, and netshim says so and exits ("What a
+host must have"). Under runc Pamir installs netshim's loopback route and NAT
 rule from the host before the pod starts, over netlink ("pamird runs
 `nft` for what is rare"), so there netshim needs no
 `CAP_NET_ADMIN`. The kernel needs one thing gVisor's network stack does
@@ -2355,6 +2425,11 @@ every connection and which only netshim mounts; netshim joins the two.
 Which containers mount it decides who reaches a socket there, and each
 file has the owner and mode the pod's spec gives it, since netshim binds
 as root and a program such as cloudflared runs as a user of its own.
+netshim's container holds `CAP_CHOWN` and `CAP_DAC_OVERRIDE`, to give a
+file its owner and to reach a listener's file whatever its mode, and
+under gVisor `CAP_NET_ADMIN` for its rules, and no other. Each is that
+container's alone, a capability being each container's own, and the
+first two are in the set a caller's container has anyway.
 Under runc it is a directory Pamir makes for the pod, under a micro-VM
 one in the guest, and under gVisor a tmpfs in the sentry's memory that
 its containers share, so the pod's own sockets exist only in its sentry
@@ -2364,7 +2439,12 @@ whose source path is only a key and is never written). Its pages are the
 pod's memory and count against its limit, so it is capped small, 16 MiB
 unless Pamir's config says otherwise: a program that fills it gets
 `ENOSPC`, where an uncapped one past the pod's limit would have the whole
-pod OOM-killed. Empty, it costs nothing.
+pod OOM-killed. Empty, it costs nothing. It is owned by the pod's root,
+netshim's user, and has the sticky bit (`1777`), as `/tmp` has: a program
+of the pod may bind and remove its own files and no other user's, and
+netshim may still remove the files it gave away. netshim binds its own sockets in a directory of its
+own inside, `.netshim`, with mode `0700`, and renames each into place,
+so no program swaps one before its mode and owner are set.
 
 - **An upstream**, for a program reaching out of its pod: the pod names a
   socket (the router's `public`), netshim keeps a file for it
@@ -2424,7 +2504,8 @@ all that is bound whenever a control connection is made to it.
   binds under another name, listens, and renames the file into place,
   which netshim sees as it sees a bind (spike 19).
 - netshim does that itself for every file it offers a caller: it
-  binds under another name, listens, and renames. A file made by binding
+  binds under another name with no permission, gives the file its mode
+  and its owner, listens, and renames. A file made by binding
   in place was caught before it listened in a few tries of a thousand.
   So a caller's watch is for a file moved into place.
 - It says a program began to serve, not that it still does: a program
@@ -2449,7 +2530,12 @@ leads to that listener in whichever pods of its namespace declare one
 of the name and list this pod as a caller. It is a directory, not a file: netshim keeps one
 socket file in it for each such pod, `/run/pod/site/<pod>.sock`, and the
 program picks a pod by which file it opens, so it speaks nothing of
-Pamir's. netshim learns the pods over a control connection, on which
+Pamir's. Every file in it has the one owner, group, and mode the
+upstream is given, and the directory has that owner and group, to be
+listed and entered by whoever may open the files and changed by none
+but netshim: files of `0660` give it `0550`. Root in a container that
+mounts `/run/pod` passes that, as it passes a file's mode. netshim
+learns the pods over a control connection, on which
 it also reports the pod's own path listeners as they are bound. The relay
 sends each upstream's whole list of pods when the connection is made and
 after that only each pod added or removed. A whole list is its pods a
@@ -2522,10 +2608,18 @@ gVisor and runc. Four things go with it:
   answered 62 to 94 ms after the relay's start (spike 45). It is one
   wait at the relay's start and no timer after.
 - **A netshim with no control connection moves its socket into place
-  again once it has taken what was waiting on it.** A dial that meets a
-  full queue is refused, and the relay does not dial again. The move is
-  the relay's cue to, and it follows netshim's own work, not a clock. A
-  netshim that holds a control connection never does it. Not run.
+  again once it has taken what was waiting on it**, and read each one's
+  header. That covers a dial that met a full queue and was refused,
+  which the relay does not dial again, and a control connection that
+  ended with both programs alive. The move is the relay's cue to dial,
+  and it follows netshim's own work, not a clock. A netshim that holds
+  a control connection never does it. The move comes only once the
+  relay's end of the old connection has closed, and the relay puts its
+  watch on the pod's directory before it closes that end, so no cue is
+  made before the relay can see it: a relay made to look before it
+  watched missed 110 of 500 (spike 45). Where netshim ends the
+  connection itself, for framing that does not read, it closes its end
+  for writing and waits for the relay's close. Not run.
 - **A message that does not read is dropped where the next can be
   found, and the connection closed where it cannot.** Where the framing
   reads and a name in it does not, the reader drops that message and
@@ -2571,7 +2665,11 @@ runc and under gVisor, where netshim makes the file inside the
 caller's own sandbox (spike 14). So the server opens a workspace's
 stream once, when its file appears, and the program is listening. Each
 file is a socket netshim listens on, so such an upstream costs netshim
-one descriptor for each pod it leads to.
+one descriptor for each pod it leads to, and the pod about 6 kB of its
+memory under gVisor and 3.5 kB under runc. An upstream that leads to
+10,000 pods is then about 61 MB of a gVisor pod's memory: 10,000
+listening files were bound in 0.3 to 0.4 s, and a connection to one was
+as quick as with ten. More than 10,000 has not been run.
 
 **On the host, a socket is a published port.** Pamir's config maps a
 loopback port on a node (for yaac's, the control node) to a pod's
@@ -2636,6 +2734,33 @@ each connection into `ingress.sock`, a control connection among them.
 Each is one deadline for one connection, and gone when its header is
 read.
 
+**The relay takes connections as netshim does.** Three things netshim's
+build found apply to the relay's own listening sockets:
+
+- **A TCP port bound again after a restart needs `SO_REUSEADDR`.**
+  netshim started again could not bind its port for dialed connections
+  while the last run's connections were still closing, until it set the
+  option. The relay binds its published ports again at every start, so
+  each takes the option before its bind.
+- **A failed `accept` is one of three things.** A failure of one
+  connection alone is passed over: `ECONNABORTED`, `EINTR`, and the
+  pending network errors that `accept(2)` says Linux gives the `accept`
+  of a new TCP connection (`ENETDOWN`, `EPROTO`, `ENOPROTOOPT`,
+  `EHOSTDOWN`, `ENONET`, `EHOSTUNREACH`, `EOPNOTSUPP`, `ENETUNREACH`). A
+  process or a kernel short of descriptors, memory, or room (`EMFILE`,
+  `ENFILE`, `ENOBUFS`, `ENOMEM`, `ENOSPC`) is waited out on the
+  listener's own backoff, 100 ms doubling to 10 s, started again once an
+  `accept` succeeds: the connection stays in the queue, tokio keeps the
+  socket readable, and a try at once would spin. `ENOSPC` is a full
+  epoll allowance, since tokio registers the socket an `accept` takes
+  inside the `accept`. Anything else is the socket failing for good. So
+  a timer runs only while a shortage lasts.
+- **tokio's `accept` can lag the kernel's queue.** It makes no call until
+  its own record says the socket is readable, and that record comes from
+  the loop's last look at the kernel. A program that must know that
+  nothing is waiting, as netshim must before it moves `ingress.sock`,
+  asks the kernel itself with one `accept` that does not wait.
+
 **The relay caps what it carries.** A connection costs it up to six
 descriptors ("Language and footprint"), and its unit gives it 1,048,576,
 the kernel's default ceiling for one process (`fs.nr_open`), which is
@@ -2683,6 +2808,17 @@ its own soft limit when it starts. Install checks that `fs.nr_open` and
 `fs.file-max` have not been lowered beneath what these take, and that
 `net.core.somaxconn` is at least 4,096, which bounds the relay's queue
 of connections it has not yet accepted.
+
+**Every listener of netshim's takes the longest queue it can have**:
+`ingress.sock`, each file of an upstream, and the TCP listener every
+dialed connection of the pod crosses. That is 1,024 under gVisor and
+4,096 under the kernel, which is what each made of -1 and of any larger
+length. Under gVisor a connect to a unix listener whose
+queue is full fails at once, where the kernel has one that may wait do
+so, so a short queue is a refusal any program there sees. Under gVisor
+the longer queue is most of what a listener costs, 6.1 kB against
+3.1 kB at 128, which for an upstream to tens of thousands of pods is a
+cost the operator who made it pays.
 
 **The relay counts what it carries**, for each pod: connections, and
 bytes each way, served with its metrics, beside the pipes it has in use
@@ -3518,8 +3654,10 @@ which xfs counts.
 
 ## Language and footprint
 
-**Pamir is written in Rust**, pamird and netshim alike, with the wire
-format between netshim and the relay in one crate both use. The footprint
+**Pamir is written in Rust**, pamird and netshim alike, with the names
+every program reads in a crate of their own, and the wire protocol
+between netshim and the relay, with the code that carries a connection,
+in one crate both use. The footprint
 matters on both sides of a node: netshim runs in every pod that carries a
 connection, under gVisor, where each system call is trapped and costly,
 and pamird runs on machines whose memory is for workspaces. A Go runtime
@@ -3606,7 +3744,11 @@ more counted in the pod's own memory, where the pod's containers share a
 shim, and a shim's 4 MB and nine threads besides where they do not
 (spikes 21 and 23). The saving alone would not decide it, but with pamird and
 the relay in Rust it costs no second language, and netshim and the relay
-then share the wire format's code.
+then share the wire format's code. netshim runs its own loop, prints
+its own lines, and watches its own directory, and links nothing of what
+the three services share for their loop, systemd, and locked memory:
+little of that is for netshim, and its size should not follow what the
+services need.
 
 ## Where yaac's node programs live
 
@@ -3654,6 +3796,10 @@ itself keep TCP below what a kernel-routed container gets:
   set again each time the receiver takes bytes, and nothing ticks
   meanwhile: the spike's netshim woke every second for each transfer
   that was held up, which is a poll for as long as one is (spike 45).
+  The deadline is set on the kernel's notice that the sender has hung
+  up, which arrives as an event of its own while the sender's bytes are
+  still unread, under gVisor and under runc, for TCP, for a unix socket,
+  and for a host's socket through the gofer.
   That is the wait Linux gives a connection half closed
   (`tcp_fin_timeout`). A connection with both ends open is never timed,
   however quiet. How a connection ends depends on what ended it, in the
@@ -3669,9 +3815,13 @@ itself keep TCP below what a kernel-routed container gets:
   no reply in 1,000 and left no call hanging in 59 restarts, where
   closing both on any error lost 31 to 144 replies in 1,000 (spike 41).
   They rest on a unix socket giving what was sent before its reset,
-  which it did 4,000 times of 4,000. TCP may drop unread bytes at a
-  reset, so the rule is to be checked again for connections between
-  machines (docs/plans/pamir-multi-node.md). The relay caps the pipes it
+  which it did 4,000 times of 4,000. Loopback TCP gave it too, in the
+  kernel and in gVisor's own stack, 1,000 times of 1,000 each way, read
+  and spliced, and that is what netshim's own TCP sockets are: a
+  program's dialed connection, and its dial of a port listener. TCP
+  between machines may drop unread bytes at a reset, so the
+  rule is to be checked again for connections between machines
+  (docs/plans/pamir-multi-node.md). The relay caps the pipes it
   has holding bytes ("The relay caps what it carries"); a netshim's are
   its pod's memory, under gVisor and under runc alike (spike 16), and
   need no cap. Pooling costs no speed: one stream through the relay and
@@ -3694,8 +3844,10 @@ itself keep TCP below what a kernel-routed container gets:
   netshim grows a pipe to 1 MiB when it makes it, which carries 730 MB/s
   where the default 64 KiB carries 450 (a copy through a buffer of the
   same size is 7 to 17% slower). A refusal to grow is no error, and the
-  pipe is used as it is. Under a micro-VM it depends on vsock's splice
-  support.
+  pipe is used as it is. Under runc netshim leaves a pipe at the
+  kernel's size: a larger one moved no more there, 2.0 to 2.2 GB/s at
+  64 KiB (spike 2), and a namespace's netshims share one allowance
+  (below). Under a micro-VM it depends on vsock's splice support.
 - **The kernel allows each user 64 MiB of pipes**, which is 1,024 of the
   default size, counts a pipe from when it is made whether or not it is
   in use, and past that gives a process without `CAP_SYS_RESOURCE` or
@@ -3744,7 +3896,7 @@ and not a host Pamir has run on.
 | cgroup v2 | a pod's memory limit with its swap, and the event when it is passed | a host still on the first hierarchy |
 | containerd, run at 2.4 | its transfer service, the id-mapping of a snapshot by its labels, a lease's labels and its events. The schema Pamir's client is generated from is that release's | whatever older one a distribution packages, until it is tried. pamird asks containerd its version each time it finds it, and starts, unpacks and pulls nothing on one older than 2.4, saying which it found. A newer one it warns of and uses |
 | runc, run at 1.5 | it joins a user namespace made for it, by its path, for a user-mapped runc pod | an older one, until it is tried |
-| gVisor, 20261123.2 or later for one shim to a pod | "The engine". An older one runs, with a shim to each container | |
+| gVisor, 20261123.2 or later | one shim to a pod ("The engine"), and netshim setting its rules with `CAP_NET_ADMIN` alone ("netshim is untrusted by position") | a pod with an egress proxy, on an older one. An older one runs any other pod, with a shim to each container |
 | `nft` on the host | pamird loads the netwall's tables and the host's by running it | the oldest `nft` that takes the tables as rendered, which is not known: the spikes ran 1.1.6 |
 | containerd's snapshots on ext4, xfs or btrfs | overlayfs has to sit on it and id-map it. xfs or ext4 with project quotas on, for a runc pod's root size alone ("A pod's root filesystem has a size") | |
 | Access-control lists on `/run` | the relay is let into each pod's socket directory by one | |
@@ -3814,6 +3966,15 @@ program starts, reports ready, answers the watchdog and stops has
 system tests under the user's own systemd, which needs no root. What
 needs the limit on locked memory lifted is the e2e tier's, since the
 root of a user namespace cannot lift it.
+netshim's code that needs a kernel has system tests of the same kind,
+and under gVisor too: runsc runs with no root under `rootlesskit`,
+with network `none` and the capabilities its spec names, and a socket
+in a host directory reaches into its sandbox and out of it. So
+netshim's own route and rules, a dial redirected, a lookup answered,
+and a dial handed to the relay's end in the test's process are shown
+under gVisor as under the kernel. The system tests take the runsc
+release Pamir's pods are for, fetched and checked as the pinned
+containerd is.
 
 The e2e tier runs the three programs inside a privileged container of
 their own that boots systemd, as kind's node does, since the three

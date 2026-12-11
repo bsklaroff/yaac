@@ -135,9 +135,16 @@ do on purpose:
   containerd is the containerd driver's.
 - Under the `runsc` driver with an empty sandbox, "netshim is a pod's
   first container" and what follows from it no longer hold: a netshim
-  that exits is started again alone, as under runc.
+  that exits is started again alone, as under runc. It is told that
+  the pod's kernel is its own ("netshim goes in every pod"), so it sets
+  its own rules, and it reads back the names file every netshim keeps. A netshim started
+  again sets its rules over its own table: gVisor takes the block
+  whatever count of the old table's entries it carries, which was
+  shown of a new table and not yet of netshim's own.
 - "What a host must have": the gVisor release that a shared shim needs
-  does not bind a node whose gVisor pods run this way.
+  is still needed by a pod with an egress proxy, since netshim sets its
+  rules on that release with `CAP_NET_ADMIN` alone. It does not bind a
+  node whose other gVisor pods run this way.
 
 ## Not in this plan
 

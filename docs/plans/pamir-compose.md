@@ -244,7 +244,9 @@ carries:
    each connection opens with the relay's stamp. It accepts only those
    the relay says come from the controller ("A listener names
    its callers"), reads the controller's header, and connects to
-   `127.0.0.1:5432` inside its pod. `/run/pod` is mounted in the
+   `127.0.0.1:5432` inside its pod. netshim's transparent egress leaves
+   loopback alone in every container (docs/plans/pamir.md "A pod can
+   ask for transparent egress"), so that dial stays in the pod. `/run/pod` is mounted in the
    shim's container alone, so nothing else in the pod can open
    `compose-in` and write a header of its own ("A stamp holds between
    pods, not within one").
@@ -505,10 +507,6 @@ None has run.
 
 ## Open questions
 
-- **Loopback inside a pod.** The shim dials `127.0.0.1`, which works
-  only if netshim's transparent egress leaves loopback alone for every
-  container. A port-form socket's delivery, netshim dialing loopback,
-  implies it, but docs/plans/pamir.md does not say it.
 - **Order among a pod's containers.** Pamir starts netshim first and
   says nothing of the rest, which matters only for `network_mode:
   service:` groups.
