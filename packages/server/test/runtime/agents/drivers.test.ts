@@ -3448,7 +3448,7 @@ describe('onAcpConversationEvent', () => {
       {
         ...conversation,
         event: { type: 'turn-end', stopReason: 'max_tokens' },
-        turn: { turnId: hello, messageIds: [hello], reply: { text: `Fixed: ${'é'.repeat(600)}`, truncated: false } },
+        turn: { turnId: hello, messageIds: [hello], stopReason: 'max_tokens', reply: { text: `Fixed: ${'é'.repeat(600)}`, truncated: false } },
       },
     ])
 
@@ -3458,7 +3458,7 @@ describe('onAcpConversationEvent', () => {
     stream.feed(line({ jsonrpc: '2.0', id: prompts()[1].id, result: { stopReason: 'end_turn' } }))
     await vi.waitFor(() => expect(tapped).toHaveLength(4))
     expect(tapped[3]).toEqual({
-      ...conversation, event: { type: 'turn-end', stopReason: 'end_turn' }, turn: { turnId: docs, messageIds: [docs] },
+      ...conversation, event: { type: 'turn-end', stopReason: 'end_turn' }, turn: { turnId: docs, messageIds: [docs], stopReason: 'end_turn' },
     })
 
     // A run the agent starts by itself is its own message, not more of the
@@ -3477,7 +3477,7 @@ describe('onAcpConversationEvent', () => {
     expect(tapped[4]).toEqual({
       ...conversation,
       event: { type: 'turn-end', stopReason: 'end_turn' },
-      turn: { messageIds: [], reply: { text: 'The build passed.', truncated: false } },
+      turn: { messageIds: [], stopReason: 'end_turn', reply: { text: 'The build passed.', truncated: false } },
     })
   })
 
@@ -3501,7 +3501,7 @@ describe('onAcpConversationEvent', () => {
     // Its opening was never seen here, so it names no message.
     expect(tapped.find((e) => e.event.type === 'turn-end')).toMatchObject({ conversationId: 'acp-live' })
     expect(tapped.find((e) => e.event.type === 'turn-end')?.turn).toEqual({
-      messageIds: [], reply: { text: 'Woke up and checked the build.', truncated: false },
+      messageIds: [], stopReason: 'end_turn', reply: { text: 'Woke up and checked the build.', truncated: false },
     })
   })
 
@@ -3543,7 +3543,7 @@ describe('onAcpConversationEvent', () => {
     stream.feed(sdk({ subtype: 'session_state_changed', state: 'idle' }))
     await vi.waitFor(() => expect(tapped.filter((e) => e.event.type === 'turn-end')).toHaveLength(1))
     expect(tapped.find((e) => e.event.type === 'turn-end')?.turn).toEqual({
-      turnId: messageId, messageIds: [messageId],
+      turnId: messageId, messageIds: [messageId], stopReason: 'end_turn',
       reply: { text: 'Summary: the first line is "Hello World!"', truncated: false },
     })
 
@@ -3555,7 +3555,7 @@ describe('onAcpConversationEvent', () => {
     stream.feed(sdk({ subtype: 'session_state_changed', state: 'idle' }))
     await vi.waitFor(() => expect(tapped.filter((e) => e.event.type === 'turn-end')).toHaveLength(2))
     expect(tapped.filter((e) => e.event.type === 'turn-end')[1].turn).toEqual({
-      turnId: 'run:run-alone', messageIds: [],
+      turnId: 'run:run-alone', messageIds: [], stopReason: 'end_turn',
       reply: { text: 'The subagent finished and replied PONG.', truncated: false },
     })
   })
@@ -3582,7 +3582,7 @@ describe('onAcpConversationEvent', () => {
     stream.feed(line({ jsonrpc: '2.0', id: steers()[0].id, result: { outcome: 'injected' } }))
     stream.feed(line({ jsonrpc: '2.0', id: prompt.id, result: { stopReason: 'end_turn' } }))
     await vi.waitFor(() => expect(turnEnds()).toHaveLength(1))
-    expect(turnEnds()[0].turn).toEqual({ turnId: first, messageIds: [first, second] })
+    expect(turnEnds()[0].turn).toEqual({ turnId: first, messageIds: [first, second], stopReason: 'end_turn' })
 
     // An adapter that ignores `promptRequired` starts a turn for a steer
     // that lands as the agent winds down.
@@ -3605,8 +3605,8 @@ describe('onAcpConversationEvent', () => {
       params: { sessionId: 'acp-live', message: { type: 'system', subtype: 'session_state_changed', state: 'idle' } },
     }))
     await vi.waitFor(() => expect(turnEnds()).toHaveLength(3))
-    expect(turnEnds()[1].turn).toEqual({ messageIds: [] })
-    expect(turnEnds()[2].turn).toEqual({ turnId: third, messageIds: [third] })
+    expect(turnEnds()[1].turn).toEqual({ messageIds: [], stopReason: 'end_turn' })
+    expect(turnEnds()[2].turn).toEqual({ turnId: third, messageIds: [third], stopReason: 'end_turn' })
   })
 
   // claude's order when a steer lands as the agent winds down and it starts
@@ -3645,8 +3645,8 @@ describe('onAcpConversationEvent', () => {
     stream.feed(sdk('idle'))
     await vi.waitFor(() => expect(turnEnds()).toHaveLength(2))
     expect(turnEnds().map((e) => e.turn)).toEqual([
-      { turnId: first, messageIds: [first] },
-      { turnId: second, messageIds: [second], reply: { text: 'Second answer.', truncated: false } },
+      { turnId: first, messageIds: [first], stopReason: 'end_turn' },
+      { turnId: second, messageIds: [second], stopReason: 'end_turn', reply: { text: 'Second answer.', truncated: false } },
     ])
   })
 
@@ -3686,7 +3686,45 @@ describe('onAcpConversationEvent', () => {
     stream.feed(sdk('idle'))
     await vi.waitFor(() => expect(tapped.some((e) => e.event.type === 'turn-end')).toBe(true))
     expect(tapped.filter((e) => e.event.type === 'turn-end').map((e) => e.turn)).toEqual([
-      { turnId: first, messageIds: [first, second], reply: { text: 'Woke.', truncated: false } },
+      { turnId: first, messageIds: [first, second], stopReason: 'end_turn', reply: { text: 'Woke.', truncated: false } },
+    ])
+  })
+
+  // The order a steer crossing a run's idle report reaches the server in.
+  // acpd records the steer after the report, so the turns route keeps the
+  // run's reply (acp-log.test.ts, "keeps the reply of a run whose end the
+  // record shows before a steer"); live, the steer ended that message first.
+  it('loses a run\'s reply to a steer sent as the run ends', async () => {
+    const tapped: AcpConversationEvent[] = []
+    onAcpConversationEvent((e) => tapped.push(e))
+    const { stream } = await attachedUnder('bypass', 'acp-live')
+    const line = (msg: unknown): string => `${JSON.stringify(msg)}\n`
+    const sdk = (state: string): string => line({
+      jsonrpc: '2.0', method: '_claude/sdkMessage',
+      params: { sessionId: 'acp-live', message: { type: 'system', subtype: 'session_state_changed', state } },
+    })
+    const say = (text: string): string => line({
+      jsonrpc: '2.0', method: 'session/update',
+      params: { sessionId: 'acp-live', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } },
+    })
+    const turnEnds = (): AcpConversationEvent[] => tapped.filter((e) => e.event.type === 'turn-end')
+    stream.feed(sdk('running'))
+    stream.feed(say('PONG'))
+    await vi.waitFor(() => expect(acpConversation('demo', 'wt-1', 'acp-live')?.isBusy).toBe(true))
+    const { messageId } = await agentDriver('acp').deliverPrompt(session, 'claude', 'and now?', { tool: 'claude', conversationId: 'acp-live' })
+    await vi.waitFor(() => expect(stream.sent().some((m) => m.method === '_session/steering')).toBe(true))
+    const steer = stream.sent().find((m) => m.method === '_session/steering')!
+    stream.feed(sdk('idle'))
+    await vi.waitFor(() => expect(turnEnds()).toHaveLength(1))
+    stream.feed(line({ jsonrpc: '2.0', id: steer.id, result: { outcome: 'promptRequired' } }))
+    await vi.waitFor(() => expect(stream.sent().some((m) => m.method === 'session/prompt')).toBe(true))
+    const prompt = stream.sent().find((m) => m.method === 'session/prompt')!
+    stream.feed(say('Done.'))
+    stream.feed(line({ jsonrpc: '2.0', id: prompt.id, result: { stopReason: 'end_turn' } }))
+    await vi.waitFor(() => expect(turnEnds()).toHaveLength(2))
+    expect(turnEnds().map((e) => e.turn)).toEqual([
+      { messageIds: [], stopReason: 'end_turn' },
+      { turnId: messageId, messageIds: [messageId], stopReason: 'end_turn', reply: { text: 'Done.', truncated: false } },
     ])
   })
 
@@ -3722,8 +3760,8 @@ describe('onAcpConversationEvent', () => {
     }))
     await vi.waitFor(() => expect(turnEnds()).toHaveLength(2))
     expect(turnEnds().map((e) => e.turn)).toEqual([
-      { turnId: first, messageIds: [first] },
-      { turnId: second, messageIds: [second], reply: { text: 'Second answer.', truncated: false } },
+      { turnId: first, messageIds: [first], stopReason: 'end_turn' },
+      { turnId: second, messageIds: [second], stopReason: 'end_turn', reply: { text: 'Second answer.', truncated: false } },
     ])
   })
 

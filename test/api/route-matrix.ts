@@ -328,6 +328,9 @@ const ROUTE_MATRIX: RouteCase[] = [
   // Reads recorded state and host files, so both drivers agree. Its 501 is
   // for a tool (opencode) whose history lives in the container.
   { method: 'GET', path: '/api/workspace/:id/conversations/:conversationId/transcript', request: `${W}/conversations/c1/transcript`, access: 'reader', k8s: MISSING, containerless: MISSING },
+  // Reads acpd's record, which both drivers keep on a host path. Its 501 is
+  // for a terminal (tui) conversation, which has no record of its turns.
+  { method: 'GET', path: '/api/workspace/:id/conversations/:conversationId/turns', request: `${W}/conversations/c1/turns`, access: 'reader', k8s: MISSING, containerless: MISSING },
   // A session is opened in a running workspace; the others act on one of
   // its sessions, running or not.
   { method: 'POST', path: '/api/workspace/:id/sessions', request: `${W}/sessions`, body: { tool: 'claude', prompt: 'p' }, access: 'delegate', k8s: MISSING, containerless: MISSING },

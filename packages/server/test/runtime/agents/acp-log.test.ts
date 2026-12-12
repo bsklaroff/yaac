@@ -9,6 +9,7 @@ import {
   replayAcpLog,
   readAcpLife,
   readAcpPage,
+  readAcpTurns,
   tailAcpLog,
   MAX_ACP_RECORD_BYTES,
   MAX_ACP_SCAN_BYTES,
@@ -383,6 +384,109 @@ describe('readAcpFirstPrompt', () => {
 
     expect(await readAcpFirstPrompt(ref)).toBeUndefined()
     expect(await readAcpFirstPrompt((await record()).ref)).toBeUndefined()
+  })
+})
+
+describe('readAcpTurns', () => {
+  // A real claude-sonnet record's order: a prompted turn claude holds open
+  // while a background subagent works, an interim wake inside it, then the
+  // run claude starts by itself when the subagent finishes.
+  const time = (at: number): string => line({ jsonrpc: '2.0', method: '_acpd/time', params: { at } })
+  const sdk = (state: string): string => line({
+    jsonrpc: '2.0', method: '_claude/sdkMessage',
+    params: { sessionId: 's1', message: { type: 'system', subtype: 'session_state_changed', state } },
+  })
+  const say = (text: string, sessionId = 's1'): string => line({
+    jsonrpc: '2.0', method: 'session/update',
+    params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } },
+  })
+  const runEnd = (kind: string, runId?: string): string => line({
+    jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's1', update: {
+      sessionUpdate: 'usage_update', used: 1, size: 2,
+      _meta: { '_claude/origin': { kind, ...(runId !== undefined ? { producer: 'session-task', runId } : {}) } },
+    } },
+  })
+  const send = (method: string, id: string, messageId: string, text: string): string => line({
+    jsonrpc: '2.0', id, method, params: { sessionId: 's1', prompt: [{ type: 'text', text }], _meta: { yaac: { messageId } } },
+  })
+  const reply = (id: string, result: unknown): string => line({ jsonrpc: '2.0', id, result })
+  const handshake = [
+    line({ jsonrpc: '2.0', id: 'c-1', method: 'session/new', params: { cwd: '/w', mcpServers: [] } }),
+    reply('c-1', { sessionId: 's1' }),
+  ]
+  const probe = [
+    life('l1'), time(1_000), ...handshake,
+    send('session/prompt', 'c-2', 'm-1', 'start a subagent that says PONG in a minute'),
+    sdk('running'), say('STARTED'), runEnd('human'),
+    // A subagent's own session says nothing of the conversation's turns,
+    // and neither does a line an adapter printed that is not JSON.
+    say('a subagent aside', 's-sub'), 'adapter noise',
+    say('The subagent is still working.'), runEnd('task-notification', 'R1'),
+    reply('c-2', { stopReason: 'end_turn' }), time(2_000), sdk('idle'),
+    time(47_000), sdk('running'), say('The subagent finished and replied PONG.'), runEnd('task-notification', 'R2'), sdk('idle'),
+    // Two messages, one reply: the second is steered into the first's turn.
+    time(60_000),
+    send('session/prompt', 'c-3', 'm-2', 'fix the build'),
+    send('_session/steering', 'c-4', 'm-3', 'and the lint'), reply('c-4', { outcome: 'injected' }),
+    say('Both fixed.'), reply('c-3', { stopReason: 'max_tokens' }),
+  ]
+  const turns = [
+    { seq: 1, turnId: 'm-1', messageIds: ['m-1'], stopReason: 'end_turn', reply: { text: 'The subagent is still working.', truncated: false }, at: 2_000 },
+    { seq: 2, turnId: 'run:R2', messageIds: [], stopReason: 'end_turn', reply: { text: 'The subagent finished and replied PONG.', truncated: false }, at: 47_000 },
+    { seq: 3, turnId: 'm-2', messageIds: ['m-2', 'm-3'], stopReason: 'max_tokens', reply: { text: 'Both fixed.', truncated: false }, at: 60_000 },
+  ]
+  const l1 = { id: 'l1', startedAt: '2026-01-01T00:00:00.000Z' }
+
+  it('finds each finished turn of the life with the ids and reply the webhook reported, numbered and dated by the record', async () => {
+    const { file, ref } = await record()
+    // A turn still running is not finished, and a reply still being written
+    // holds its turn back rather than ending it.
+    await fs.writeFile(file, [...probe, send('session/prompt', 'c-5', 'm-4', 'and push'), '{"jsonrpc":"2.0","id":"c-5","res'].join('\n'))
+    expect(await readAcpTurns(ref, { limit: 10 })).toEqual({ life: l1, turns, more: false })
+    // A record with no time marks lists its turns undated.
+    await fs.writeFile(file, probe.filter((l) => !l.includes('_acpd/time')).join('\n') + '\n')
+    const undated = await readAcpTurns(ref, { limit: 10 })
+    expect(undated !== 'too-large' && undated.turns.map((t) => t.at)).toEqual([undefined, undefined, undefined])
+    expect(await readAcpTurns((await record()).ref, { limit: 10 })).toEqual({ turns: [], more: false })
+  })
+
+  it('pages on from a turn\'s place in its life, and lists a later life from its first turn', async () => {
+    const { file, ref } = await record()
+    await fs.writeFile(file, probe.join('\n') + '\n')
+    expect(await readAcpTurns(ref, { after: { life: 'l1', seq: 1 }, limit: 10 })).toEqual({ life: l1, turns: turns.slice(1), more: false })
+    expect(await readAcpTurns(ref, { after: { life: 'l1', seq: 3 }, limit: 10 })).toEqual({ life: l1, turns: [], more: false })
+    expect(await readAcpTurns(ref, { after: { life: 'l1', seq: 1 }, limit: 1 })).toEqual({ life: l1, turns: turns.slice(1, 2), more: true })
+    expect(await readAcpTurns(ref, { limit: 2 })).toEqual({ life: l1, turns: turns.slice(0, 2), more: true })
+    expect(await readAcpTurns(ref, { after: { life: 'l0', seq: 2 }, limit: 2 })).toEqual({ life: l1, turns: turns.slice(0, 2), more: true })
+  })
+
+  // Live, a message the server steers into a run is seen as it is written,
+  // before the idle report the agent sent meanwhile, and ends the run's
+  // message there; acpd records the steer only as it reads it, after that
+  // report. So the record keeps a reply the webhook did not have (the
+  // drivers.test.ts counterpart, "loses a run's reply to a steer").
+  it('keeps the reply of a run whose end the record shows before a steer', async () => {
+    const { file, ref } = await record()
+    await fs.writeFile(file, [
+      life('l1'), ...handshake,
+      sdk('running'), say('PONG'), sdk('idle'),
+      send('_session/steering', 'c-2', 'm-1', 'and now?'), reply('c-2', { outcome: 'promptRequired' }),
+      send('session/prompt', 'c-3', 'm-1', 'and now?'), say('Done.'), reply('c-3', { stopReason: 'end_turn' }),
+    ].join('\n') + '\n')
+    const read = await readAcpTurns(ref, { limit: 10 })
+    expect(read !== 'too-large' && read.turns.map((t) => [t.turnId, t.messageIds, t.reply?.text])).toEqual([
+      [undefined, [], 'PONG'], ['m-1', ['m-1'], 'Done.'],
+    ])
+  })
+
+  it('reads nothing of a record past the scan cap', async () => {
+    const { file, ref } = await record()
+    await fs.writeFile(file, probe.join('\n') + '\n')
+    // Sparse, so the cap costs no disk.
+    const handle = await fs.open(file, 'r+')
+    await handle.truncate(MAX_ACP_SCAN_BYTES + 1)
+    await handle.close()
+    expect(await readAcpTurns(ref, { limit: 10 })).toBe('too-large')
   })
 })
 

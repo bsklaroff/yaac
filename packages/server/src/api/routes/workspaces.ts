@@ -6,6 +6,7 @@ import { jsonBodyLimit, optionalProjectRef, projectRef, zv } from '#routes/valid
 import { z } from 'zod'
 import { allowWorkspaceHost, claimDraft, keepScratchDirsInCheckout, discardDraftWorkspace, discardQueuedWorkspace, dismissProvisioning, dismissWorkspacePort, forwardWorkspacePort, getAcpStoredImage, getConversationTranscript, getWorkspaceBlockedHosts, getWorkspaceDetail, listActiveWorkspaces, listProvisioning, listStoppedWorkspaces, listWorkspaceGroups, markWaitingSeen, moveWorkspaceToGroup, removeWorkspaceGroup, setGroupWorkspaceLimit, prepareRestart, prepareStart, queueWorkspace, resolveGroup, resolveProjectWorkspace, resolveWorkspaceContainer, resolveWorkspaceId, resolveWorkspaceRecord, runQueuedWorkspace, saveDraftWorkspace, stopWorkspace, toConversationEntry, unforwardWorkspacePort, updateQueuedWorkspace, createWorkspaceFolder, deleteWorkspace, deleteWorkspaceEntry, downloadWorkspaceEntry, getWorkspaceChangeDiffs, getWorkspaceChanges, getWorkspaceComparison, getWorkspaceGitLog, listWorkspaceDir, readWorkspaceFile, readWorkspaceFileAtRev, readWorkspaceMedia, renameWorkspaceEntry, saveWorkspaceAttachment, uploadWorkspaceFile, writeWorkspaceFile, sendMessage, workspaceBundle, workspaceHistory, workspaceHistoryContent, workspaceRepoToken, workspaceSteps, openSession, assertInteractive, addSteps, rerunStep, cancelStep, prepareRerun, listWorkspaceLogs, readWorkspaceLog, changeSessionAgentOptions, closeSession, resumeSession, renameSession, type QueueStart, listQueuedWorkspaces, setWorkspaceBase, setWorkspaceTimeout } from '#domain/workspaces'
 import { createShellWindow, killWindowTerminal } from '#runtime/terminals'
+import { getConversationTurns } from '#domain/webhooks'
 import {
   createWorkspaceGroup,
   findWorkspaceRow,
@@ -761,6 +762,25 @@ export const workspaceApp = new Hono<IdentityEnv>()
       const { projectId, workspaceId } = await resolveWorkspaceRecord(c.req.param('id'))
       return c.json(await getConversationTranscript(
         projectId, workspaceId, c.req.param('conversationId'), c.req.valid('query').page,
+      ))
+    },
+  )
+  // A chat conversation's finished turns in its current agent life, as the
+  // project webhook's `turn.ended` reported them, for a receiver catching up
+  // (docs/webhooks.md "Reconciling").
+  .get(
+    '/:id/conversations/:conversationId/turns',
+    // A cursor is a turn's place in a life, so it names the life too.
+    zv('query', z.object({
+      life: z.string().min(1).max(256).optional(),
+      after: z.coerce.number().int().nonnegative().optional(),
+    }).refine((q) => (q.life === undefined) === (q.after === undefined), { message: 'after and life go together' })),
+    async (c) => {
+      const { projectId, workspaceId } = await resolveWorkspaceRecord(c.req.param('id'))
+      const { life, after } = c.req.valid('query')
+      return c.json(await getConversationTurns(
+        projectId, workspaceId, c.req.param('conversationId'),
+        life !== undefined && after !== undefined ? { life, seq: after } : undefined,
       ))
     },
   )
