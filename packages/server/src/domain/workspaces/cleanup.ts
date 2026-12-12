@@ -73,6 +73,23 @@ function detachedTeardownSettled(workspaceId: string): Promise<void> {
   return detachedTeardowns.get(workspaceId) ?? Promise.resolve()
 }
 
+/**
+ * `cleanupWorkspace` calls still running, by workspace id. Unlike a detached
+ * teardown they are not held against a restart or a delete.
+ */
+const runningCleanups = new Map<string, Promise<unknown>>()
+
+/**
+ * Resolves once the teardown the workspace's stop began is over: the runtime
+ * is destroyed and the agent has stopped writing its history. Resolves at
+ * once when none is running, as for a stop the reaper records for a
+ * workspace with no runtime.
+ */
+export function stopSettled(workspaceId: string): Promise<void> {
+  const running = [detachedTeardowns.get(workspaceId), runningCleanups.get(workspaceId)]
+  return Promise.allSettled(running.filter((p) => p !== undefined)).then(() => undefined)
+}
+
 /** Whether a detached teardown is still running for the workspace. */
 export function tearingDown(workspaceId: string): boolean {
   return detachedTeardowns.has(workspaceId)
@@ -306,6 +323,20 @@ async function beginTeardown(params: {
  * status eviction, per-workspace dirs); `destroy` handles the runtime.
  */
 export async function cleanupWorkspace(params: {
+  jobName: string
+  projectId: string
+  workspaceId: string
+}): Promise<boolean> {
+  const { workspaceId } = params
+  const running = runCleanup(params)
+  runningCleanups.set(workspaceId, running)
+  void running.then(() => undefined, () => undefined).then(() => {
+    if (runningCleanups.get(workspaceId) === running) runningCleanups.delete(workspaceId)
+  })
+  return running
+}
+
+async function runCleanup(params: {
   jobName: string
   projectId: string
   workspaceId: string

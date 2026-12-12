@@ -16,7 +16,7 @@
 export { reconcileConversations, reconcileStoppedConversations } from './conversation-registry'
 export { changeSessionAgentOptions, closeSession, openSession, reconcileSessions, renameSession, resumeSession, type OpenSessionRequest } from './sessions'
 export { toConversationEntry } from './conversation-entry'
-export { gcOrphanScratchDirs, reapOrphanNodeLocal, reconcileIgnoredFileCleans } from './cleanup'
+export { gcOrphanScratchDirs, reapOrphanNodeLocal, reconcileIgnoredFileCleans, stopSettled } from './cleanup'
 export { keepScratchDirsInCheckout } from './tracked-scratch-dirs'
 export { deleteWorkspace } from './delete'
 export {

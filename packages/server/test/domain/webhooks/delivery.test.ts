@@ -8,11 +8,11 @@ import type { ServerError } from '@yaac/shared/errors'
 import { closeDb, getDb } from '#db/client'
 import { projectWebhooks } from '#db/schema'
 import { recordWorkspaceCreated } from '#db/workspace-store'
-import { recordAccessMode, seeTailnetUser } from '#db'
+import { applyWorkspaceEvent, onWorkspaceStopped, recordAccessMode, seeTailnetUser } from '#db'
 import type { Actor } from '#domain/access'
 import type { AcpConversationEvent } from '#runtime/agents'
 import {
-  dropWebhookQueue, onWebhookChanged, readWebhook, removeWebhook, sendWebhookEvent, setWebhook,
+  dropWebhookQueue, onWebhookChanged, readWebhook, removeWebhook, sendWebhookEvent, sendWorkspaceStopped, setWebhook,
 } from '#domain/webhooks'
 import { QUEUE_LIMIT } from '#domain/webhooks/limits'
 import { workspaceDelegate } from '#test/support/delegate'
@@ -97,6 +97,7 @@ beforeAll(async () => {
   launch = await recordQueuedLaunch(PROJECT, ROUTINE_WS, { routine: true })
   // As the composition root wires it.
   onWebhookChanged(dropWebhookQueue)
+  onWorkspaceStopped(sendWorkspaceStopped)
 })
 
 afterAll(async () => {
@@ -308,6 +309,69 @@ describe('sendWebhookEvent', () => {
     expect(vi.mocked(lookup)).toHaveBeenCalledWith('localhost', { all: true })
     expect((await readWebhook(owner, PROJECT)).webhook?.lastDelivery).toEqual({ at: NOW + 1_000, status: 204 })
   })
+})
+
+describe('sendWorkspaceStopped', () => {
+  it('sends workspace.stopped once per recorded stop, with the reaper\'s cause when there is one', async () => {
+    await applyWorkspaceEvent({
+      type: 'workspace-stopped', projectId: PROJECT, workspaceId: ROUTINE_WS,
+      cause: { reason: 'oom', detail: 'exit 137' },
+    })
+    // A second report of the same stop is not a new stop.
+    await applyWorkspaceEvent({ type: 'workspace-stopped', projectId: PROJECT, workspaceId: ROUTINE_WS })
+    await applyWorkspaceEvent({ type: 'workspace-stopped', projectId: PROJECT, workspaceId: WS })
+    await until(() => calls.length === 2)
+    await settle()
+    expect(calls).toHaveLength(2)
+    expect(calls[0].headers['x-yaac-event']).toBe('workspace.stopped')
+    expect(calls[0].payload).toEqual({
+      id: expect.any(String) as string,
+      at: NOW,
+      event: 'workspace.stopped',
+      projectId: PROJECT,
+      workspaceId: ROUTINE_WS,
+      queuedId: launch.queuedId,
+      routineId: launch.routineId,
+      stoppedAt: NOW,
+      deathReason: 'oom',
+      deathDetail: 'exit 137',
+    })
+    expect(calls[1].payload).toEqual({
+      id: expect.any(String) as string,
+      at: NOW,
+      event: 'workspace.stopped',
+      projectId: PROJECT,
+      workspaceId: WS,
+      title: 'Fix the flaky test',
+      stoppedAt: NOW,
+    })
+  })
+
+  it('sends one event for concurrent reports of a stop, and one again for the next life\'s stop', async () => {
+    const stops = 'ws-stops'
+    await recordWorkspaceCreated({ projectId: PROJECT, workspaceId: stops })
+    const stop = { type: 'workspace-stopped' as const, projectId: PROJECT, workspaceId: stops }
+    // A user's stop racing the reaper's report of the same death.
+    await Promise.all([
+      applyWorkspaceEvent(stop),
+      applyWorkspaceEvent({ ...stop, cause: { reason: 'orphaned' } }),
+    ])
+    await until(() => calls.length === 1)
+    await settle()
+    expect(calls).toHaveLength(1)
+    // A restart is a new life, whose stop is its own.
+    vi.setSystemTime(NOW + 60_000)
+    await applyWorkspaceEvent({
+      type: 'workspace-life-started', projectId: PROJECT, workspaceId: stops, at: new Date(NOW + 60_000), startSteps: [],
+    })
+    vi.setSystemTime(NOW + 120_000)
+    await applyWorkspaceEvent(stop)
+    await until(() => calls.length === 2)
+    await settle()
+    expect(calls.map((c) => (c.payload.event === 'workspace.stopped' ? c.payload.stoppedAt : undefined)))
+      .toEqual([NOW, NOW + 120_000])
+  })
+
 })
 
 describe('dropWebhookQueue', () => {

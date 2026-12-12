@@ -2,6 +2,7 @@ import { createHmac, randomUUID } from 'node:crypto'
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { conversationTitle, getProjectConversations, getProjectWebhook, getWorkspaceRow, queuedLaunchesOf } from '#db'
+import type { WorkspaceStop } from '#db'
 import type { AcpConversationEvent, TrackedTurn } from '#runtime/agents'
 import { errorText, serverLog } from '#lib/log'
 import type { FinishedTurn, WebhookDelivery, WebhookEvent } from '@yaac/shared/types'
@@ -39,21 +40,41 @@ export function lastWebhookDelivery(projectId: string): WebhookDelivery | null {
  * the project has one. Never throws: what fails is logged.
  */
 export function sendWebhookEvent(event: AcpConversationEvent): void {
+  enqueue(event.projectId, (at) => buildPayload(event, at))
+}
+
+/** Queue a workspace's recorded stop for its project's webhook, if it has
+ *  one. Never throws. */
+export function sendWorkspaceStopped(stop: WorkspaceStop): void {
+  enqueue(stop.projectId, async (at) => ({
+    ...await identity(stop.projectId, stop.workspaceId, at),
+    event: 'workspace.stopped',
+    stoppedAt: stop.stoppedAt.getTime(),
+    ...(stop.cause !== undefined
+      ? {
+        deathReason: stop.cause.reason,
+        ...(stop.cause.detail !== undefined ? { deathDetail: [...stop.cause.detail].slice(0, MESSAGE_CHARS).join('') } : {}),
+      }
+      : {}),
+  }))
+}
+
+function enqueue(projectId: string, build: (at: number) => Promise<WebhookEvent>): void {
   const at = Date.now()
-  const payload = getProjectWebhook(event.projectId).then(
-    (row) => (row === undefined ? undefined : buildPayload(event, at)),
+  const payload = getProjectWebhook(projectId).then(
+    (row) => (row === undefined ? undefined : build(at)),
   ).catch((err: unknown) => {
-    serverLog(`[webhooks] could not build the event for project ${event.projectId}: ${errorText(err)}`)
+    serverLog(`[webhooks] could not build the event for project ${projectId}: ${errorText(err)}`)
     return undefined
   })
-  let queue = queues.get(event.projectId)
+  let queue = queues.get(projectId)
   if (queue === undefined) {
     queue = { pending: [], sending: false, dropped: new AbortController() }
-    queues.set(event.projectId, queue)
+    queues.set(projectId, queue)
   }
   queue.pending.push(payload)
   if (queue.pending.length > QUEUE_LIMIT) void queue.pending.shift()
-  if (!queue.sending) void drain(event.projectId, queue)
+  if (!queue.sending) void drain(projectId, queue)
 }
 
 /**
@@ -68,18 +89,25 @@ export function dropWebhookQueue(projectId: string): void {
   lastDeliveries.delete(projectId)
 }
 
-async function buildPayload(e: AcpConversationEvent, at: number): Promise<WebhookEvent> {
+/** The fields every event carries: its id, time and the workspace as it is now. */
+async function identity(projectId: string, workspaceId: string, at: number) {
   const [title, launches] = await Promise.all([
-    workspaceTitle(e.projectId, e.workspaceId),
-    queuedLaunchesOf([e.workspaceId]),
+    workspaceTitle(projectId, workspaceId),
+    queuedLaunchesOf([workspaceId]),
   ])
   return {
     id: randomUUID(),
     at,
-    projectId: e.projectId,
-    workspaceId: e.workspaceId,
+    projectId,
+    workspaceId,
     ...(title !== undefined ? { title } : {}),
-    ...launches.get(e.workspaceId),
+    ...launches.get(workspaceId),
+  }
+}
+
+async function buildPayload(e: AcpConversationEvent, at: number): Promise<WebhookEvent> {
+  return {
+    ...await identity(e.projectId, e.workspaceId, at),
     sessionId: e.sessionId,
     ...(e.conversationId !== undefined ? { conversationId: e.conversationId } : {}),
     ...(e.event.type === 'turn-end'

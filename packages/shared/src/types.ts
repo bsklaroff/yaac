@@ -2964,6 +2964,8 @@ export interface ConversationTurns {
 /**
  * The JSON body a project's webhook is sent (docs/webhooks.md "Events").
  * `id` is the same across an event's retries and `at` is epoch ms.
+ * `workspace.stopped` has no session or conversation. `deathReason` and
+ * `deathDetail` are set only when the server, not a person, stopped it.
  * `conversationId` is absent for an error before the handshake gave one;
  * `title` while the workspace has none; `reply`, the turn's final agent
  * message, when it ended with none. `truncated` is set when `reply` was
@@ -2979,11 +2981,12 @@ export type WebhookEvent = {
    *  (`WorkspaceListEntry.queuedId`), and the routine it is a run of. */
   queuedId?: string
   routineId?: string
-  sessionId: string
-  conversationId?: string
 } & (
-  | ({ event: 'turn.ended' } & FinishedTurn)
-  | { event: 'error'; message: string }
+  | { event: 'workspace.stopped'; stoppedAt: number; deathReason?: WorkspaceDeathReason; deathDetail?: string }
+  | ({ sessionId: string; conversationId?: string } & (
+    | ({ event: 'turn.ended' } & FinishedTurn)
+    | { event: 'error'; message: string }
+  ))
 )
 
 /** How a token binding knows its caller (docs/remote-hosting.md "Token

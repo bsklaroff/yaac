@@ -3,7 +3,7 @@ import { createTempDataDir, cleanupTempDir } from '@yaac/test-utils/setup'
 import { asc, eq } from 'drizzle-orm'
 import { closeDb, getDb } from '#db/client'
 import { workspaceLifeWorkflows, workspaceLives } from '#db/schema'
-import { applyWorkspaceEvent } from '#db/apply-workspace-event'
+import { applyWorkspaceEvent, onWorkspaceStopped, type WorkspaceStop } from '#db/apply-workspace-event'
 import { listWorkspaceSteps } from '#db/step-store'
 import { storeWorkflow } from '#db/workflow-store'
 import {
@@ -440,5 +440,39 @@ describe('applyWorkspaceEvent', () => {
     const before = pushes
     await failed('wt-3')
     expect(pushes - before).toBe(1)
+  })
+})
+
+describe('onWorkspaceStopped', () => {
+  let tmpDir: string
+  let stops: WorkspaceStop[]
+
+  beforeEach(async () => {
+    tmpDir = await createTempDataDir()
+    await recordWorkspaceCreated({ projectId: PROJ, workspaceId: 'wt-1' })
+    stops = []
+    onWorkspaceStopped((stop) => { stops.push(stop) })
+  })
+
+  afterEach(async () => {
+    await closeDb()
+    await cleanupTempDir(tmpDir)
+  })
+
+  it('hears each life\'s first stop only, and a throwing listener does not fail the stop', async () => {
+    const stop = { type: 'workspace-stopped' as const, projectId: PROJ, workspaceId: 'wt-1' }
+    await applyWorkspaceEvent({ ...stop, cause: { reason: 'oom', detail: 'exit 137' } })
+    await applyWorkspaceEvent(stop)
+    expect(stops).toEqual([{
+      projectId: PROJ, workspaceId: 'wt-1', stoppedAt: expect.any(Date) as Date, cause: { reason: 'oom', detail: 'exit 137' },
+    }])
+
+    await applyWorkspaceEvent({
+      type: 'workspace-life-started', projectId: PROJ, workspaceId: 'wt-1', at: new Date(Date.now() + 1000), startSteps: [],
+    })
+    onWorkspaceStopped(() => { throw new Error('listener broke') })
+    await expect(applyWorkspaceEvent(stop)).resolves.toBeUndefined()
+    const [life] = (await getDb().then((db) => db.select().from(workspaceLives).orderBy(asc(workspaceLives.startedAt)))).slice(-1)
+    expect(life.stoppedAt).not.toBeNull()
   })
 })
