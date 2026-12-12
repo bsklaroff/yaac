@@ -10,7 +10,7 @@ the rest are at the end.
 
 ## A seam first
 
-docs/plans/pamir.md's worker half runs every pod through containerd.
+docs/plans/pamir.md's worker role runs every pod through containerd.
 This plan puts one interface there, which a driver answers for the
 runtimes it runs, and a node's settings say which driver a runtime
 handler goes to. What a driver does:

@@ -17,60 +17,60 @@ reaches a pod.
 | Machines are added when a sandbox does not fit and removed when empty | cluster-autoscaler with its Hetzner provider |
 | A disk follows the sandbox that mounts it | CSI, for a volume's claim |
 
-## The control half
+## The control role
 
 **One control node, and no consensus.** yaac already has one server, one
-database and one proxy on one machine. Pamir's control half sits there,
+database and one proxy on one machine. Pamir's control role sits there,
 in the pamird that also runs that machine's pods, and may be a single
 point too, as long as its being down stops no pod. A node keeps its
 own pods' records and runs them with the control node out of reach (docs/plans/pamir.md "A node is the record of its
-pods, and the control half of what was asked").
+pods, and the control role of what was asked").
 
-**The control half's database is what several machines add most to.**
+**The control role's database is what several machines add most to.**
 On one machine it holds Pamir's config and each pod's spec and
 placement. Here it also holds the node list and every join token, spent
 or not, and a placement names a node.
 
 - **A placement is committed before its node is asked to start the
   pod.** A pod id runs in at most one place, and a node that cannot be
-  reached cannot be asked what it runs. A control half that restarted
+  reached cannot be asked what it runs. A control role that restarted
   while a node was cut off, and knew its pods only from the nodes, would
   let one of that node's ids start elsewhere. With the placement in its
   own database it holds the id until the node is fenced or declared
   dead ("A pod id runs in at most one place").
 - **A node's connection made again is a comparison**, the one a single
-  machine makes when pamird starts (docs/plans/pamir.md "The two halves
+  machine makes when pamird starts (docs/plans/pamir.md "The two roles
   agree by comparing, whenever they meet"), with one row more: a pod the
-  node has, which the control half has since placed elsewhere, is
+  node has, which the control role has since placed elsewhere, is
   stopped there before anything of it is carried.
-- **The keys are not in it.** The control half's private keys are files
+- **The keys are not in it.** The control role's private keys are files
   of root's, so a copy of the database is not a copy of them. The
   database still holds every pod's spec, and a copy of it is kept as
   one of a secret.
 - **It is the one thing here to keep a copy of.** Nothing in it is taken
-  again from the nodes: a pod the control half has no record of is
+  again from the nodes: a pod the control role has no record of is
   stopped (docs/plans/pamir.md "An empty control database is nothing
   asked for"). So a control node that starts on an empty database
   stops every pod on every node that reaches it, and one put back from
   an older copy stops every pod started since that copy. Without the
   node list every worker also joins again.
 
-**The same programs, and pamird's two halves.** Every machine runs the
+**The same programs, and pamird's two roles.** Every machine runs the
 same pamird and relay (docs/plans/pamir.md "Three programs"), and its
-config says which of its halves pamird runs, as `k3s server` and `k3s
+config says which of its roles pamird runs, as `k3s server` and `k3s
 agent` or Nomad's server and client do. The control node's runs both: the
-worker half for its own pods, among them the operator pods placed on it
-(yaac's server, proxy, router and tunnels), and the control half, and it
+worker role for its own pods, among them the operator pods placed on it
+(yaac's server, proxy, router and tunnels), and the control role, and it
 alone runs the registry. A worker is a machine whose pamird runs only
-the worker half: it dials the control node with its join token and
+the worker role: it dials the control node with its join token and
 identity, and runs its relay, its netwall and the pods placed on it. The
-control half reaches its own node through the in-process link
+control role reaches its own node through the in-process link
 docs/plans/pamir.md describes and a worker through that worker's
 connection, behind one interface, so the control node's pods are pods on
 a node like any other.
 
 The API and its sockets stay on the control node, and so does the control
-half's private key.
+role's private key.
 Workers hold no control credentials and get no API socket, so a worker,
 compromised or not, can start, stop or list nothing.
 
@@ -85,7 +85,7 @@ two (spike 1). So the
 control node never needs a node's address, and a node behind NAT, an
 autoscaled server and the VM on a Mac all join the same way. Everything
 between the machines runs inside the tunnel: pamird's
-connection to the control half, over which the control half makes its
+connection to the control role, over which the control role makes its
 calls (docs/plans/pamir.md "One path for one machine and for many"), and
 every connection the relays carry ("Connections between machines").
 
@@ -98,16 +98,16 @@ its root secret, its expiry dates or its dependence on clocks:
 
 | Credential | What it is | Who holds it | What it grants |
 |---|---|---|---|
-| Join material | the control half's address, a join token (a random secret good for one join), and the fingerprint of the certificate its join listener shows | the first-boot user data of the one machine the token was made for | becoming that worker node, nothing else |
+| Join material | the control role's address, a join token (a random secret good for one join), and the fingerprint of the certificate its join listener shows | the first-boot user data of the one machine the token was made for | becoming that worker node, nothing else |
 | A node's key | a WireGuard key pair made on the node, whose private key never leaves it | each node, root only | being that node's end of the tunnel, its address there, and so speaking for the pods placed on it |
-| The control half's keys | its WireGuard key pair, and the key of its join listener | the control node, root only | being the control half to every node |
-| The node list | each node's name, public key and tunnel address | the control half, in its database | the one record of which nodes may connect |
+| The control role's keys | its WireGuard key pair, and the key of its join listener | the control node, root only | being the control role to every node |
+| The node list | each node's name, public key and tunnel address | the control role, in its database | the one record of which nodes may connect |
 | The cloud's token | what the cloud's API takes to create and delete servers and disks | the provider, a program of its own ("Providers"), and nothing else | growing, shrinking and fencing the fleet |
 
 At join the node makes its key pair and sends the token and its public
-key in one request to the control half's join listener, over HTTPS whose
+key in one request to the control role's join listener, over HTTPS whose
 certificate it checks against the fingerprint, so no impostor can enroll
-it. The control half adds the key to the node list with a tunnel address
+it. The control role adds the key to the node list with a tunnel address
 of its own, and answers with that address and its own tunnel key. That
 request is the only thing Pamir ever sends outside the tunnel. The
 shared filesystem's own traffic is another matter, and not settled
@@ -127,7 +127,7 @@ shared filesystem's own traffic is another matter, and not settled
 - **A node replaces its own key periodically**, sending the next one
   through the tunnel, which bounds how long a stolen key works, as expiry
   would.
-- **The control half replaces its key** by announcing the next one to
+- **The control role replaces its key** by announcing the next one to
   every node through the tunnel before switching to it.
 
 **The tunnel has a network namespace of its own**, as the netwall has. Its
@@ -151,7 +151,7 @@ socket. Tailscale works the same way and on the same tunnel: its devices
 and its coordination server identify by keys the coordinator distributes,
 and a CA appears only in the HTTPS fetch of the coordinator's own key,
 the part the fingerprint plays here. A CA would earn its place only with
-parties that must check identities without asking the control half.
+parties that must check identities without asking the control role.
 
 **A join token is one machine's, and not enough on its own.** A provider
 has a token made for each node it creates, bound to that server's id and
@@ -166,7 +166,7 @@ read metadata with, and the netwall drops it for `internet` pods.
 
 **A node speaks only for its own pods.** Every connection a node holds
 comes from its tunnel address, which the kernel takes only from the
-holder of that node's key, and the control half knows where each pod runs
+holder of that node's key, and the control role knows where each pod runs
 because it placed it. A carried connection's header names its pod, and
 it is delivered only if that pod is placed on the node whose address it
 came from, which the control node's relay checks against the placements in its
@@ -194,7 +194,7 @@ refused, naming the node, until that node is one of two things.
   nothing runs there.
 
 Either way the node's pods are reported as died with it and their ids are
-free. A node that comes back after that stops any pod the control half
+free. A node that comes back after that stops any pod the control role
 has since started elsewhere, before it does anything else. Its relay may
 reconnect before its pamird does, and carries nothing of such a pod
 meanwhile: the control node's relay holds the placement that moved, and
@@ -251,13 +251,13 @@ site router are there already.
 
 Each node renders its own netwall from Pamir's config and its own
 settings. It keeps the last of that config it was sent in its
-`worker.db`, so a node that boots with the control node out of reach still
+`worker.redb`, so a node that boots with the control node out of reach still
 has its netwall and starts again the pods whose `restart` is `always`,
 whose records it holds (docs/plans/pamir.md "Pods are of two kinds").
 Its `nodeaddrs` set, which on one machine holds the host's own
 addresses (docs/plans/pamir.md "The netwall has a network namespace of its
 own"), gains every other node's, public ones included, which no host's
-`input` rule covers. The control half sends them to each node and
+`input` rule covers. The control role sends them to each node and
 rewrites them as nodes join and leave.
 
 ## Placement
@@ -415,7 +415,7 @@ stay open beyond that:
 
 - **A pod's egress proxy may run on its own node**, so its egress leaves
   there rather than through the control node.
-- **Workers may dial each other for a flow.** The control half then hands
+- **Workers may dial each other for a flow.** The control role then hands
   each node the peers its tunnel may accept, with the placements it
   already sends, as Tailscale's network map does, and each receiving relay
   makes the same placement check the control node's does.
@@ -527,13 +527,15 @@ there.
   the kernel so that it can still be spliced. It would also serve a
   network that passes no UDP.
 - **A second control node.** One control node with one database is the
-  plan. A standby that takes over needs that database copied as it
-  changes, which SQLite's own tools do with nothing changed in pamird,
-  and a rule that two control halves never act at once. Several that
-  act at once need the database behind a consensus protocol (rqlite and
-  dqlite put one under SQLite). Neither is designed. It is worth less
-  than it looks while yaac's server, database and proxy are one each on
-  that same machine.
+  plan. Control nodes cannot share one store: no embedded store is safe
+  on a network filesystem, and a shared disk is one point of failure.
+  A second needs a replicated log of the control role's commits, with
+  the leader deciding each change and replicating what it decided, as
+  ZooKeeper and Kafka's KRaft controller do, and a rule that only the
+  leader acts. pamird's database thread already builds each commit as
+  one value, stored in one step, which is where replication would go.
+  It is not designed. It is worth less than it looks while yaac's
+  server, database and proxy are one each on that same machine.
 - **What carries the shared filesystem.** A worker mounts the control
   node's export, and the tunnel's namespace is one only pamird and the
   relay open sockets in. Whether that mount is made inside the tunnel's
@@ -553,7 +555,7 @@ there.
   replaces its own key, and a worker's store is pruned of images "long
   unused". Neither says how often, or whether a timer or an event
   starts it.
-- **How far apart the control half's and a node's versions may be.**
+- **How far apart the control role's and a node's versions may be.**
 - **How long a start waits for a provider that is down.** It is answered
   as still waiting ("Providers"), with no limit set.
 

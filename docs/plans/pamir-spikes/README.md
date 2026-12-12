@@ -45,7 +45,7 @@ the plan's numbering:
 | Folder | Holds |
 |---|---|
 | `net-rs` | the spike's relay, netshim and a broker: the wire format between them, how a connection is copied and ended, pooled pipes, and the copying of container output |
-| `node-rs` | the stand-in for pamird's worker half: containerd through its gRPC API from Rust, with leases, id-mapped snapshots, unpacking and the start order |
+| `node-rs` | the stand-in for pamird's worker role: containerd through its gRPC API from Rust, with leases, id-mapped snapshots, unpacking and the start order |
 | `r31` | the draft `.proto`, the stand-in that reads a stamp ahead of gRPC, and a Connect client and fake in TypeScript |
 | `r34/regindex` | the registry's index of what each repository holds |
 | `r29/pquota.c`, `r35/nspair.c` | a project quota on a directory, and a user namespace made with its network namespace and pinned |

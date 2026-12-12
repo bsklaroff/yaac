@@ -11,15 +11,15 @@ what the `pamir` driver of docs/plans/off-kubernetes.md talks to. It lives
 in a repository of its own and knows nothing of yaac, so it can be
 deployed without it and for other things.
 
-This plan is Pamir on one machine, where pamird runs both its halves,
-the control half and the worker half, in one process. Several machines are
+This plan is Pamir on one machine, where pamird runs both its roles,
+the control role and the worker role, in one process. Several machines are
 a follow-up,
 docs/plans/pamir-multi-node.md, which adds nodes behind the same API.
 
-**One path for one machine and for many.** The control half (the API,
-namespaces, Pamir's config) reaches the worker half (pods, the relay, the
+**One path for one machine and for many.** The control role (the API,
+namespaces, Pamir's config) reaches the worker role (pods, the relay, the
 netwall) only through the protocol a remote node's connection will carry:
-the worker half serves it and the control half is its client, joined here by
+the worker role serves it and the control role is its client, joined here by
 an in-memory pipe instead of a network connection. The protocol is gRPC
 over HTTP/2, which pamird already speaks to containerd, so the
 multiplexing of calls, their streams, cancelling and deadlines are its
@@ -216,7 +216,7 @@ program finds the directory as it left it.
 
   A status file belongs to one run, as the socket directory does: each
   is named by the pod's namespace, its id and its run number, joined by
-  dots. The run number is from a counter the worker half keeps in its
+  dots. The run number is from a counter the worker role keeps in its
   database for the whole node, so no two runs share one, not even two
   under an id whose pod was removed between them. A pod started again
   under its id therefore waits for a file only the relay's reading of
@@ -527,15 +527,15 @@ none taken from a caller. The test of this is a second user: a
 pool of machines running CI jobs in sandboxes should need nothing from
 yaac.
 
-**A node is the record of its pods, and the control half of what was
-asked.** Each half of pamird keeps what is its own, in a database of its
+**A node is the record of its pods, and the control role of what was
+asked.** Each role of pamird keeps what is its own, in a database of its
 own:
 
-| | The control half's | The worker half's, on every node |
+| | The control role's | The worker role's, on every node |
 |---|---|---|
 | Is the record of | what was asked for | what is there |
 | Holds | Pamir's config; each pod's spec as it was sent, who manages it, whether it is restarted, where it was placed, and the last its node said of it | each of its pods' specs as pamird filled it in, each run of each pod with its containers' exit statuses, the node's own settings as it last applied them, its counters, and the last of Pamir's config it was sent for its netwall |
-| Is written by | the control half alone | the worker half alone |
+| Is written by | the control role alone | the worker role alone |
 
 A pamird that restarts finds its pods still running and takes them up
 again from its worker database and containerd, asking no one. A machine
@@ -544,23 +544,28 @@ whose `restart` is `always`, and reports each of the others as died with
 the machine, which is its caller's to start again or not ("Pods are of
 two kinds").
 
-**Both are SQLite, in files of root's.** `/var/lib/pamir/control.db` and
-`/var/lib/pamir/worker.db`, mode `0600`, since a pod's spec may hold its
-environment. SQLite is linked into pamird, so a host needs no package
-for it.
+**Both are redb stores, in files of root's.**
+`/var/lib/pamir/control/control.redb` and
+`/var/lib/pamir/worker/worker.redb`, mode `0600`, since a pod's spec may
+hold its environment, each in a directory of its own that pamird locks.
+redb, a key-value store written in Rust, is linked into pamird, so a
+host needs no package for it. Each role decides from a state in memory
+that holds every record, and the store makes that state durable and is
+read only at a start.
 
 - **A change is whole or absent**, through a crash, a power cut and a
   full disk. Each record as a file of its own would leave that to
   pamird: written under another name, synced, renamed, its directory
   synced, and a file found empty or half written dealt with at start.
-- **Each half opens its own and never the other's**, on one machine as
-  on several, so the control half still learns of a pod only through
+- **Each role opens its own and never the other's**, on one machine as
+  on several, so the control role still learns of a pod only through
   the protocol ("One path for one machine and for many").
-- **A change is on disk before pamird acts on it.** The control half
+- **A change is on disk before pamird acts on it.** The control role
   commits a pod's spec and placement before it asks a node to start it,
-  and the worker half commits its record before it makes anything of
-  the pod. A commit is a sync of the disk, a few milliseconds, and a
-  start on one machine waits for two. Not run.
+  and the worker role commits its record before it makes anything of
+  the pod. A commit is two syncs of the disk, a few milliseconds, since
+  the store syncs a commit before the byte that makes it current, and a
+  start on one machine waits for four. Not run.
 - **A commit is never on the loop that serves the API.** A sync waits
   on the disk: milliseconds as a rule, and seconds while an image
   unpacks onto that disk or a laptop's wakes. pamird's loop answers
@@ -568,49 +573,60 @@ for it.
   ("systemd's watchdog ends a program that hangs"), so a sync made
   there would hold all of them for its length, and one of ten seconds
   would have the watchdog end a pamird with nothing wrong with it. So
-  each half's database has a thread of its own that does nothing else,
+  each role's database has a thread of its own that does nothing else,
   as the relay has one for the files it writes ("Pamir keeps what each
   container prints"). The loop hands it a change and goes on, and takes
   up whatever waited on that change when the thread says it is on disk.
   A sync that does not return is a disk that has failed: the calls
   waiting on it end at their callers' deadlines, and the rest of the
   API is served. Not run.
-- **Changes that wait together share a sync.** The thread commits as
-  one everything it was handed while its last sync ran, so fifty starts
-  at once cost a few syncs and not a hundred. Each change is still
-  whole or absent by itself: one the database refuses is undone alone,
-  inside that commit, and answered as refused, and the others stand.
-  Not run.
-- **The format changes by a numbered step**, run when a newer pamird
-  first opens the database, and a pamird refuses one newer than itself.
+- **Changes that wait together share a commit.** The thread commits as
+  one everything it was handed while its last commit ran, so fifty
+  starts at once cost a commit or two and not fifty. It decides each
+  change against the state the changes before it left, so two starts
+  under one id in one commit are told apart. Each change is still whole
+  or absent by itself: one the role refuses was never written, and is
+  answered as refused, and the others stand. Not run.
+- **The schema changes by protobuf's rules**, and a change that older
+  builds could not read whole takes a migration, which registers the
+  schema it makes. The store keeps each migration's id and its schema's
+  hash, and a pamird refuses a store that has had a migration it does
+  not know.
+- **What is removed leaves the file within a day.** redb overwrites no
+  freed page, so a removed or replaced value stays in the file until the
+  thread rewrites the store into a new file: at each start, once the
+  bytes removed reach the bytes live, and a day after any removal, a day
+  of the machine running. A full disk puts the rewrite off, and it is
+  tried again after a minute, then after a wait that doubles, up to an
+  hour.
 - **What is not in them:** what containers printed, which the relay
   writes as files under `/var/lib/pamir/logs`; images, which are containerd's; the relay's and the
   registry's files under `/run`, written again from these at each
   start; watch versions and the registry's index, which are memory's.
 
-**The two halves agree by comparing, whenever they meet**: when pamird
+**The two roles agree by comparing, whenever they meet**: when pamird
 starts, and on several machines whenever a node's connection is made
 again. Neither writes the other's facts, so nothing has to be voted on.
-The worker half says which pods it has and how each is, and the control
-half holds that against its own:
+The worker role says which pods it has and how each is, and the control
+role holds that against its own:
 
-| The control half has the pod as | The worker half | Then |
+| The control role has the pod as | The worker role | Then |
 |---|---|---|
-| placed on this node | has it, running or ended | they agree, and the control half takes the node's word for how it is |
+| placed on this node | has it, running or ended | they agree, and the control role takes the node's word for how it is |
 | asked of this node, the start not yet answered | has it | it is placed |
-| asked of this node, the start not yet answered | has none | the start never happened. The control half drops its record, and the start sent again runs |
+| asked of this node, the start not yet answered | has none | the start never happened. The control role drops its record, and the start sent again runs |
 | placed on this node | has none | the node lost it, with its disk. A pod whose `restart` is `never` is recorded as died, and one whose `restart` is `always` is started again |
-| nothing: removed since, or never its own | has it | the worker half stops and removes it |
+| nothing: removed since, or never its own | has it | the worker role stops and removes it |
 
 After the comparison, starts and stops go down and each change in a pod
 goes up, as it happens. A start and a stop may be sent twice and are
-done once ("An id names one pod, and a number each run of it"), so neither half has to know
+done once ("An id names one pod, and a number each run of it"), so neither role has to know
 whether its last message arrived.
 
-**An empty control database is nothing asked for.** The control half is
-the record of what should exist, and `worker.db` is never read to fill
-it. A pamird that starts with `control.db` removed makes a new one,
-with no namespace, no pod and no placement in it, and the last
+**An empty control database is nothing asked for.** The control role is
+the record of what should exist, and `worker.redb` is never read to fill
+it. A pamird that starts with `/var/lib/pamir/control` removed makes a
+new one, with no namespace, no pod and no placement in it, and the last
 row then stops and removes every pod the node has. Removing it is how a
 machine is cleared. A database pamird cannot read is not an empty one:
 pamird does not start on it, and stops nothing.
@@ -621,7 +637,7 @@ its socket directory, the binds of its host paths, its scratch files, a
 veth and the netwall's entries for an `internet` pod, its snapshots and
 their lease, a quota for a runc pod's root, and the files its containers
 print to. pamird commits the pod's record before any of them ("Both are
-SQLite, in files of root's"), and they go in one of three ways:
+redb stores, in files of root's"), and they go in one of three ways:
 
 - **A start that fails undoes what it made** before it answers, whatever
   stopped it: an image that is not there, a mount refused, the relay not
@@ -679,7 +695,7 @@ tenant as for the operator. Pamir holds none for a pod with `restart:
 never`: its caller, yaac's database for yaac, is the record of intent,
 and its reconcile loop converges, and nothing moves by itself.
 
-**Every pod is one kind of record.** The control half keeps each pod's
+**Every pod is one kind of record.** The control role keeps each pod's
 spec as it was sent, its labels, who manages it and its `restart`, an
 operator pod's as a tenant's. None is an entry of Pamir's config
 ("Pamir's config").
@@ -692,7 +708,7 @@ run number of its own ("Three programs"):
   is answered with that pod as it stands, running or ended. So a start
   sent twice, its first answer lost, makes one pod and runs it once.
   What is compared is the spec as the caller sent it, which the control
-  half keeps, where the worker half keeps the one pamird filled in: a
+  role keeps, where the worker role keeps the one pamird filled in: a
   default that a newer pamird or a changed namespace limit fills in
   otherwise would else make the same request another spec.
 - A start under a taken id with another spec is refused, and changes
@@ -721,14 +737,15 @@ run number of its own ("Three programs"):
   read that afterwards.
 
 **Each run is kept for a while, and then all of it goes.** The worker
-half keeps a record of every run and not only the last: its number, the
+role keeps a record of every run and not only the last: its number, the
 spec it ran with, when it began and ended and why, each container's
 exit status, and what its containers printed, in a directory of the
 run's own ("Pamir keeps what each container prints"). A run that has
 ended is kept for a time its namespace's config sets, an hour unless it
 says otherwise, so that its caller reads why it ended. Then its record,
 its spec and its output go together. A spec may hold a secret in its
-environment, and this is how one that was replaced stops being kept.
+environment, and this is how one that was replaced stops being kept: its
+bytes leave the store's file at the store's next rewrite.
 
 - **A pod with `restart: never` goes with its last run.** Once that
   run's time is up and nothing of the pod is running, the pod's record
@@ -741,7 +758,9 @@ environment, and this is how one that was replaced stops being kept.
 - **Nothing but the time bounds what a failing pod's runs take.** A pod
   that fails at once is restarted up to once a minute, which is sixty
   runs kept in an hour, each with up to the size its output is held to.
-  No count of runs is kept beside the time.
+  Each run's record is in pamird's locked memory as well as on disk,
+  since the worker role's state holds every record. No count of runs is
+  kept beside the time.
 - **pamird keeps one deadline for this**, for the next run whose time
   is up. It is set only while an ended run is kept, and nothing is
   polled for it.
@@ -904,7 +923,7 @@ daemon on a unix socket whose callers are programs. Kubernetes', Docker's
 and Incus's own APIs are REST with JSON, for callers who are people and
 scripts. Pamir's callers are yaac's server and its own `pamir` command,
 and each gets a generated client. pamird already speaks gRPC to
-containerd and between its halves ("One path for one machine and for
+containerd and between its roles ("One path for one machine and for
 many"), so its API adds no second server and no second way to describe
 one. A TypeScript client in a pod reaches it through an upstream, under
 gVisor and under runc, with pamird knowing the calling pod on every call
@@ -1199,7 +1218,7 @@ it.
   (`stream`, `site`, `api`), and not on a pod's id, which is most often
   generated: a UUID is 36, and an id may carry one behind a prefix.
 - **A name is checked at the API and again where it becomes a path.**
-  The control half refuses a request with a name that is not one before
+  The control role refuses a request with a name that is not one before
   it commits anything. The relay and netshim read a name as one type,
   from the crate they share, so the relay answers a pod's file whose
   names do not parse as failed, and netshim binds no file for a name the
@@ -1282,7 +1301,7 @@ is the model local daemons share (Docker, containerd, podman, Incus).
 openings, each with the pods it is for, the destinations it drops beside
 its own list, and published ports. No pod is in it: an operator pod is a
 pod's record like any other ("Every pod is one kind of record"). The
-control half keeps it in its database, the admin socket alone changes
+control role keeps it in its database, the admin socket alone changes
 it, a change of several things at once being one commit, and it applies
 to every node. Each namespace has a section of it: its limits, its
 sockets' caller lists, its host socket's group if it is to have one, its
@@ -1586,7 +1605,7 @@ and a pod's packet to a non-public address passed (spike 47). So each
 load defines the table under the one of its two names that is free, and
 a second transaction deletes the other. The netwall's table is
 `pamir-netwall-a` or `pamir-netwall-b`, and the host's `pamir-host-a` or
-`pamir-host-b`, so either ruleset says which half of Pamir it holds. A
+`pamir-host-b`, so either ruleset says which role of Pamir it holds. A
 drop in either table is final, so while both stand the old one covers
 the new one's moment, and neither load lets a packet through: nothing
 passed at any size, and both steps in one transaction leaked (spike 47).
@@ -3704,13 +3723,14 @@ keeps what each container prints", "Pods"). They talk to the loop over
 channels and do their file work with `std::fs`. Under the lock a
 thread's whole stack is resident from its start ("systemd's watchdog
 ends a program that hangs"): 2 MiB at Rust's default. So each of these
-threads is given 256 KiB, where their work used 16 KiB at most,
-SQLite's included. tokio's blocking pool is capped at two threads of
-256 KiB (`max_blocking_threads`, `thread_stack_size`). Without `fs`,
-only a host name looked up or a `spawn_blocking` reaches it, and a
-stand-in that listened, ticked, took signals and wrote through its
-thread under load never started one. Blocking work past the cap waits
-its turn and completes. So the relay is at most four threads, the
+threads is given 256 KiB, where the relay's file work used under
+8 KiB and a database thread's commits, opens and rewrites on redb fit
+in 96 KiB in a development build. tokio's blocking pool is capped at
+two threads of 256 KiB (`max_blocking_threads`, `thread_stack_size`).
+Without `fs`, only a host name looked up or a `spawn_blocking` reaches
+it, and a stand-in that listened, ticked, took signals and wrote through
+its thread under load never started one. Blocking work past the cap
+waits its turn and completes. So the relay is at most four threads, the
 registry three and pamird five, and spike 5's single thread for pamird
 predates its databases'. A thread refused by `std::thread::spawn`, or
 a `spawn_blocking` refused with no pool thread alive, panics and the
@@ -3732,7 +3752,10 @@ the main heap, so with two a database thread would share the loop's. A
 thread of 256 KiB then locks 284 kB, against 400 kB, and the loop and
 the relay's output thread never wait on each other's allocations, which
 on one shared arena ran four to fourteen times slower when both
-allocated at once (spike 46).
+allocated at once (spike 46). Each database thread holds redb's cache
+to 1 MiB a store, 2 MiB while a rewrite holds two, locked at the
+largest it has been, and the state of every record is locked as well,
+so pamird's figure grows with its records.
 
 netshim is Rust as well. In Rust it measured 1.6 to 1.9 MB resident per
 pod, about 2 MB less than yaac's Go netshim, which is 3 to 6.5% of what an
@@ -3947,7 +3970,7 @@ they are joined by (docs/plans/pamir-multi-node.md).
 An in-memory fake of the API for unit tests, a fake of containerd served
 inside the test's process for the tests of what calls containerd, and the
 real programs on one machine for the e2e tier, pamird's control and
-worker halves joined by the in-memory pipe and speaking the real
+worker roles joined by the in-memory pipe and speaking the real
 protocol. The fake of containerd implements the services containerd's own
 schema generates, so the compiler holds it to that schema, and each
 answer it imitates names the file of containerd's source that gives it.
@@ -4037,39 +4060,39 @@ stream and with its time, and a burst under 4 MiB not held at all. One
 passes a pod's memory limit under gVisor and under runc, with the limit
 named in its spec and with the namespace's filled in, and shows every
 container of the pod killed for it and no other pod touched. One kills
-pamird between the control half's commit of a start and the worker
-half's, and after the worker half's, and shows the start sent again run
-once each time. One removes `control.db` under running pods and shows
-every one stopped and removed when pamird next starts, and with a
-`control.db` it cannot read, pamird not started and no pod stopped. One
-restarts the relay under 500 pods and shows every pod's control
-connection back and no caller's file removed, and a netshim whose relay
-is stopped making no system call until it is dialed. One starts a pod
-again under its id and shows the earlier run's status never taken as the
-new run's status. One restarts a pod whose `restart` is `never`, running
-and then ended, and shows a new run each time under the same id, with
-the earlier run's exit statuses and output still read, and a restart
-with a new spec running the new one. One sets a namespace's time for
-ended runs to a few seconds and shows an ended run's record, spec and
-output gone after it, a pod with `restart: never` gone with its last run
-and its id free, and a stopped pod with `restart: always` still there
-with its latest run. One starts a tenant pod with the id and the labels
-a listener's entry for an operator pod names, and shows it refused that
-socket, and admitted by the same entry written for tenant pods. One asks
-for a namespace, a pod, a container and a socket whose names hold a `/`,
-are `..`, have a capital or are a character too long, and shows each
-refused with nothing made, and a pod's file written with such a name
-answered by the relay as failed. One writes a pod's file that names a
-version of netshim's format the relay does not speak, and shows the
-start failed with that reason and no other pod touched. One sends the
-relay and netshim each a header whose framing does not read and a
-control message whose name does not, and shows the first closed, the
-second dropped with its connection kept, and after two such closes
-running no further dial. One starts pamird where a `pamir0` it did not
-make exists, and shows pamird not started and saying why. One removes
-the rule at priority 1,000 and the range's route under pamird, and
-shows both back. One removes a table each time it appears, and shows it
-loaded more slowly and reported as fought over. One removes an
+pamird between the control role's commit of a start and the worker
+role's, and after the worker role's, and shows the start sent again run
+once each time. One removes `/var/lib/pamir/control` under running pods
+and shows every one stopped and removed when pamird next starts, and
+with a `control.redb` it cannot read, pamird not started and no pod
+stopped. One restarts the relay under 500 pods and shows every pod's
+control connection back and no caller's file removed, and a netshim
+whose relay is stopped making no system call until it is dialed. One
+starts a pod again under its id and shows the earlier run's status never
+taken as the new run's status. One restarts a pod whose `restart` is
+`never`, running and then ended, and shows a new run each time under
+the same id, with the earlier run's exit statuses and output still read,
+and a restart with a new spec running the new one. One sets a
+namespace's time for ended runs to a few seconds and shows an ended
+run's record, spec and output gone after it, a pod with `restart: never`
+gone with its last run and its id free, and a stopped pod with
+`restart: always` still there with its latest run. One starts a tenant
+pod with the id and the labels a listener's entry for an operator pod
+names, and shows it refused that socket, and admitted by the same entry
+written for tenant pods. One asks for a namespace, a pod, a container
+and a socket whose names hold a `/`, are `..`, have a capital or are a
+character too long, and shows each refused with nothing made, and a
+pod's file written with such a name answered by the relay as failed. One
+writes a pod's file that names a version of netshim's format the relay
+does not speak, and shows the start failed with that reason and no other
+pod touched. One sends the relay and netshim each a header whose framing
+does not read and a control message whose name does not, and shows the
+first closed, the second dropped with its connection kept, and after two
+such closes running no further dial. One starts pamird where a `pamir0`
+it did not make exists, and shows pamird not started and saying why. One
+removes the rule at priority 1,000 and the range's route under pamird,
+and shows both back. One removes a table each time it appears, and shows
+it loaded more slowly and reported as fought over. One removes an
 `internet` pod with a connection open, starts another that is given its
 address, and shows the server's late data and datagram reach neither.
 One holds a few thousand idle connections open
@@ -4092,7 +4115,7 @@ and a line with a newline in it as one entry.
 ## What is built
 
 The three programs on one machine: start, stop, exec and watch a pod
-under a caller's id; the control half's database and each node's;
+under a caller's id; the control role's database and each node's;
 namespaces and their sockets; the two network modes and the netwall;
 netshim, the relay and egress proxies; listeners with their callers;
 published ports and upstreams; the registry and the image API; logs;
@@ -4114,7 +4137,7 @@ else on it used, and spikes 11 to 26 in the privileged container again,
 its network namespace standing for the host's. The spikes' reports, scripts and file
 names call the netwall "the floor", the name it had when they ran.
 
-1. **The worker half alone.** One Rust program, through containerd's gRPC
+1. **The worker role alone.** One Rust program, through containerd's gRPC
    API alone, starts a two-container gVisor pod in 0.3 to 0.4 s with the
    image present:
    - the runsc flags reach it through `runtimeoptions.v1.Options`;
