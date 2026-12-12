@@ -227,18 +227,23 @@ export async function setWorkspaceStepsOutcome(projectId: string, workspaceId: s
  *
  * Leaves its sessions open and `workspace_conversations.active` alone: they
  * are what a restart brings back.
+ *
+ * Answers the stamped time, or undefined when the life already had a stop.
  */
 export async function recordWorkspaceStopped(
   projectId: string,
   workspaceId: string,
   cause?: WorkspaceDeathCause,
-): Promise<void> {
+): Promise<Date | undefined> {
   const db = await getDb()
-  await db.update(workspaceLives).set({
-    stoppedAt: new Date(),
+  const stoppedAt = new Date()
+  const written = await db.update(workspaceLives).set({
+    stoppedAt,
     deathReason: cause?.reason ?? null,
     deathDetail: cause?.detail ?? null,
   }).where(and(currentLifeOf(projectId, workspaceId), isNull(workspaceLives.stoppedAt)))
+    .returning({ workspaceId: workspaceLives.workspaceId })
+  return written.length > 0 ? stoppedAt : undefined
 }
 
 /** Stamp a stopped workspace's ignored files as removed by a clean that

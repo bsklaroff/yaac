@@ -179,6 +179,21 @@ describe.skipIf(!CAN_RUN)('yaac config webhook (real CLI + real server)', () => 
     } finally {
       await runYaac(serverEnv, 'workspace', 'stop', workspaceId)
     }
+
+    // The stop is sent once its teardown is over, so the receiver can read
+    // the whole conversation back through the API.
+    const stoppedOf = (): Received | undefined => received.find((r) => r.headers['x-yaac-event'] === 'workspace.stopped'
+      && (JSON.parse(r.body) as { workspaceId: string }).workspaceId === workspaceId)
+    await vi.waitFor(() => { expect(stoppedOf()).toBeDefined() }, { timeout: 30_000, interval: 250 })
+    const stopped = stoppedOf()!
+    const [, t, v1] = /^t=(\d+),v1=([0-9a-f]{64})$/.exec(String(stopped.headers['x-yaac-signature'])) ?? []
+    expect(v1).toBe(createHmac('sha256', secret).update(`${t}.${stopped.body}`).digest('hex'))
+    const stopEvent = JSON.parse(stopped.body) as Record<string, unknown>
+    expect(stopEvent).toMatchObject({ event: 'workspace.stopped', projectId, workspaceId, stoppedAt: expect.any(Number) as number })
+    expect(stopEvent).not.toHaveProperty('sessionId')
+    const conversations = await runYaac(serverEnv, 'workspace', 'conversations', workspaceId)
+    expect(conversations.exitCode, conversations.stderr).toBe(0)
+    expect(conversations.stdout).not.toContain('No conversations recorded')
   }, 180_000)
 
   it('rotates the secret, then unsets the webhook', async () => {

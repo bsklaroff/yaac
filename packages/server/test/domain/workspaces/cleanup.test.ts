@@ -18,7 +18,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
-import { gcOrphanScratchDirs, reapOrphanNodeLocal, reconcileIgnoredFileCleans } from '#domain/workspaces'
+import { gcOrphanScratchDirs, reapOrphanNodeLocal, reconcileIgnoredFileCleans, stopSettled } from '#domain/workspaces'
+import { cleanupWorkspace } from '#domain/workspaces/cleanup'
 import { setDataDir, workspaceDir } from '@yaac/shared/project-paths'
 import type { NodeLocalLiveSet, RuntimeSnapshot, StrayUnit, RuntimeHandle } from '#drivers/contract'
 import { BUILT_IN_USER_ID, applyWorkspaceEvent, closeDb, getWorkspaceRow, listProjectRows, setProjectKeptIgnoredPaths } from '#db'
@@ -427,5 +428,28 @@ describe('reconcileIgnoredFileCleans', () => {
     await vi.waitFor(async () => { expect(await cleaned('dead')).toBe(true) }, { timeout: 30_000 })
     expect(runs).toHaveLength(2)
     vi.restoreAllMocks()
+  })
+})
+
+describe('stopSettled', () => {
+  beforeEach(setUpSweep)
+  afterEach(tearDownSweep)
+
+  it('resolves at once with no teardown, and only after a running cleanup\'s runtime is destroyed', async () => {
+    await expect(stopSettled('ws-none')).resolves.toBeUndefined()
+
+    let destroyed: (() => void) | undefined
+    installFakeWorkspaceDriver({ destroy: () => new Promise((resolve) => { destroyed = () => resolve(true) }) })
+    const cleaning = cleanupWorkspace({ jobName: 'job-1', projectId: PROJ_A, workspaceId: 'ws-stop' })
+    let settled = false
+    // Called as a stop listener is: while the stop is being recorded.
+    const waiting = stopSettled('ws-stop').then(() => { settled = true })
+    await vi.waitFor(() => { expect(destroyed).toBeDefined() })
+    await new Promise((r) => setImmediate(r))
+    expect(settled).toBe(false)
+    destroyed?.()
+    await cleaning
+    await waiting
+    expect(settled).toBe(true)
   })
 })

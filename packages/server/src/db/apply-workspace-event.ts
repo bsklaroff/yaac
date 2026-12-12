@@ -21,7 +21,26 @@ import { setWorkspaceRepoStart } from './repo-store'
 import { closeSessionRow, recordSessionReport, recordSessionWaitingUnseen } from './session-store'
 import { markVolumesPinned, releaseVolume } from './volume-store'
 import { notifyWorkspaceListChanged } from '#lib/notify'
+import { errorText, serverLog } from '#lib/log'
 import type { WorkspaceEvent, WorkspaceCreateFailed } from './events'
+import type { WorkspaceDeathCause } from '@yaac/shared/types'
+
+/** A stop that was recorded: the first of its life, so a repeat report of
+ *  the same stop never reaches a listener. */
+export interface WorkspaceStop {
+  projectId: string
+  workspaceId: string
+  stoppedAt: Date
+  cause?: WorkspaceDeathCause
+}
+
+let stopListener: ((stop: WorkspaceStop) => void) | undefined
+
+/** Call `fn` for each stop `applyWorkspaceEvent` records. A throw from it is
+ *  logged, so the stop that committed still finishes. */
+export function onWorkspaceStopped(fn: (stop: WorkspaceStop) => void): void {
+  stopListener = fn
+}
 
 /**
  * Persist an observed fact. This is the only way observed facts become rows:
@@ -90,9 +109,18 @@ async function applyEvent(event: WorkspaceEvent): Promise<void> {
     case 'waiting-ended':
       await recordSessionWaitingUnseen(event.workspaceId, event.window)
       return
-    case 'workspace-stopped':
-      await recordWorkspaceStopped(event.projectId, event.workspaceId, event.cause)
+    case 'workspace-stopped': {
+      const { projectId, workspaceId, cause } = event
+      const stoppedAt = await recordWorkspaceStopped(projectId, workspaceId, cause)
+      if (stoppedAt !== undefined) {
+        try {
+          stopListener?.({ projectId, workspaceId, stoppedAt, ...(cause !== undefined ? { cause } : {}) })
+        } catch (err) {
+          serverLog(`[server] workspace stop listener ${projectId}/${workspaceId}: ${errorText(err)}`)
+        }
+      }
       return
+    }
     case 'ignored-files-cleaned':
       await recordIgnoredFilesCleaned(event.projectId, event.workspaceId, event.at)
       return

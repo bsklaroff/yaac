@@ -4,11 +4,11 @@ import { acpLaunchModel, onAcpConversationEvent } from '#runtime/agents'
 import { startUsageSampler, stopUsageSampler } from '#runtime/usage'
 import { loadToolAuthEntry } from '#domain/auth'
 import { restoreAllWorkspaceForwarders } from '#main/restore-forwarders'
-import { applyWorkspaceEvent, findWorkspaceRow, getProjectRow, listWorkspaceSessions } from '#db'
-import { offeredForwards, onReleaseStepChanged, propagateOrigin } from '#domain/workspaces'
+import { applyWorkspaceEvent, findWorkspaceRow, getProjectRow, listWorkspaceSessions, onWorkspaceStopped } from '#db'
+import { offeredForwards, onReleaseStepChanged, propagateOrigin, stopSettled } from '#domain/workspaces'
 import { onSiteTimer } from '#domain/sites'
 import { onOriginFetched } from '#domain/repos'
-import { dropWebhookQueue, onWebhookChanged, sendWebhookEvent } from '#domain/webhooks'
+import { dropWebhookQueue, onWebhookChanged, sendWebhookEvent, sendWorkspaceStopped } from '#domain/webhooks'
 import { errorText, serverLog } from '#lib/log'
 import type { ReconcileTrigger, RuntimeHandle } from '#drivers/contract'
 
@@ -104,9 +104,13 @@ export async function attachConvergence(opts: {
     applyWorkspaceEvent({ type: 'waiting-ended', projectId, workspaceId, window })
       .catch((err: unknown) => serverLog(`[server] record waiting end failed: ${errorText(err)}`))
   })
-  // A chat agent's turn ending or failing goes to its project's webhook,
-  // whose queue a change of target drops.
+  // A chat agent's turn ending or failing, and a workspace stopping, go to
+  // its project's webhook, whose queue a change of target drops. A stop is
+  // sent once its teardown is over, so the history is complete.
   onAcpConversationEvent(sendWebhookEvent)
+  onWorkspaceStopped((stop) => {
+    void stopSettled(stop.workspaceId).then(() => { sendWorkspaceStopped(stop) })
+  })
   onWebhookChanged(dropWebhookQueue)
 
   await workspaceDriver().start({

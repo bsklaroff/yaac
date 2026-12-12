@@ -57,7 +57,7 @@ export {
   type StepKey,
   type StepRow,
 } from './step-store'
-export { applyWorkspaceEvent } from './apply-workspace-event'
+export { applyWorkspaceEvent, onWorkspaceStopped, type WorkspaceStop } from './apply-workspace-event'
 export {
   claimVolume,
   deleteProjectVolumeRows,

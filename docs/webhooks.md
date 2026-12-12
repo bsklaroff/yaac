@@ -2,15 +2,15 @@
 
 A project's webhook lets a program learn what the project's agents are
 doing without polling: when a chat-mode (`acp`) agent finishes a turn or
-hits an error, the server POSTs a signed JSON event to a URL the project's
-owner set. The caller in mind is a backend that starts workspaces through
-a token (docs/remote-hosting.md "Token access") and acts when their turns
-end, but a webhook does not depend on tokens.
+hits an error, or a workspace stops, the server POSTs a signed JSON event
+to a URL the project's owner set. The caller in mind is a backend that
+starts workspaces through a token (docs/remote-hosting.md "Token access")
+and acts when their turns end, but a webhook does not depend on tokens.
 
 In short: one webhook per project, set only by the project's owner in
-person; two events, `turn.ended` (carrying the agent's reply) and
-`error`; every request signed with HMAC-SHA256; `https` only, except
-`http` to loopback; delivery in memory and best effort.
+person; three events, `turn.ended` (carrying the agent's reply), `error`
+and `workspace.stopped`; every request signed with HMAC-SHA256; `https`
+only, except `http` to loopback; delivery in memory and best effort.
 
 ## Why a project
 
@@ -70,6 +70,7 @@ chose, which sets these rules:
 | Event | Sent when | Adds |
 |---|---|---|
 | `turn.ended` | the conversation emits `turn-end` | `stopReason`; `messageIds` and `turnId`, which pair the turn with the messages sent ("Pairing replies"); and `reply`: the turn's final agent message, with `truncated: true` when it was cut ("The reply") |
+| `workspace.stopped` | a workspace's stop is recorded: the first stop of each life, whoever stopped it | `stoppedAt` (epoch ms), and `deathReason` and `deathDetail` when the server, not a person, stopped it ("Stops") |
 | `error` | the conversation emits `error`, for example a failed handshake, the agent process exiting, a prompt that could not be delivered or was refused, or a refused model, mode or effort switch | `message`, its first 500 characters |
 
 An `error` that ends a turn follows that turn's `turn.ended`: a refused
@@ -81,10 +82,12 @@ for an `error` with the same `conversationId`.
 Every payload (`WebhookEvent` in `@yaac/shared/types`) also carries `id`
 (unique per event, the same across retries), `event`, `at` (epoch ms),
 `projectId`, `workspaceId`, the workspace's `title` as the webapp shows it,
-`queuedId` and `routineId` (when it launched from the queue) and
-`sessionId`, and, once the handshake has given one, `conversationId` (an
-`error` from a failed handshake has none). The rest of the conversation,
-and the whole of a cut reply, is read back through the API.
+and `queuedId` and `routineId` (when it launched from the queue). A
+`turn.ended` or `error` adds `sessionId` and, once the handshake has given
+one, `conversationId` (an `error` from a failed handshake has none). A
+`workspace.stopped` has neither, nor a turn's `turnId` and `messageIds`.
+The rest of the conversation, and the whole of a cut reply, is read back
+through the API.
 
 `reply` and an `error`'s `message` differ: the first is the agent's own
 text, up to 64 KiB and flagged when cut; the second is the server's error
@@ -105,9 +108,51 @@ payload carries the same two fields, looked up when the event is built, so
 a backend that queued work or owns a routine matches its events without a
 second call.
 
-`tui` agents send nothing: their only turn signal is the status classifier
-reading a spinner in the terminal title, and their message text would have
-to be parsed from each tool's transcript files.
+`tui` agents send no turn events: their only turn signal is the status
+classifier reading a spinner in the terminal title, and their message text
+would have to be parsed from each tool's transcript files. Their stops are
+sent like any other, under both drivers.
+
+### Stops
+
+`workspace.stopped` is for a receiver that keeps a workspace's transcript
+before the project's auto-delete (docs/workspace-storage.md "Retention")
+removes it. It is sent once the stop's teardown is over: the runtime is
+destroyed, so the agent writes nothing more. A stopped workspace's history
+stays readable through the API until it is deleted, at least a day later.
+
+The event carries no `conversationId`. A receiver lists
+`GET /api/workspace/:workspaceId/conversations`, then pages
+`GET /api/workspace/:workspaceId/conversations/:conversationId/transcript`
+for each (`.../history` serves the raw files). A token can read both
+(docs/remote-hosting.md "Token access").
+
+A workspace can be restarted and stopped again, and each life's stop sends
+its own event, so a receiver keys on `workspaceId` and `stoppedAt`.
+`deathReason` and `deathDetail` are set when the server stopped the
+workspace (the reaper, the disk guard); they are the cause known at stop
+time, so a later relabel to `node-lost` in the API is not sent again.
+`deathDetail` is cut to 500 characters.
+
+The event is sent from `applyWorkspaceEvent`, the one door every stop goes
+through, only when it records the stop: a repeat report of a stop the life
+already has sends nothing. A stop sends in these cases too:
+
+- a stop found when the server starts, sent late, with `stoppedAt` the
+  time the server noticed it, not the time of death;
+- a restart of a running workspace, for the life it ends;
+- a site release's workspace, which has no transcript, and a workspace
+  that never started.
+
+Like every event it can be lost: the queue holds 100 events per project,
+shared with turn events, so a mass stop of more than 100 workspaces drops
+the oldest without a trace, and a webhook change drops what is queued. A
+server restart loses what is queued and any stop still waiting on its
+teardown, which a k8s job delete can take minutes to finish; the resumed
+teardown sends nothing for a stop already recorded. A project delete
+normally sends nothing: its workspaces' teardowns outlast the delete, which
+removes the webhook with the project. A receiver that must not miss a stop
+reconciles with `GET /api/workspace/list-stopped?project=…`.
 
 ### Pairing replies
 
