@@ -83,7 +83,13 @@ async function buildPayload(e: AcpConversationEvent, at: number): Promise<Webhoo
     sessionId: e.sessionId,
     ...(e.conversationId !== undefined ? { conversationId: e.conversationId } : {}),
     ...(e.event.type === 'turn-end'
-      ? { event: 'turn.ended' as const, stopReason: e.event.stopReason, ...(e.reply !== undefined ? capReply(e.reply) : {}) }
+      ? {
+          event: 'turn.ended' as const,
+          ...(e.turn?.turnId !== undefined ? { turnId: e.turn.turnId } : {}),
+          messageIds: e.turn?.messageIds ?? [],
+          stopReason: e.event.stopReason,
+          ...(e.turn?.reply !== undefined ? capReply(e.turn.reply) : {}),
+        }
       // By code point, so a character outside the BMP is never cut in half.
       : { event: 'error' as const, message: [...e.event.message].slice(0, MESSAGE_CHARS).join('') }),
   }

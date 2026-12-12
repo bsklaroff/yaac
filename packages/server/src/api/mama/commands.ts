@@ -1174,7 +1174,8 @@ async function runSend(caller: MamaCaller, request: MamaRequestInput): Promise<M
     return {
       ok: true,
       output: `Sent to ${short}'s ${sent.tool} agent ${sent.sessionId.slice(0, 8)}. A busy agent takes it once its current turn allows; `
-        + 'read its reply with yaac-mama history.',
+        + 'read its reply with yaac-mama history.'
+        + (sent.messageId !== undefined ? `\nMessage id: ${sent.messageId}` : ''),
     }
   } catch (err) {
     if (!(err instanceof ServerError)) throw err

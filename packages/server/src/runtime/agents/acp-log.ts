@@ -20,7 +20,7 @@ import { StringDecoder } from 'node:string_decoder'
 import { acpLogDir } from '@yaac/shared/project-paths'
 import { conversationIdSchema } from '@yaac/shared/types'
 import {
-  ACP, ACPD, AcpProjection, CLAUDE_SDK_MESSAGE, agentRunningReport, backgroundWorkReport, fromOtherSession,
+  ACP, ACPD, AcpProjection, CLAUDE_SDK_MESSAGE, agentRunningReport, backgroundWorkReport, fromOtherSession, messageIdOf,
   sessionEffort, sessionModeId, sessionModel, sessionModels, sessionStateModeId, toContentList,
   type AcpConfigOption, type AcpEffort, type AcpSessionModes,
 } from './acp-protocol'
@@ -630,7 +630,8 @@ export class RecordProjection {
       if (id !== undefined && text !== undefined && COMPACT_COMMAND.test(text)) {
         this.compact = { id, seen: projection.compactionsSeen }
       }
-      return content.length === 0 ? [] : [{ type: 'user', content }]
+      const messageId = messageIdOf(msg.params)
+      return content.length === 0 ? [] : [{ type: 'user', content, ...(messageId !== undefined ? { messageId } : {}) }]
     }
     // A message steered into a running turn shows once its reply says the
     // agent took it, so one that fell back to `session/prompt` shows once.

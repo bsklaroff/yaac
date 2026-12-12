@@ -289,7 +289,9 @@ describe('reconcileConversations', () => {
 
   /** A conversation registered on `handle`, whose sends are recorded. */
   const conversationOn = (handle: string, conversationId: string, failure?: Error) => {
-    const prompt = vi.fn(() => (failure === undefined ? Promise.resolve() : Promise.reject(failure)))
+    const prompt = vi.fn(() => ({
+      messageId: 'msg-1', done: failure === undefined ? Promise.resolve() : Promise.reject(failure),
+    }))
     registerAcpConversation(DEMO_PROJECT_ID, 'wt-1', { handle, conversationId }, {
       whenReady: () => Promise.resolve(),
       prompt,

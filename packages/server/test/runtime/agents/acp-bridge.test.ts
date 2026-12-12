@@ -249,9 +249,11 @@ describe('attachAcp', () => {
     const prompt = transport.written
       .map((l) => JSON.parse(l.trim()) as Record<string, unknown>)
       .find((m) => m.method === 'session/prompt')
+    // A pane's message gets an id like any other.
     expect(prompt?.params).toEqual({
       sessionId: 'acp-1',
       prompt: [{ type: 'text', text: 'do the thing' }],
+      _meta: { yaac: { messageId: expect.any(String) as string } },
     })
 
     // The pane that started the turn also gets `turn-start`, which drives
@@ -346,6 +348,7 @@ describe('attachAcp', () => {
         { type: 'text', text: 'what is this?' },
         { type: 'image', mimeType: 'image/png', data: png },
       ],
+      _meta: { yaac: { messageId: expect.any(String) as string } },
     })
 
     // Not an image: rejected, and the pane is told.
@@ -381,6 +384,7 @@ describe('attachAcp', () => {
     expect(prompts()[1].params).toEqual({
       sessionId: 'acp-1',
       prompt: [{ type: 'image', mimeType: 'image/png', data: png }],
+      _meta: { yaac: { messageId: expect.any(String) as string } },
     })
   })
 
@@ -400,7 +404,7 @@ describe('attachAcp', () => {
     expect(steer.params).toEqual({
       sessionId: 'acp-1',
       prompt: [{ type: 'text', text: 'and the lint' }],
-      _meta: { steering: { idleBehavior: 'promptRequired' } },
+      _meta: { steering: { idleBehavior: 'promptRequired' }, yaac: { messageId: expect.any(String) as string } },
     })
     reply(steer.id, { outcome: 'injected' })
 
@@ -741,7 +745,7 @@ describe('attachAcp', () => {
     // `hello` reads `isBusy` when sent, and turn boundaries are sent after a
     // flush of the same log tail, so a stale `busy: true` never arrives after
     // the `turn-end` that ends it.
-    void conversation.prompt('long job').catch(() => { /* ended below */ })
+    void conversation.prompt('long job').done.catch(() => { /* ended below */ })
     await waitFor(() => transport.written.some((l) => l.includes('session/prompt')))
     expect(conversation.isBusy).toBe(true)
 

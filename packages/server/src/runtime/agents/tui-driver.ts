@@ -326,7 +326,7 @@ export const tuiDriver: AgentDriver = {
     return new TuiConnection(session, sink, deps)
   },
 
-  async deliverPrompt(session: DrivenWorkspace, handle: string, text: string, running): Promise<void> {
+  async deliverPrompt(session: DrivenWorkspace, handle: string, text: string, running): Promise<{ messageId?: string }> {
     // A session's handle is its window, which pastes into the window's
     // active pane; a terminal's agent is addressed by its pane id.
     const target = handle.startsWith('%') ? handle : windowTarget(handle)
@@ -342,5 +342,6 @@ export const tuiDriver: AgentDriver = {
       const detail = err.stderr.trim().split('\n').at(-1) ?? ''
       throw new Error(MESSAGE_REFUSAL_DETAILED.has(err.code) && detail !== '' ? `${refusal}: ${detail}` : refusal)
     })
+    return {}
   },
 }

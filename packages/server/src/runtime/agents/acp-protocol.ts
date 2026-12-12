@@ -61,6 +61,22 @@ export const ACP = {
 } as const
 
 /**
+ * The id the server gives each user message it sends (docs/webhooks.md
+ * "Pairing replies"), carried in the `session/prompt` or `session/steer`
+ * request's `_meta`, which ACP requires adapters to tolerate. acpd records
+ * the line verbatim, so the id reaches the record whatever the adapter
+ * makes of it.
+ */
+export function messageMeta(messageId: string): { yaac: { messageId: string } } {
+  return { yaac: { messageId } }
+}
+
+/** The id `messageMeta` put on a request's params, if it carries one. */
+export function messageIdOf(params: unknown): string | undefined {
+  return asString(asRecord(asRecord(asRecord(params)?._meta)?.yaac)?.messageId)
+}
+
+/**
  * The JSON-RPC error code ACP reserves for "Authentication required"
  * (`RequestError.authRequired` in the SDK the adapters are built on): the
  * adapter is up, but its tool is not signed in.
@@ -543,7 +559,7 @@ export class AcpProjection {
   private readonly openPermissions = new Set<string>()
   /** Steered messages awaiting their reply, which says whether the agent
    *  took them (see `closeSteer`). */
-  private readonly openSteers = new Map<string, AcpContent[]>()
+  private readonly openSteers = new Map<string, { content: AcpContent[]; messageId?: string }>()
 
   /** The adapter's last state report (`agentRunningReport`). */
   private agentRunning = false
@@ -649,7 +665,8 @@ export class AcpProjection {
   /** Hold a `_session/steering` request line until its reply. */
   openSteer(requestId: string, params: unknown): void {
     const content = toContentList(asRecord(params)?.prompt)
-    if (content.length > 0) this.openSteers.set(requestId, content)
+    const messageId = messageIdOf(params)
+    if (content.length > 0) this.openSteers.set(requestId, { content, ...(messageId !== undefined ? { messageId } : {}) })
   }
 
   /**
@@ -659,17 +676,17 @@ export class AcpProjection {
    * own line shows it.
    */
   closeSteer(requestId: string, result: unknown): AcpEventInit | undefined {
-    const content = this.openSteers.get(requestId)
-    if (content === undefined) return undefined
+    const steer = this.openSteers.get(requestId)
+    if (steer === undefined) return undefined
     this.openSteers.delete(requestId)
     const outcome = asRecord(result)?.outcome
     // `startedNewTurn` began a turn of its own, so it does end the one
     // before it.
     if (outcome === 'injected') {
       this.steered = true
-      return { type: 'user', content, steered: true }
+      return { type: 'user', ...steer, steered: true }
     }
-    return outcome === 'startedNewTurn' ? { type: 'user', content } : undefined
+    return outcome === 'startedNewTurn' ? { type: 'user', ...steer } : undefined
   }
 
   /** Project one `session/request_permission` request line. */
