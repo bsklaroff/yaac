@@ -31,6 +31,7 @@ describe('buildApp', () => {
     expect(await res.json()).toEqual({
       ok: true,
       buildId: 'abc123',
+      version: null,
       ready: true,
       access: 'local',
       driver: workspaceDriver().kind,
