@@ -1,7 +1,7 @@
 # An in-memory database for pamird's state, in a repository of its own
 
 A proposal, not built, and a follow-up to docs/plans/pamir.md and to
-`pamir-database-thread` as built. It moves what a role's state is (its
+`pamir-database` as built. It moves what a role's state is (its
 tables, their indexes, and the writing of a change into them) out of
 each role's own code and into one crate, in a repository of its own, as
 HashiCorp keeps go-memdb apart from Nomad and Consul. Pamir then writes
@@ -150,7 +150,7 @@ pamird's API to say what its watches are ("Open questions").
 
 - **A role's state is a `memtables` database.** Each kind of record is
   a table, its primary key the kind's key, and its indexes declared
-  where the role's records are, in `pamir-database-records`. A kind's
+  where the role's records are, in `pamir-records`. A kind's
   table name stays its store's table, as each role's `Record` union
   names it.
 - **`apply` goes.** The database thread writes a stored record into the
@@ -250,7 +250,7 @@ without its indexes, on the records plan's first records.
 
 1. **The crate**, with tables, indexes, transactions, savepoints,
    snapshots, and changes, and the tests above, in its own repository.
-2. **`pamir-database-thread` on it.** `Records` gives a schema and a
+2. **`pamir-database` on it.** `Records` gives a schema and a
    `decide` over a transaction, the thread rebuilds the state with
    `put`, takes a savepoint before each change, and stores each commit's
    changes. Its tests' records become a table with an index. Nothing of
