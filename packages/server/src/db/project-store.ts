@@ -1,6 +1,6 @@
 import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import { getDb } from './client'
-import { projectIcons, projectRepos, projects, projectToolDefaults } from './schema'
+import { deletedProjects, projectIcons, projectRepos, projects, projectToolDefaults } from './schema'
 import { listAllProjectRepos, listProjectRepos, type ProjectRepoLink } from './repo-store'
 import { notifyWorkspaceListChanged } from '#lib/notify'
 import { nullsToUndefined } from '#lib/nulls'
@@ -278,6 +278,18 @@ export async function recordProjectCreate(
       : insert.onConflictDoNothing())
   })
   notifyWorkspaceListChanged()
+}
+
+/** Retire a project's id for good (`deletedProjects`). */
+export async function retireProjectId(projectId: string): Promise<void> {
+  const db = await getDb()
+  await db.insert(deletedProjects).values({ id: projectId }).onConflictDoNothing()
+}
+
+export async function isProjectIdRetired(projectId: string): Promise<boolean> {
+  const db = await getDb()
+  return (await db.select({ id: deletedProjects.id }).from(deletedProjects)
+    .where(eq(deletedProjects.id, projectId))).length > 0
 }
 
 export async function deleteProjectRow(projectId: string): Promise<void> {

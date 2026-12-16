@@ -56,6 +56,10 @@ import { personOnly, type IdentityEnv } from '#api/http/web-auth'
  * silent failed delete would leave the proxy injecting the old value. The
  * next server start fixes it.
  */
+/** An id a client names for a new project, in the lowercase form the database
+ *  stores, so every path and comparison built from it agrees. */
+const projectIdBody = z.uuid().transform((s) => s.toLowerCase()).optional()
+
 async function syncRunningWorkspaces(projectId: string, applied: string): Promise<void> {
   try {
     await pushProjectSecrets(projectId)
@@ -119,7 +123,7 @@ export const projectApp = new Hono<IdentityEnv>()
         }),
         z.object({ repoId: z.uuid() }),
       ]),
-      z.object({ projectId: z.uuid().optional() }),
+      z.object({ projectId: projectIdBody }),
     )),
     async (c) => {
       const { projectId, ...body } = c.req.valid('json')
@@ -142,7 +146,7 @@ export const projectApp = new Hono<IdentityEnv>()
   .post(
     '/create',
     personOnly,
-    zv('json', z.object({ name: z.string().min(1).max(200), projectId: z.uuid().optional() })),
+    zv('json', z.object({ name: z.string().min(1).max(200), projectId: projectIdBody })),
     async (c) => {
       const { name, projectId } = c.req.valid('json')
       return c.json(await createHostedProject(name, personId(c.get('principal')), projectId))
