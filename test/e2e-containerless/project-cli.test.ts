@@ -150,7 +150,12 @@ describe('yaac project (real CLI + real server)', () => {
     expect(dup.exitCode).not.toBe(0)
     expect(dup.stderr).toContain('already exists')
 
-    // Uppercase names the same project, printed in lowercase.
+    // Uppercase names the same project: the duplicate check sees it.
+    const dupUpper = await runYaac(testEnv.env, 'project', 'create', 'Other Name', '--id', id.toUpperCase())
+    expect(dupUpper.exitCode).not.toBe(0)
+    expect(dupUpper.stderr).toContain('already exists')
+
+    // A new uppercase id is stored and printed in lowercase.
     const upper = '3F2B8C1E-5D4A-4E7B-9A60-1C2D3E4F5A7C'
     const shouty = await runYaac(testEnv.env, 'project', 'create', 'Shouty Id', '--id', upper)
     expect(shouty.exitCode).toBe(0)

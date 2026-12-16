@@ -49,6 +49,10 @@ import { authorizeProject, personId } from '#domain/access'
 import { requireDriverFeature } from '#api/http/driver-features'
 import { personOnly, type IdentityEnv } from '#api/http/web-auth'
 
+/** An id a client names for a new project, in the lowercase form the database
+ *  stores, so every path and comparison built from it agrees. */
+const projectIdBody = z.uuid().transform((s) => s.toLowerCase()).optional()
+
 /**
  * Send a project's changed secrets to running workspaces, which resolve
  * injections per request and so pick up edits without a restart. The row is
@@ -56,10 +60,6 @@ import { personOnly, type IdentityEnv } from '#api/http/web-auth'
  * silent failed delete would leave the proxy injecting the old value. The
  * next server start fixes it.
  */
-/** An id a client names for a new project, in the lowercase form the database
- *  stores, so every path and comparison built from it agrees. */
-const projectIdBody = z.uuid().transform((s) => s.toLowerCase()).optional()
-
 async function syncRunningWorkspaces(projectId: string, applied: string): Promise<void> {
   try {
     await pushProjectSecrets(projectId)

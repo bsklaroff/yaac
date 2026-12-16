@@ -22,7 +22,7 @@ import { addProject, createHostedProject, dismissProjectAdd, listProjectAdds, re
 import { systemPrincipal } from '#domain/access'
 import { resolveRepoCredential } from '#domain/repos'
 import { addHttpsCredential, generateSshCredential } from '#domain/auth'
-import { BUILT_IN_USER_ID, closeDb, getProjectRow, listProjectRows, listRepos, recordProject, setToolCredential, type RepoRow } from '#db'
+import { BUILT_IN_USER_ID, closeDb, getProjectRow, listProjectRows, listRepos, recordProject, retireProjectId, setToolCredential, type RepoRow } from '#db'
 import {
   claudeDir,
   getProjectsDir,
@@ -149,6 +149,13 @@ describe('addProject', () => {
       .rejects.toMatchObject({ code: 'CONFLICT' })
     expect((await addProject({ remoteUrl: url, credentialId: token }, BUILT_IN_USER_ID)).project.id).not.toBe(STAGED)
     expect(await listRepos()).toHaveLength(1)
+
+    // A removed project's id stays taken.
+    const RETIRED = crypto.randomUUID()
+    await retireProjectId(RETIRED)
+    await expect(addProject({ remoteUrl: 'https://github.com/acme/other.git', credentialId: token }, BUILT_IN_USER_ID, RETIRED))
+      .rejects.toMatchObject({ code: 'CONFLICT' })
+    await expect(createHostedProject('retired', BUILT_IN_USER_ID, RETIRED)).rejects.toMatchObject({ code: 'CONFLICT' })
   })
 
   it('clones an SCP-style remote with an ssh key, trusting the host key it fetched', async () => {

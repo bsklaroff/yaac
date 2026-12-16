@@ -42,7 +42,7 @@ export async function removeProject(principal: Actor, projectId: string): Promis
 async function deleteProject(projectId: string): Promise<void> {
   // First, so the id cannot be claimed again while this removal is under way.
   await retireProjectId(projectId)
-  // First, so the sites step neither replaces a release the purge stops nor
+  // Before the purge, so the sites step neither replaces a release the purge stops nor
   // advances a deploy into the project (docs/public-sites.md).
   await deleteProjectSiteRows(projectId)
   // Before the purge, since a running build reads the project's files.
