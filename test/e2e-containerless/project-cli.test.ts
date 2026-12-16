@@ -138,12 +138,21 @@ describe('yaac project (real CLI + real server)', () => {
 
     const list = await runYaac(testEnv.env, 'project', 'list')
     expect(list.stdout).toMatch(/hosted-demo\s+\S+\s+0\s+\(hosted by yaac\)/)
+
+    // --id names the project's uuid.
+    const id = '3f2b8c1e-5d4a-4e7b-9a60-1c2d3e4f5a6b'
+    const fixed = await runYaac(testEnv.env, 'project', 'create', 'Fixed Id', '--id', id)
+    expect(fixed.exitCode).toBe(0)
+    expect(fixed.stdout).toContain(`(${id})`)
   })
 
   it('project create refuses an unusable name, and project clone a project yaac does not host', async () => {
     const bad = await runYaac(testEnv.env, 'project', 'create', '!!!')
     expect(bad.exitCode).not.toBe(0)
     expect(bad.stderr).toContain('not a usable project name')
+
+    const badId = await runYaac(testEnv.env, 'project', 'create', 'Fixed Id', '--id', 'nope')
+    expect(badId.exitCode).not.toBe(0)
 
     const notHosted = await runYaac(testEnv.env, 'project', 'clone', 'repo-alpha', path.join(testEnv.scratchDir, 'nope'))
     expect(notHosted.exitCode).not.toBe(0)

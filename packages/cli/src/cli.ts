@@ -423,6 +423,7 @@ project
   .command('create')
   .description('Create a project with one empty repo whose git remote yaac hosts')
   .argument('<name>', 'Project name')
+  .option('--id <uuid>', 'Give the project this id (a uuid) instead of a generated one')
   .action(projectCreate)
 
 project

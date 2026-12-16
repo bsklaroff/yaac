@@ -2,9 +2,10 @@ import { api } from '#commands/api'
 import { resolveServerTarget } from '@yaac/shared/server-api'
 import { hostedCloneUrl } from '@yaac/shared/hosted-git'
 
-/** Create a project with one empty repo whose git remote the server hosts. */
-export async function projectCreate(name: string): Promise<void> {
-  const project = await api.project.create.$post({ json: { name } })
+/** Create a project with one empty repo whose git remote the server hosts;
+ *  `--id` names the project's uuid instead of letting the server pick one. */
+export async function projectCreate(name: string, opts: { id?: string }): Promise<void> {
+  const project = await api.project.create.$post({ json: { name, projectId: opts.id } })
   const [{ baseUrl }, all] = await Promise.all([resolveServerTarget(), api.project.list.$get()])
   // A name its owner already has names no one project to the CLI.
   const created = all.find((p) => p.id === project.id)
