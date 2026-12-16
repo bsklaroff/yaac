@@ -49,6 +49,10 @@ import { authorizeProject, personId } from '#domain/access'
 import { requireDriverFeature } from '#api/http/driver-features'
 import { personOnly, type IdentityEnv } from '#api/http/web-auth'
 
+/** An id a client names for a new project, in the lowercase form the database
+ *  stores, so every path and comparison built from it agrees. */
+const projectIdBody = z.uuid().transform((s) => s.toLowerCase()).optional()
+
 /**
  * Send a project's changed secrets to running workspaces, which resolve
  * injections per request and so pick up edits without a restart. The row is
@@ -119,7 +123,7 @@ export const projectApp = new Hono<IdentityEnv>()
         }),
         z.object({ repoId: z.uuid() }),
       ]),
-      z.object({ projectId: z.uuid().optional() }),
+      z.object({ projectId: projectIdBody }),
     )),
     async (c) => {
       const { projectId, ...body } = c.req.valid('json')
@@ -142,7 +146,7 @@ export const projectApp = new Hono<IdentityEnv>()
   .post(
     '/create',
     personOnly,
-    zv('json', z.object({ name: z.string().min(1).max(200), projectId: z.uuid().optional() })),
+    zv('json', z.object({ name: z.string().min(1).max(200), projectId: projectIdBody })),
     async (c) => {
       const { name, projectId } = c.req.valid('json')
       return c.json(await createHostedProject(name, personId(c.get('principal')), projectId))

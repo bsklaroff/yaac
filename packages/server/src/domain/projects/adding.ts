@@ -6,7 +6,7 @@
  * owner dismisses it or adds the same project again.
  */
 import { notifyWorkspaceListChanged } from '#lib/notify'
-import { getProjectRow } from '#db'
+import { getProjectRow, isProjectIdRetired } from '#db'
 import { personId, type Actor } from '#domain/access'
 import { ServerError } from '@yaac/shared/errors'
 import type { GitProgress, ProjectAddEntry } from '@yaac/shared/types'
@@ -58,8 +58,8 @@ function drop(id: string): void {
  * replaces it, and failure rethrows. A failure stays listed, for its owner
  * to dismiss, only when the caller chose the id (`keepFailure`): that
  * caller follows the add in the snapshot, while one that did not already
- * has the error from its own request. An id that is already a project is
- * refused too.
+ * has the error from its own request. An id that is, or once was, a project
+ * is refused too.
  */
 export async function trackProjectAdd<T>(
   entry: Omit<ProjectAddEntry, 'progress' | 'error' | 'errorCode'>,
@@ -68,7 +68,7 @@ export async function trackProjectAdd<T>(
 ): Promise<T> {
   const live: ProjectAddEntry = { ...entry }
   claim(live)
-  if (await getProjectRow(entry.id)) {
+  if (await getProjectRow(entry.id) || await isProjectIdRetired(entry.id)) {
     drop(entry.id)
     throw new ServerError('CONFLICT', `project ${entry.id} already exists`)
   }

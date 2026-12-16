@@ -138,12 +138,39 @@ describe('yaac project (real CLI + real server)', () => {
 
     const list = await runYaac(testEnv.env, 'project', 'list')
     expect(list.stdout).toMatch(/hosted-demo\s+\S+\s+0\s+\(hosted by yaac\)/)
+
+    // --id names the project's uuid.
+    const id = '3f2b8c1e-5d4a-4e7b-9a60-1c2d3e4f5a6b'
+    const fixed = await runYaac(testEnv.env, 'project', 'create', 'Fixed Id', '--id', id)
+    expect(fixed.exitCode).toBe(0)
+    expect(fixed.stdout).toContain(`(${id})`)
+
+    // An id in use is refused.
+    const dup = await runYaac(testEnv.env, 'project', 'create', 'Other Name', '--id', id)
+    expect(dup.exitCode).not.toBe(0)
+    expect(dup.stderr).toContain('already exists')
+
+    // Uppercase names the same project: the duplicate check sees it.
+    const dupUpper = await runYaac(testEnv.env, 'project', 'create', 'Other Name', '--id', id.toUpperCase())
+    expect(dupUpper.exitCode).not.toBe(0)
+    expect(dupUpper.stderr).toContain('already exists')
+
+    // A new uppercase id is stored and printed in lowercase.
+    const upper = '3F2B8C1E-5D4A-4E7B-9A60-1C2D3E4F5A7C'
+    const shouty = await runYaac(testEnv.env, 'project', 'create', 'Shouty Id', '--id', upper)
+    expect(shouty.exitCode).toBe(0)
+    expect(shouty.stdout).toContain(`(${upper.toLowerCase()})`)
+    expect(shouty.stdout).toContain('yaac project clone shouty-id')
   })
 
   it('project create refuses an unusable name, and project clone a project yaac does not host', async () => {
     const bad = await runYaac(testEnv.env, 'project', 'create', '!!!')
     expect(bad.exitCode).not.toBe(0)
     expect(bad.stderr).toContain('not a usable project name')
+
+    const badId = await runYaac(testEnv.env, 'project', 'create', 'Fixed Id', '--id', 'nope')
+    expect(badId.exitCode).not.toBe(0)
+    expect(badId.stderr).toContain('projectId: Invalid UUID')
 
     const notHosted = await runYaac(testEnv.env, 'project', 'clone', 'repo-alpha', path.join(testEnv.scratchDir, 'nope'))
     expect(notHosted.exitCode).not.toBe(0)

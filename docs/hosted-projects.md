@@ -11,6 +11,13 @@ hosted remote as just another remote. Hosted is a property of the repo
 (`repos.hosted`), so one project can link hosted and external repos side by
 side (docs/project-repos.md).
 
+A project made with a chosen id (`--id`, or any client that names one) is
+listed in the snapshot's project adds while it is created, and a failed
+create stays there as a card its owner dismisses in the webapp or clears by
+retrying. The id must be one no project has ever had: a removed project's id
+is retired (`deleted_projects`), so a new project never inherits what a
+removal leaves behind.
+
 ## The bare repository
 
 A hosted repo's remote is a bare repository at

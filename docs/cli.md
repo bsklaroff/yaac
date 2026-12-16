@@ -120,6 +120,8 @@ yaac project
     --repo-id <id>              Around one of your repos instead of a remote
   create <name>                 Create a project with one empty repo whose git
                                 remote yaac hosts (docs/hosted-projects.md)
+    --id <uuid>                 Use this id for the project; one no project has
+                                ever had
   clone <project> [dir]         Clone a project's hosted repo to this machine
     --repo <dir>                Which repo, in a project with several
   move <project> [remote-url] [credential]

@@ -15,7 +15,7 @@ import { closeDb } from '#db/client'
 import { hostedRepoDir, nodeLocalProjectPath, projectDir, repoDir } from '@yaac/shared/project-paths'
 import { getProjectsDir } from '@yaac/shared/paths'
 import { DEMO_PROJECT_ID, recordTestProject } from '@yaac/test-utils/project-fixture'
-import { BUILT_IN_USER_ID } from '#db'
+import { BUILT_IN_USER_ID, isProjectIdRetired } from '#db'
 import { removeAsRoot } from '#drivers/k8s/workspaces'
 import { appliedRootPods, podsRunAsRoot } from '#test/support/root-pods'
 
@@ -109,6 +109,9 @@ describe('removeProject', () => {
     // reaper.
     expect(await listProjectEnvVars(DEMO_PROJECT_ID)).toEqual([])
     expect((await listProjectEnvVars(KEEPER)).map((v) => v.name)).toEqual(['THEIRS'])
+    // A removed id is retired, so no new project can claim it.
+    expect(await isProjectIdRetired(DEMO_PROJECT_ID)).toBe(true)
+    expect(await isProjectIdRetired(KEEPER)).toBe(false)
   })
 
   // Best effort: an unreachable runtime must not keep the directories

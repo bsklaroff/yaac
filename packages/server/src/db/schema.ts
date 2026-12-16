@@ -128,7 +128,7 @@ export const shortcutOverrides = snakeCase.table('shortcut_overrides', {
 
 /**
  * Every project yaac has cloned, keyed by an immutable id that is never
- * reused. The id names the project everywhere: its rows, its data dir, and
+ * reused (`deletedProjects`). The id names the project everywhere: its rows, its data dir, and
  * its objects on the substrate, so a project removed and added again can't
  * inherit an old one's leftovers. The clone, config and tool homes live on
  * the substrate; these rows let the server list projects and 404 unknown
@@ -650,6 +650,17 @@ export const sites = snakeCase.table('sites', {
   requestedAt: timestamp({ withTimezone: true }),
   requestedBy: text(),
 }, (t) => [uniqueIndex().on(t.projectId, t.name)])
+
+/**
+ * Ids of projects that were removed, kept forever so an id is never taken
+ * twice: a client may name a new project's id, and one that reused a retired
+ * id would inherit what a removal leaves behind (node-local caches, queued
+ * webhook deliveries). Written first thing in a project's removal.
+ */
+export const deletedProjects = snakeCase.table('deleted_projects', {
+  id: uuid().primaryKey(),
+  deletedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+})
 
 /**
  * Volumes deleted whose storage may still exist, written in the same
