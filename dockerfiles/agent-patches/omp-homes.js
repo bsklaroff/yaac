@@ -16,17 +16,16 @@
  * its logs under its agent dir, the one place its acp server looks for a
  * conversation to load. Outside a workspace it changes nothing.
  *
- * The binary embeds its native add-on (about 140 MB per CPU variant) and
- * unpacks it into `PI_NATIVES_DIR` (default `~/.omp/natives`, the project's
- * shared omp home in a pod) when it first needs it, which takes seconds.
- * The wrapper points that variable at `natives/` beside the binary, and
- * this script fills it with each variant the build embeds. A pod runs at
- * another uid than the build, and omp then cannot unpack into the image's
- * dir (it sets the dir's times, which only the owner may), so an x64 node
- * whose CPU picks the other variant needs that one already there
- * (docs/arbitrary-uid-images.md). omp also downloads uncommon tree-sitter
- * grammars into `natives/grammars` on demand, which is why the dir stays
- * group-writable.
+ * The binary embeds its native add-on (about 170 MB) and unpacks it into
+ * `PI_NATIVES_DIR` (default `~/.omp/natives`, the project's shared omp home
+ * in a pod) at the start of most commands, which takes seconds the first
+ * time. The wrapper points that variable at `natives/` beside the binary,
+ * and this script unpacks the add-on there. A pod runs at another uid than
+ * the build, and omp then cannot unpack into the image's dir (it sets the
+ * dir's times, which only the owner may), so the add-on must already be
+ * there (docs/arbitrary-uid-images.md). omp also downloads uncommon
+ * tree-sitter grammars into `natives/grammars` on demand, which is why the
+ * dir stays group-writable.
  *
  * Whatever runs `omp` from PATH gets the wrapper: yaac's launches, acpd, a
  * terminal, and omp's own subprocesses and subagents, which inherit what it
@@ -41,6 +40,7 @@
 
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -62,36 +62,26 @@ exec "$omp/omp" "$@"
  * Write the wrapper over `<prefix>/bin/omp` for the binary at
  * `<prefix>/lib/omp/omp`, and unpack the add-on through it. Everything is
  * group-writable like the rest of the image (docs/arbitrary-uid-images.md).
- * `--help` is the cheapest command that loads the add-on; `--version` does
- * not. `PI_NATIVE_VARIANT` picks the x64 variant and means nothing on arm64.
- * omp unpacks a variant before loading it, so a forced run that cannot
- * load it (the modern one without AVX2) still unpacks it; the last run,
- * with the variant this CPU picks, must succeed. On x64 the baseline
- * variant must then be there: every x64 CPU loads it, and omp falls back
- * to it. Only the linux glibc build also embeds a modern one.
+ * `config list` is a cheap command that loads the add-on (`--help` and
+ * `--version` do not); it runs under a scratch HOME, since omp writes logs
+ * and caches there.
  */
 export function installOmpWrapper(binary) {
   const bin = path.join(path.dirname(binary), '..', '..', 'bin', 'omp')
   fs.mkdirSync(path.dirname(bin), { recursive: true })
   fs.rmSync(bin, { force: true })
   fs.writeFileSync(bin, OMP_WRAPPER, { mode: 0o775 })
-  const { PI_NATIVE_VARIANT: _, ...env } = process.env
-  for (const variant of ['modern', 'baseline']) {
-    try {
-      execFileSync(bin, ['--help'], { env: { ...env, PI_NATIVE_VARIANT: variant }, stdio: 'ignore' })
-    } catch {
-      // Checked below.
-    }
-  }
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'yaac-omp-home-'))
   try {
-    execFileSync(bin, ['--help'], { env, stdio: ['ignore', 'ignore', 'pipe'] })
+    execFileSync(bin, ['config', 'list'], { env: { ...process.env, HOME: home }, stdio: ['ignore', 'ignore', 'pipe'] })
   } catch (err) {
-    throw new Error(`omp --help failed: ${String(err.stderr ?? '').trim() || err.message}`)
+    throw new Error(`omp config list failed: ${String(err.stderr ?? '').trim() || err.message}`)
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
   }
   const natives = path.join(path.dirname(binary), 'natives')
   const files = fs.existsSync(natives) ? fs.readdirSync(natives, { recursive: true, encoding: 'utf8' }) : []
-  const suffix = process.arch === 'x64' ? '-baseline.node' : '.node'
-  if (!files.some((f) => f.endsWith(suffix))) throw new Error(`omp unpacked no *${suffix} native add-on into ${natives}`)
+  if (!files.some((f) => f.endsWith('.node'))) throw new Error(`omp unpacked no native add-on into ${natives}`)
   for (const file of ['', ...files].map((f) => path.join(natives, f))) {
     fs.chmodSync(file, fs.statSync(file).mode | 0o020)
   }

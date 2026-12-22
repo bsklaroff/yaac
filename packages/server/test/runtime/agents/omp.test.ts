@@ -22,7 +22,7 @@ describe('ensureOmpSettings', () => {
   const home = () => openRoot(dir, 'no-links')
   const read = async (rel: string): Promise<unknown> => parse(await fs.readFile(path.join(dir, 'agent', rel), 'utf8'))
 
-  it('writes the overlay its launches load, beside the user\'s own settings, and rewrites nothing unchanged', async () => {
+  it('writes the overlay its launches load and the reviewed marker, beside the user\'s own settings, and rewrites nothing unchanged', async () => {
     await fs.mkdir(path.join(dir, 'agent'))
     await fs.writeFile(path.join(dir, 'agent', 'config.yml'), 'theme: dark\n')
 
@@ -36,7 +36,9 @@ describe('ensureOmpSettings', () => {
       marketplace: { autoUpdate: 'off' },
       dev: { autoqa: false },
     })
-    expect((await fs.readdir(path.join(dir, 'agent'))).sort()).toEqual(['config.yml', 'yaac.yml'])
+    // omp's marker for its one-time foreign-config offer, a dialog that
+    // would swallow a TUI's pasted prompt.
+    expect((await fs.readdir(path.join(dir, 'agent'))).sort()).toEqual(['config.yml', 'foreign-config-reviewed', 'yaac.yml'])
     expect(await fs.readFile(path.join(dir, 'agent', 'config.yml'), 'utf8')).toBe('theme: dark\n')
 
     const stat = () => fs.stat(path.join(dir, 'agent', 'yaac.yml')).then((s) => s.mtimeMs)
@@ -52,7 +54,7 @@ describe('ompTranscriptAsAcp', () => {
   const hash = (c: string): string => c.repeat(64)
   const message = (id: string, parentId: string | null, m: unknown): string =>
     JSON.stringify({ type: 'message', id, parentId, message: m })
-  // A log as omp 19.0.1 writes one: its title slot, then pi's entries, with
+  // A log as omp 19.8.6 writes one: its title slot, then pi's entries, with
   // each image's bytes in the agent dir's blob store.
   const log = [
     JSON.stringify({ type: 'title', v: 1, title: 'Look', pad: '   ' }),

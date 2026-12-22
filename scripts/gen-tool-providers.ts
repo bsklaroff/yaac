@@ -21,8 +21,8 @@
  *     (`pi-catalog`, `pi-ai`), which ship TypeScript that only bun runs, so
  *     they are read by a bun child (`OMP_REGISTRY_SCRIPT`): provider entries
  *     (env vars, default model), bundled models (host, name, efforts).
- *   - effort levels: each tool's own catalog. claude's model table is read
- *     from its binary, codex's from `codex debug models --bundled`, pi's from
+ *   - effort levels: each tool's own catalog. claude's are asked of the
+ *     pinned CLI itself, codex's from `codex debug models --bundled`, pi's from
  *     pi-ai, omp's from its catalog, and opencode's variants from a private `opencode serve`. The
  *     claude catalog also drops models the pinned claude does not know.
  *
@@ -36,14 +36,17 @@
  * image does not ship (`ompPackageRoot`). Each must be the `AGENT_CLIS`
  * version; a mismatch stops the run. Run it when
  * bumping any of them; it is not part of `pnpm build`. A source whose
- * output can't be trusted (claude's table changed layout, an empty codex
+ * output can't be trusted (claude names no model it knows, an empty codex
  * catalog) stops the run without writing.
  */
-import { execFileSync, spawn } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
+import http from 'node:http'
+import type { AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { query, type ModelInfo } from '@anthropic-ai/claude-agent-sdk'
 import { FALLBACK_MODELS } from '@yaac/shared/tool-providers'
 import { AGENT_CLIS } from '@yaac/shared/types'
 
@@ -506,76 +509,162 @@ function requirePinned(tool: keyof typeof AGENT_CLIS, reported: string): void {
 }
 
 const CLAUDE_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max']
-/** Every capability word in claude's table that mentions effort. A new one
- *  may change what the levels are, so it stops the run. */
-const CLAUDE_EFFORT_CAPABILITIES = new Set([
-  'effort', 'xhigh_effort', 'max_effort', 'per_turn_effort', 'thinking_disabled_effort_cap',
-])
+
+/** How long one start of the pinned claude may take to answer. */
+const CLAUDE_PROBE_TIMEOUT_MS = 60_000
+
+/** A Messages request the stand-in API received: its model and effort. */
+interface ClaudeRequest {
+  model: string | undefined
+  effort: string | undefined
+}
 
 /**
- * Claude Code's built-in model table, read from the pinned binary: each
- * model's levels (from its `effort`, `xhigh_effort` and `max_effort`
- * capabilities) and its `default_effort`. No public source has Claude
- * Code's own defaults (docs/effort-levels.md). An entry without a
- * `default_effort` runs at `high`, claude's own fallback. A model with no
- * `effort` capability is in the table with no levels.
+ * Runs `use` with a local stand-in for the Anthropic API and the env that
+ * points the pinned claude at it: a scratch config dir and a placeholder key,
+ * so no login, setting or server-side flag of this machine moves a value. The
+ * stand-in refuses every request, so no turn runs. `sent` holds each Messages
+ * request's model and effort, in order, for the caller to clear between
+ * probes. `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` keeps claude off every
+ * other host (feature flags, telemetry, the update check), since
+ * `ANTHROPIC_BASE_URL` redirects only the Messages calls. The config dir is
+ * also removed on exit, since `fail` exits without unwinding.
  */
-function scanClaudeModelTable(): Map<string, ModelEfforts | undefined> {
+async function withClaudeStandIn<T>(
+  use: (env: NodeJS.ProcessEnv, sent: ClaudeRequest[]) => Promise<T>,
+): Promise<T> {
+  const sent: ClaudeRequest[] = []
+  const server = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (chunk: Buffer) => { body += chunk.toString() })
+    req.on('end', () => {
+      if (req.url?.startsWith('/v1/messages') && body) {
+        const request = JSON.parse(body) as { model?: string; output_config?: { effort?: string } }
+        sent.push({ model: request.model, effort: request.output_config?.effort })
+      }
+      res.writeHead(400, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'gen-tool-providers stand-in' } }))
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address() as AddressInfo
+  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yaac-gen-claude-'))
+  const removeConfigDir = (): void => fs.rmSync(configDir, { recursive: true, force: true })
+  process.once('exit', removeConfigDir)
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ANTHROPIC|CLAUDE)_/.test(k)))
+  try {
+    return await use({
+      ...env,
+      CLAUDE_CONFIG_DIR: configDir,
+      ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`,
+      ANTHROPIC_API_KEY: 'sk-ant-gen-tool-providers',
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+      NO_PROXY: '127.0.0.1',
+      no_proxy: '127.0.0.1',
+    }, sent)
+  } finally {
+    server.close()
+    process.off('exit', removeConfigDir)
+    removeConfigDir()
+  }
+}
+
+/**
+ * The model rows the pinned claude answers `initialize` with, `ids` given as
+ * `modelPicker` options (as claude-agent-acp's known-models probe does). A
+ * model it knows gets a row named for its catalog entry, an unknown one a row
+ * named by its id, and a retired one none. A model a built-in row resolves
+ * to (`opus` → the current opus) gets no picker row of its own.
+ */
+async function claudeModelRows(bin: string, env: NodeJS.ProcessEnv, ids: string[]): Promise<ModelInfo[]> {
+  async function* idle(): AsyncGenerator<never> {
+    await new Promise(() => {})
+  }
+  const q = query({
+    prompt: idle(),
+    options: {
+      pathToClaudeCodeExecutable: bin,
+      env,
+      persistSession: false,
+      settingSources: [],
+      settingsDelivery: 'initialize',
+      mcpServersDelivery: 'initialize',
+      settings: { modelPicker: { options: ids.map((model) => ({ model })) } },
+    },
+  })
+  let timer: NodeJS.Timeout | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('timed out')), CLAUDE_PROBE_TIMEOUT_MS)
+  })
+  try {
+    return (await Promise.race([q.initializationResult(), timeout])).models
+  } catch (err) {
+    fail(`the pinned claude did not answer initialize: ${err instanceof Error ? err.message : String(err)}`)
+  } finally {
+    clearTimeout(timer)
+    q.close()
+  }
+}
+
+/**
+ * Claude Code's own levels and default for each of `ids` it knows, asked of
+ * the pinned CLI against a stand-in API (`withClaudeStandIn`). The levels are
+ * its `initialize` rows' (`claudeModelRows`); the default is the effort
+ * `claude -p --model <id>` sends. No public source has Claude Code's
+ * defaults (docs/effort-levels.md). A known model without effort support
+ * maps to `undefined`; a model it does not know is absent.
+ */
+async function probeClaudeModels(ids: string[]): Promise<Map<string, ModelEfforts | undefined>> {
   const which = execFileSync('sh', ['-c', 'command -v claude'], { encoding: 'utf8' }).trim()
   if (!which) fail('claude is not on PATH')
   requirePinned('claude', execFileSync('claude', ['--version'], { encoding: 'utf8' }))
   const bin = fs.realpathSync(which)
-  const text = fs.readFileSync(bin, 'latin1')
-  const where = `in ${bin}`
-  const entry = /provider_ids:\{first_party:"(claude-[a-z0-9.-]+)"([^]{0,800}?)capabilities:\[([^\]]*)\](?:,default_effort:"([a-z]+)")?/g
-  const table = new Map<string, ModelEfforts | undefined>()
-  for (const m of text.matchAll(entry)) {
-    const [, id, gap, capList, declared] = m
-    if (gap.includes('provider_ids:')) fail(`claude model ${id} has no capability list ${where}`)
-    // The default is read only right after the capabilities, so an entry
-    // that names one elsewhere would silently fall back to `high`.
-    const next = text.indexOf('provider_ids:{first_party:', m.index + 1)
-    const entryText = text.slice(m.index, next < 0 ? undefined : next)
-    if (declared === undefined && entryText.includes('default_effort:')) {
-      fail(`claude model ${id} names a default_effort where the parser does not read it ${where}`)
+  return withClaudeStandIn(async (env, sent) => {
+    const rows = await claudeModelRows(bin, env, ids)
+    const known = new Map<string, ModelInfo>()
+    for (const row of rows) {
+      if (row.value !== 'default' && row.resolvedModel && !known.has(row.resolvedModel)) known.set(row.resolvedModel, row)
     }
-    const caps = capList.replaceAll('"', '').split(',')
-    const unknown = caps.filter((c) => c.includes('effort') && !CLAUDE_EFFORT_CAPABILITIES.has(c))
-    if (unknown.length) fail(`claude model ${id} has unknown effort capabilities ${unknown.join(', ')} ${where}`)
-    const levels = caps.includes('effort')
-      ? CLAUDE_LEVELS.filter((l) => !['xhigh', 'max'].includes(l) || caps.includes(`${l}_effort`))
-      : []
-    const fallback = levels.length ? 'high' : undefined
-    const def = declared ?? fallback
-    if (def !== undefined && !levels.includes(def)) {
-      fail(`claude model ${id} defaults to "${def}", outside its levels [${levels.join(', ')}] ${where}`)
+    for (const row of rows) {
+      if (ids.includes(row.value) && row.displayName !== row.value) known.set(row.value, row)
     }
-    table.set(id, def !== undefined ? { levels, default: def } : undefined)
-  }
-  const declaredEntries = text.split('provider_ids:{first_party:').length - 1
-  if (table.size === 0) fail(`found no model-config entries ${where}; its layout changed`)
-  if (table.size !== declaredEntries) {
-    fail(`parsed ${table.size} of ${declaredEntries} model-config entries ${where}; its layout changed`)
-  }
-  console.log(`  claude model table: ${table.size} entries`)
-  return table
+    if (known.size === 0) fail('the pinned claude named no model it knows; its initialize answer changed')
+    const table = new Map<string, ModelEfforts | undefined>()
+    for (const id of ids.filter((i) => known.has(i))) {
+      const row = known.get(id)!
+      const levels: string[] = row.supportsEffort ? (row.supportedEffortLevels ?? []) : []
+      const unknown = levels.filter((l) => !CLAUDE_LEVELS.includes(l))
+      if (unknown.length) fail(`claude model ${id} has unknown effort levels ${unknown.join(', ')}`)
+      if (!levels.length) { table.set(id, undefined); continue }
+      sent.length = 0
+      await new Promise<void>((resolve) => {
+        execFile(bin, ['-p', '--model', id, 'hi'], { env, timeout: CLAUDE_PROBE_TIMEOUT_MS }, () => resolve())
+      })
+      const model = row.resolvedModel ?? id
+      if (sent.length === 0) fail(`claude sent no request for ${id} to the stand-in API`)
+      const others = [...new Set(sent.map((r) => r.model).filter((m) => m !== model))]
+      if (others.length) fail(`probing ${id}, claude also sent requests for ${others.join(', ')}; its default is ambiguous`)
+      // A request without an effort runs at the API's default, `high`.
+      const def = sent[0].effort ?? 'high'
+      if (!levels.includes(def)) fail(`claude model ${id} defaults to "${def}", outside its levels [${levels.join(', ')}]`)
+      table.set(id, { levels, default: def })
+    }
+    console.log(`  claude models: ${table.size} known`)
+    return table
+  })
 }
 
 /**
  * The claude catalog: models.dev's anthropic list, minus models the pinned
- * claude has no table entry for (newer than it), with their efforts. A
- * table id may carry the `-YYYYMMDD` snapshot suffix the catalog drops.
+ * claude does not know (newer than it, or retired), with their efforts.
  */
-function buildClaudeCatalog(anthropic: string[]): { models: string[]; efforts: Record<string, ModelEfforts> } {
-  const table = scanClaudeModelTable()
-  const byAlias = new Map([...table].map(([id, e]) => [id.replace(/-\d{8}$/, ''), e]))
-  const models: string[] = []
-  const dropped: string[] = []
+async function buildClaudeCatalog(anthropic: string[]): Promise<{ models: string[]; efforts: Record<string, ModelEfforts> }> {
+  const table = await probeClaudeModels(anthropic)
+  const models = anthropic.filter((id) => table.has(id))
+  const dropped = anthropic.filter((id) => !table.has(id))
   const efforts: Record<string, ModelEfforts> = {}
-  for (const id of anthropic) {
-    if (!table.has(id) && !byAlias.has(id)) { dropped.push(id); continue }
-    models.push(id)
-    const e = table.has(id) ? table.get(id) : byAlias.get(id)
+  for (const id of models) {
+    const e = table.get(id)
     if (e) efforts[id] = e
   }
   if (dropped.length) console.log(`    claude catalog drops (unknown to the pinned claude): ${dropped.join(', ')}`)
@@ -746,7 +835,7 @@ async function buildEffortTables(
   piModels: ModelsCatalog,
   ompModels: ModelsCatalog,
 ): Promise<EffortTables> {
-  const claude = buildClaudeCatalog(catalog.ids.anthropic ?? [])
+  const claude = await buildClaudeCatalog(catalog.ids.anthropic ?? [])
   const codex = buildCodexEfforts(db, catalog.ids.openai ?? [])
   const pi = await buildPiEfforts()
   const opencodeEfforts = await buildOpencodeEfforts(db, opencode.map((r) => r.id))
@@ -922,7 +1011,7 @@ ${modelNamesMap('OMP_MODEL_NAMES', ompModels.names)}
 
 // ── Effort levels: each tool's own per-model levels and default ─────────
 // docs/effort-levels.md. CLAUDE_MODELS is the claude catalog: models.dev's
-// anthropic list, minus models the pinned claude's model table lacks. EFFORTS
+// anthropic list, minus models the pinned claude does not know. EFFORTS
 // is keyed like the catalogs (bare ids for claude and codex, provider/model
 // for opencode, pi and omp); a model with no entry has no effort setting.
 

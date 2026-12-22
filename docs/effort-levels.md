@@ -37,17 +37,24 @@ model without an entry has no effort setting: it launches with none and the
 new-workspace pane's settings pill offers no effort levels. Each tool's own catalog is the source, since models.dev
 lists what a vendor's API accepts, which is not what each CLI offers:
 
-- **claude**: the model table built into the pinned binary. No public source
-  has Claude Code's own levels or defaults: the Models API reports per-level
-  support but no default, the effort docs give the API's defaults (which
-  Claude Code overrides, e.g. `xhigh` for opus-4-7), and the SDK's
-  `initialize` covers only the picker's aliases. The generator matches each
-  entry's `first_party` id to its `capabilities` (`effort`, `xhigh_effort`,
-  `max_effort`) and `default_effort`, which is `high` where an entry names
-  none, as in claude. The same table limits the claude catalog
-  (`CLAUDE_MODELS`): a models.dev model the pinned claude does not know is
-  left out until claude is bumped. claude can still move a default at
-  runtime through a server-side flag; the pinned value wins at launch.
+- **claude**: asked of the pinned CLI, which the generator runs offline
+  against a local stand-in for the API, under a scratch config dir, a
+  placeholder key and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` (which keeps
+  it off its flag, telemetry and update hosts), so no login or server-side
+  flag moves a value. No public
+  source has Claude Code's own levels or defaults: the Models API reports
+  per-level support but no default, and the effort docs give the API's
+  defaults (which Claude Code overrides, e.g. `xhigh` for opus-4-7). The
+  levels are the model rows of the SDK's `initialize` answer, with every
+  models.dev anthropic id given as a `modelPicker` option, as
+  claude-agent-acp's model probe does. The default is the
+  `output_config.effort` of the request `claude -p --model <id>` sends,
+  which the stand-in refuses; a request with none runs at the API's `high`.
+  The same rows limit the claude catalog (`CLAUDE_MODELS`): Claude Code
+  names a model it does not know by its id and gives a retired one no row,
+  so such a models.dev model is left out until claude is bumped. claude can
+  still move a default at runtime through a server-side flag; the pinned
+  value wins at launch.
 - **codex**: `codex debug models --bundled`, which differs from models.dev
   (`ultra`, no `none` for current models). An openai model codex does not
   bundle takes models.dev's levels and `medium`, codex's own assumption for
@@ -66,10 +73,9 @@ lists what a vendor's API accepts, which is not what each CLI offers:
   is also the default.
 
 The generator stops without writing when a source cannot be trusted: a
-pinned CLI is not the installed one, claude's table no longer parses (no
-entries, an entry the parser cannot read, an unknown effort capability, a
-`default_effort` somewhere other than right after the capabilities, a
-default outside its levels), the claude catalog loses
+pinned CLI is not the installed one, claude names no model it knows, offers
+an unknown level, sends no request for a model or a default outside its
+levels, the claude catalog loses
 `FALLBACK_MODELS.claude`, opencode covers too few providers, or a tool yields
 no data at all. It only prints a line for what an ordinary
 regeneration produces: claude models dropped as unknown to the pinned claude,
@@ -93,7 +99,7 @@ Every tool saves an in-session effort change into its home: claude's
 and per-model thinking levels. A project's workspaces share those homes, so a
 launch that names nothing would run at whatever another workspace last
 picked. The launch values outrank those files (checked live for claude's
-`--effort` against 2.1.328 and pi's `--thinking` against 1.5.2).
+`--effort` against 2.1.354 and pi's `--thinking` against 1.10.0).
 
 opencode is the exception both ways. Its TUI saves its per-model variant in
 its state directory (`model.json`), which is not in a shared tool home (a

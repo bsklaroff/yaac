@@ -112,7 +112,6 @@ export interface AcpSessionProfile {
    * (`_session/steering`), as the tool's TUI lets it. Otherwise it waits for
    * the turn to end: opencode's acp refuses a second `session/prompt`
    * outright, and yaac does not use the `_session/steering` it advertises.
-   * pi-acp steers only as yaac patches it (dockerfiles/agent-patches/pi-acp.js).
    */
   steers: boolean
   /**

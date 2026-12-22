@@ -270,8 +270,8 @@ describe('getProjectSkills', () => {
       return { agents: s?.agents, overriddenFor: s?.overriddenFor }
     }
     // opencode reads Claude's home and `.claude/skills` too, but prefers the
-    // repo copy where Claude prefers its home. omp reads both and keeps both.
-    expect(agents('personal', 'push-branch')).toEqual({ agents: ['claude', 'opencode', 'omp'], overriddenFor: ['opencode'] })
+    // repo copy where Claude prefers its home. omp reads only the repo's.
+    expect(agents('personal', 'push-branch')).toEqual({ agents: ['claude', 'opencode'], overriddenFor: ['opencode'] })
     expect(agents('repo', 'push-branch')).toEqual({ agents: ['claude', 'opencode', 'omp'], overriddenFor: ['claude'] })
     expect(agents('repo', 'deploy')).toEqual({ agents: ['claude', 'opencode', 'omp'], overriddenFor: [] })
     expect(agents('plugin', 'review')).toEqual({ agents: ['claude'], overriddenFor: [] })
@@ -476,7 +476,7 @@ describe('getProjectSkills', () => {
     }
     expect(credit('opencode/skill:greet')).toEqual([['opencode'], []]) // singular skill/ found
     // claude-compat, though opencode prefers the repo's `.claude/skills/push-branch`.
-    expect(credit('claude/skills:push-branch')).toEqual([['claude', 'opencode', 'omp'], ['opencode']])
+    expect(credit('claude/skills:push-branch')).toEqual([['claude', 'opencode'], ['opencode']])
     expect(credit('repo/.opencode/skills:deploy')).toEqual([['opencode'], []])
     expect(credit('repo/.claude/skills:deploy')).toEqual([['claude', 'opencode', 'omp'], ['opencode']])
   })

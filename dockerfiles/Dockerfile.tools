@@ -95,10 +95,10 @@ ENV EDITOR=nvim
 # that drops a permission-posture flag does not fail the build: it kills the
 # agent at launch or runs it in another posture (docs/permission-modes.md).
 # Re-verify postures against the new binary before moving a pin.
-RUN npm install -g chrome-devtools-mcp@1.10.1
+RUN npm install -g chrome-devtools-mcp@1.17.0
 # Bump with codex-acp below, which drives this CLI's app-server. Its sandbox
 # must keep using /usr/bin/bwrap (test/e2e/codex-sandbox.test.ts checks).
-RUN npm install -g @openai/codex@0.170.0
+RUN npm install -g @openai/codex@0.178.0
 # opencode 2 (`@opencode/cli`). The workspace env sets
 # OPENCODE_DISABLE_AUTOUPDATE=1 (domain/workspaces/create.ts) so it stays on
 # the pin. The 1.x line (`opencode-ai`) from 1.0.143 on never renders in our
@@ -108,7 +108,7 @@ RUN npm install -g @openai/codex@0.170.0
 RUN npm install -g @opencode/cli@2.2.7 && chmod -R g=u "$(npm root -g)/@opencode"
 # pi. pi-acp (below) depends on pi's unstable `--mode rpc` event shapes, so
 # bump the two together and re-run the acp e2e tier.
-RUN npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.5.2
+RUN npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.10.0
 # omp, a fork of pi: its release binary (`bun build --compile`, so the
 # image needs no bun), checked against its SHA-256 in
 # `AGENT_CLIS.omp.binarySha256` (a test checks they match). Its npm package
@@ -117,11 +117,11 @@ RUN npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.5.2
 # below. Further down, omp-homes.js puts a wrapper at `bin/omp` and unpacks
 # the binary's native add-on beside it.
 RUN case "$(dpkg --print-architecture)" in \
-      amd64) PLATFORM=linux-x64 SHA256=6ceef04430851bb1050c6fda3af467412eb44a11df0a6ff8121fe601013c5415 ;; \
-      arm64) PLATFORM=linux-arm64 SHA256=237ede0f4994d61f523802c4cf562d4e48bae74c188add792d06d051b907cecf ;; \
+      amd64) PLATFORM=linux-x64 SHA256=db61442cb892ff15771242432255121a56adc16f8204dbe0f4fd8dc042e36d14 ;; \
+      arm64) PLATFORM=linux-arm64 SHA256=f10129bb10f23627e532d045ea83163c5e6d02ed6d9c2579377f43488cc2f1db ;; \
     esac && \
     omp="$(npm prefix -g)/lib/omp/omp" && mkdir -p "${omp%/*}" && \
-    curl -fsSL -o "$omp" "https://github.com/can1357/oh-my-pi/releases/download/v19.0.1/omp-${PLATFORM}" && \
+    curl -fsSL -o "$omp" "https://github.com/can1357/oh-my-pi/releases/download/v19.8.6/omp-${PLATFORM}" && \
     echo "${SHA256}  $omp" | sha256sum -c - && chmod 775 "$omp"
 # Claude Code: the pinned release binary, checked against its SHA-256 in
 # `AGENT_CLIS.claude.binarySha256` (a test checks they match), then its own
@@ -132,13 +132,13 @@ RUN case "$(dpkg --print-architecture)" in \
 # 0600), so fix modes in the same layer. If one of these paths stops
 # existing, `find` fails the build.
 RUN case "$(dpkg --print-architecture)" in \
-      amd64) PLATFORM=linux-x64 SHA256=a982d38030b97e750848add2cbb2df6d9a70d5544a22ca9b216a349ba25865e8 ;; \
-      arm64) PLATFORM=linux-arm64 SHA256=307f8bada27b37db7553fac75e86004e3dbff5a931ffc611b54fe710ce1eb521 ;; \
+      amd64) PLATFORM=linux-x64 SHA256=90de4f327e39b750d9592f5c5254b398f43b5dbc6faa91dc688b7006966ed7e5 ;; \
+      arm64) PLATFORM=linux-arm64 SHA256=55193c39ec51dd1c4629b69717761f1ce4ff2fa1f119f8d9d99e5a23c27546ef ;; \
     esac && \
-    curl -fsSL -o /tmp/claude "https://downloads.claude.ai/claude-code-releases/2.1.328/${PLATFORM}/claude" && \
+    curl -fsSL -o /tmp/claude "https://downloads.claude.ai/claude-code-releases/2.1.354/${PLATFORM}/claude" && \
     echo "${SHA256}  /tmp/claude" | sha256sum -c - && \
-    chmod 755 /tmp/claude && /tmp/claude install 2.1.328 && rm /tmp/claude && \
-    echo "${SHA256}  /home/yaac/.local/share/claude/versions/2.1.328" | sha256sum -c - && \
+    chmod 755 /tmp/claude && /tmp/claude install 2.1.354 && rm /tmp/claude && \
+    echo "${SHA256}  /home/yaac/.local/share/claude/versions/2.1.354" | sha256sum -c - && \
     find /home/yaac/.claude /home/yaac/.claude.json /home/yaac/.local/share/claude \
       /home/yaac/.local/state/claude /home/yaac/.cache/claude \
       ! -perm -g+w -exec chmod g=u {} +
@@ -157,23 +157,24 @@ RUN case "$(dpkg --print-architecture)" in \
 # user) so the bundling RUN below, the last to use them, can delete them.
 COPY --chown=yaac agent-patches /tmp/agent-patches
 # The SDK inside claude-agent-acp carries its own copy of the claude CLI,
-# which is the release installed above, byte for byte, while the two pins
-# agree. Then the copy becomes a link to the installed one: the image is one
-# 373 MB file smaller, and a node keeps one file in memory for `tui` and
-# `acp` sessions rather than two. When a bump leaves the pins apart, both
-# stay.
-RUN npm install -g @agentclientprotocol/claude-agent-acp@0.109.0 && \
+# which its launch passes over for the release installed above
+# (`CLAUDE_CODE_EXECUTABLE`, runtime/agents/acp-adapters.ts). So the copy
+# becomes a link to the installed one: the image is one ~350 MB file
+# smaller, and an adapter run by hand gets the same CLI. The claude pin must
+# not fall behind the CLI this adapter's SDK was built for (a test in
+# claude-acp-replay.test.ts checks).
+RUN npm install -g @agentclientprotocol/claude-agent-acp@0.119.0 && \
     node /tmp/agent-patches/claude-agent-acp.js "$(npm root -g)/@agentclientprotocol/claude-agent-acp/dist" && \
     cli="$(readlink -f /home/yaac/.local/bin/claude)" && \
     for sdk in "$(npm root -g)"/@agentclientprotocol/claude-agent-acp/node_modules/@anthropic-ai/claude-agent-sdk-linux-*/claude; do \
-      if cmp -s "$cli" "$sdk"; then ln -sf "$cli" "$sdk"; fi; \
+      ln -sf "$cli" "$sdk"; \
     done
 # Runs the codex CLI above (`codex app-server`, via the CODEX_PATH its launch
 # sets), so bump the two together within codex-acp's `@openai/codex`
 # dependency range. Its own codex copy still installs, unused.
-RUN npm install -g --ignore-scripts @agentclientprotocol/codex-acp@2.8.0
+RUN npm install -g --ignore-scripts @agentclientprotocol/codex-acp@2.16.1
 # Runs the pinned pi CLI above (`pi --mode rpc`).
-RUN npm install -g --ignore-scripts pi-acp@0.0.34 && \
+RUN npm install -g --ignore-scripts pi-acp@0.0.36 && \
     node /tmp/agent-patches/pi-acp.js "$(npm root -g)/pi-acp/dist/index.js" && \
     node /tmp/agent-patches/omp-homes.js "$(npm prefix -g)/lib/omp/omp"
 # Under gVisor each file a Node program opens is slow: loading its

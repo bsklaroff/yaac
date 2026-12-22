@@ -96,7 +96,7 @@
     "dependency-cruiser": "18.4.0",
     "eslint": "10.11.0",
     "globals": "17.12.0",
-    "pi-acp": "0.0.34",
+    "pi-acp": "0.0.36",
     "tsup": "catalog:",
     "tsx": "catalog:",
     "typescript": "6.0.2",

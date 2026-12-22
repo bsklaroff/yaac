@@ -3,6 +3,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 import { createRequire } from 'node:module'
+import { AGENT_CLIS } from '@yaac/shared/types'
 import { ClaudeTranscriptReplay, claudeSubagentThreads, claudeTranscriptAsAcp } from '#runtime/agents/claude-acp-replay'
 import { installFakeWorkspaceDriver } from '#test/support/fake-driver'
 
@@ -513,5 +514,26 @@ describe('the pinned adapter', () => {
       '@agentclientprotocol/claude-agent-acp/package.json',
     ) as { version: string }).version
     expect(pinned).toBe(installed)
+  })
+
+  it('drives a claude CLI no older than its SDK was built for', async () => {
+    // An `acp` claude runs the pinned CLI (`CLAUDE_CODE_EXECUTABLE`) through
+    // the adapter's SDK. A CLI behind it fails every session at start, on a
+    // flag or stdin field it does not know yet.
+    const adapterManifest = createRequire(import.meta.url).resolve('@agentclientprotocol/claude-agent-acp/package.json')
+    const adapter = JSON.parse(await fs.readFile(adapterManifest, 'utf8')) as { minimumClaudeCodeVersion: string }
+    const sdkEntry = createRequire(adapterManifest).resolve('@anthropic-ai/claude-agent-sdk')
+    const sdk = JSON.parse(await fs.readFile(path.join(path.dirname(sdkEntry), 'package.json'), 'utf8')) as {
+      claudeCodeVersion: string
+    }
+    const parts = (v: string): number[] => v.split('.').map(Number)
+    const atLeast = (v: string, floor: string): boolean => {
+      const [a, b] = [parts(v), parts(floor)]
+      const i = a.findIndex((n, j) => n !== b[j])
+      return i === -1 || a[i] > b[i]
+    }
+    for (const floor of [adapter.minimumClaudeCodeVersion, sdk.claudeCodeVersion]) {
+      expect(atLeast(AGENT_CLIS.claude.version, floor), `claude ${AGENT_CLIS.claude.version} < ${floor}`).toBe(true)
+    }
   })
 })

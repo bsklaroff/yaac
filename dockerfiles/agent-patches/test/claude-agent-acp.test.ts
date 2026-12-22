@@ -152,12 +152,14 @@ describe('patchClaudeAgentAcp', () => {
       const { ClaudeAcpAgent } = await import(pathToFileURL(file).href) as {
         ClaudeAcpAgent: { prototype: { newSession(params: object): Promise<unknown> } }
       }
-      const asked: Array<{ permissionMode?: unknown }> = []
+      const asked: Array<{ permissionMode?: unknown } | undefined> = []
       const agent = Object.assign(Object.create(ClaudeAcpAgent.prototype) as typeof ClaudeAcpAgent.prototype, {
-        createSession: (_request: object, opts: { permissionMode?: unknown }) => {
+        createSession: (_request: object, opts?: { permissionMode?: unknown }) => {
           asked.push(opts)
           return Promise.resolve({ sessionId: 's1' })
         },
+        sessionReads: { transition: (_resume: unknown, _kind: string, open: () => Promise<unknown>) => open() },
+        withInitialConfigOptions: (response: object) => Promise.resolve(response),
         afterSetupResponse() {},
       })
       await agent.newSession({

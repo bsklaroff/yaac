@@ -47,8 +47,8 @@ describe('toConversationEntry', () => {
     expect(toConversationEntry(link({ model: 'claude-opus-5-5' })))
       .toMatchObject({ model: 'claude-opus-5-5', modelName: 'Opus 5.5' })
     // A dated snapshot id resolves through its alias.
-    expect(toConversationEntry(link({ model: 'claude-sonnet-4-5-20250929' })).modelName)
-      .toBe('Sonnet 4.5')
+    expect(toConversationEntry(link({ model: 'claude-opus-4-5-20251101' })).modelName)
+      .toBe('Opus 4.5')
     const typed = toConversationEntry(link({ model: 'claude-next' }))
     expect(typed.model).toBe('claude-next')
     expect('modelName' in typed).toBe(false)

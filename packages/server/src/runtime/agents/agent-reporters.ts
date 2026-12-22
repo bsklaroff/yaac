@@ -19,8 +19,8 @@ import { OMP_PLAN_VAR, OMP_FIRST_MESSAGE_OPTION } from './omp'
  * omp's and opencode's run one at a time, in order, since pane options are
  * last-write-wins.
  *
- * Verified against claude 2.1.328, codex-cli 0.170.0, pi 1.5.2, omp 19.0.1
- * and @opencode/cli 2.2.7.
+ * Verified against claude 2.1.354, pi 1.10.0, omp 19.8.6 and @opencode/cli
+ * 2.2.7; codex's hooks against codex-cli 0.170.0.
  */
 
 /**

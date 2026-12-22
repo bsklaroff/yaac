@@ -153,7 +153,9 @@ adapter covers the same postures as its TUI (`SUPPORTED_PERMISSION_MODES`):
   only from the next turn it starts, and loads a thread without naming its
   settings, so a turn the thread starts by itself (a goal continuing) would
   run in the last life's posture. The launch therefore also passes the
-  mode's three settings in `CODEX_CONFIG` (`CODEX_POSTURE_CONFIG`).
+  mode's three settings in `CODEX_CONFIG` (`CODEX_POSTURE_CONFIG`), and
+  `session/new` opens the session in that mode, so no `session/set_mode`
+  follows it.
 - **opencode's postures are config, not ACP modes.** It gets the same
   `OPENCODE_CONFIG_CONTENT` as the TUI. Its ACP modes are its agents
   (`build`, `plan`), and a new session starts in the config's
@@ -171,9 +173,10 @@ adapter covers the same postures as its TUI (`SUPPORTED_PERMISSION_MODES`):
 
 If a conversation can't be put in the requested mode (not advertised, or
 refused), it is not fatal, but the conversation never keeps running looser
-than asked. The mode it is in may be looser: codex-acp's default is `agent`
-(a reviewer model approves most actions), and claude's adapter loads a
-session in the mode its last life ran in, which can be `bypassPermissions`.
+than asked. The mode it is in may be looser: codex-acp's default, without
+its launch config, is `agent` (a reviewer model approves most actions), and
+claude's adapter loads a session in the mode its last life ran in, which can
+be `bypassPermissions`.
 So when the current mode is looser, the conversation steps down to the most
 permissive mode the adapter offers that is no looser than the posture (an
 `accept-edits` codex conversation to `read-only`). The pane and the log say
@@ -423,7 +426,7 @@ it writes it down:
 
 - **claude.** Its hooks carry the mode as `permission_mode` (`manual` arrives
   as `default`), but no hook fires on the change itself, and its statusLine
-  input lacks the mode (checked against the pinned 2.1.328). So the reporter
+  input lacks the mode (checked against the pinned 2.1.354). So the reporter
   (`workspace-bin/yaac-agent-report`, which also reports the model) runs on
   `UserPromptSubmit` and `Stop` and sets the pane option
   `@yaac-permission-mode`. A Shift+Tab is seen at the next prompt or turn

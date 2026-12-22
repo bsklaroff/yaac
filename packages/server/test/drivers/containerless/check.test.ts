@@ -344,12 +344,12 @@ describe('assertHostCanLaunch', () => {
 
   it('installs the ADAPTER under acp, and the tool too only when the adapter drives one', async () => {
     const specs = fakeNpm()
-    // claude-agent-acp bundles its own SDK; acpd never shells out to `claude`.
+    // claude-agent-acp runs the pinned `claude` rather than its SDK's copy,
+    // and codex-acp spawns `codex app-server`, so without the CLI either
+    // would fail at the first prompt instead of at launch.
     await assertHostCanLaunch({ tool: 'claude', mode: 'acp' })
-    expect(specs).toEqual([specOf('claude-agent-acp')])
+    expect(specs).toEqual([specOf('claude-agent-acp'), specOf('claude')])
 
-    // codex-acp spawns `codex app-server`, so without the CLI it would fail
-    // at the first prompt instead of at launch.
     specs.length = 0
     await assertHostCanLaunch({ tool: 'codex', mode: 'acp' })
     expect(specs).toEqual([specOf('codex-acp'), specOf('codex')])
@@ -387,13 +387,13 @@ describe('assertHostCanLaunch', () => {
     source = fs.readFileSync(path.join(path.dirname(require.resolve('pi-acp/package.json')), 'dist', 'index.js'), 'utf8')
     await assertHostCanLaunch({ tool: 'pi', mode: 'acp' })
     expect(fs.readFileSync(path.join(prefix, 'lib', 'node_modules', 'pi-acp', 'dist', 'index.js'), 'utf8'))
-      .toContain('"_session/steering"')
+      .toContain('/* yaac: pi-acp patch */')
   })
 
   it('installs omp as its release binary, only once it matches the pinned SHA-256', async () => {
-    // A stand-in binary that unpacks an add-on for `--help`, so the real
-    // patch (the wrapper, the unpack) runs on it.
-    const binary = '#!/bin/sh\n[ "$1" = --help ] && mkdir -p "$PI_NATIVES_DIR/v" && : > "$PI_NATIVES_DIR/v/addon-${PI_NATIVE_VARIANT:-}.node"\n'
+    // A stand-in binary that unpacks an add-on for `config list`, so the
+    // real patch (the wrapper, the unpack) runs on it.
+    const binary = '#!/bin/sh\n[ "$1" = config ] && mkdir -p "$PI_NATIVES_DIR/v" && : > "$PI_NATIVES_DIR/v/addon.node"\n'
     let served = 'not the pinned omp'
     mockRunHost.mockImplementation((argv: string[]) => {
       if (argv[0] === 'curl') {
@@ -422,7 +422,7 @@ describe('assertHostCanLaunch', () => {
     expect(ran()).not.toContain('npm')
     const prefix = agentPackagePrefix(AGENT_PACKAGES.omp)
     expect(fs.readFileSync(managedBin('omp'), 'utf8')).toContain('PI_NATIVES_DIR')
-    expect(fs.existsSync(path.join(prefix, 'lib', 'omp', 'natives', 'v', 'addon-baseline.node'))).toBe(true)
+    expect(fs.existsSync(path.join(prefix, 'lib', 'omp', 'natives', 'v', 'addon.node'))).toBe(true)
 
     // curl downloads it, so a host without curl is told so.
     fs.rmSync(prefix, { recursive: true })

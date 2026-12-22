@@ -114,6 +114,8 @@ const replies = new Map<number, (msg: { result?: Record<string, unknown> }) => v
 let agentText = ''
 let terminalOutput = ''
 let compactions: Array<Record<string, unknown>> = []
+/** The latest `_meta.piAcp.running` report. */
+let running: boolean | undefined
 const log: string[] = []
 /** pi's agent dir, apart from HOME, as yaac's launches set it. */
 const agentDir = (): string => path.join(dir, 'pi-home', 'agent')
@@ -127,8 +129,7 @@ beforeAll(() => {
   const source = fs.readFileSync(path.join(PI_ACP, 'dist', 'index.js'), 'utf8')
   fs.writeFileSync(path.join(dir, 'pi-acp', 'dist', 'index.js'), patchPiAcp(source))
   fs.writeFileSync(path.join(dir, 'pi'), FAKE_PI, { mode: 0o755 })
-  fs.mkdirSync(path.join(agentDir(), 'prompts'), { recursive: true })
-  fs.writeFileSync(path.join(agentDir(), 'prompts', 'project-prompt.md'), 'From the project.')
+  fs.mkdirSync(agentDir(), { recursive: true })
   fs.mkdirSync(path.join(dir, 'home'))
   fs.mkdirSync(path.join(dir, 'bin'))
   for (const probe of ['npm', 'pi']) {
@@ -151,6 +152,7 @@ async function start(): Promise<string> {
   agentText = ''
   terminalOutput = ''
   compactions = []
+  running = undefined
   log.length = 0
   adapter = spawn(process.execPath, [path.join(dir, 'pi-acp', 'dist', 'index.js')], {
     cwd: dir,
@@ -159,6 +161,7 @@ async function start(): Promise<string> {
       PATH: `${path.join(dir, 'bin')}:${process.env.PATH ?? ''}`,
       PI_ACP_PI_COMMAND: path.join(dir, 'pi'),
       PI_CODING_AGENT_DIR: agentDir(),
+      PI_SKIP_VERSION_CHECK: '1',
       HOME: path.join(dir, 'home'),
     },
   })
@@ -171,7 +174,11 @@ async function start(): Promise<string> {
         method?: string
         result?: Record<string, unknown>
         params?: {
-          update?: { sessionUpdate?: string; content?: { text?: string }; _meta?: { terminal_output?: { data: string } } }
+          update?: {
+            sessionUpdate?: string
+            content?: { text?: string }
+            _meta?: { terminal_output?: { data: string }; piAcp?: { running?: boolean } }
+          }
         }
       }
       buf = buf.slice(i + 1)
@@ -181,6 +188,7 @@ async function start(): Promise<string> {
       }
       const update = msg.params?.update
       terminalOutput += update?._meta?.terminal_output?.data ?? ''
+      running = update?._meta?.piAcp?.running ?? running
       if (update?.sessionUpdate === 'compaction_update') {
         compactions.push(update)
         log.push(`compaction ${String((update as { status?: string }).status)}`)
@@ -254,7 +262,7 @@ describe('patchPiAcp', () => {
     expect(terminalOutput).toBe(lines.filter((l) => l !== 'line-8').join('\n'))
   })
 
-  it('ends an extension command\'s turn, waiting out a run it started, and queues prompts behind a later run', async () => {
+  it('ends an extension command\'s turn, reports a run it started later as running, and queues prompts behind it', async () => {
     const sessionId = await start()
     const prompt = (text: string) => request('session/prompt', { sessionId, prompt: [{ type: 'text', text }] })
     expect((await prompt('/status')).result).toEqual({ stopReason: 'end_turn' })
@@ -265,6 +273,7 @@ describe('patchPiAcp', () => {
     // it settles, where pi would refuse it.
     expect((await prompt('/ask-later')).result).toEqual({ stopReason: 'end_turn' })
     await until(() => agentText.includes('run:later;'))
+    expect(running).toBe(true)
     expect((await prompt('next')).result).toEqual({ stopReason: 'end_turn' })
 
     // The run starts while the command's turn is ending; it is adopted all
@@ -272,6 +281,7 @@ describe('patchPiAcp', () => {
     expect((await prompt('/ask-soon')).result).toEqual({ stopReason: 'end_turn' })
     expect((await prompt('after')).result).toEqual({ stopReason: 'end_turn' })
     expect(agentText).toBe('run:asked;run:later;run:next;run:soon;run:after;')
+    expect(running).toBe(false)
   })
 
   it('reports compactions, asked for or automatic, as compaction updates carrying the summary and token counts', async () => {
@@ -305,15 +315,11 @@ describe('patchPiAcp', () => {
     expect(argv).toContain('--approve')
   })
 
-  it('keeps its session map and prompts with pi\'s agent dir, not under HOME', async () => {
+  it('keeps its session map beside pi\'s agent dir, not under HOME', async () => {
     const sessionId = await start()
     // Under containerless HOME is the user's own, shared by every workspace.
     const map = JSON.parse(fs.readFileSync(path.join(dir, 'pi-home', 'pi-acp', 'session-map.json'), 'utf8')) as { sessions: object }
     expect(map.sessions).toHaveProperty([sessionId])
-    // pi-acp expands a prompt command itself before pi sees it.
-    expect((await request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/project-prompt' }] })).result)
-      .toEqual({ stopReason: 'end_turn' })
-    expect(agentText).toBe('run:From the project.;')
     expect(fs.existsSync(path.join(dir, 'home', '.pi'))).toBe(false)
   })
 

@@ -11,7 +11,7 @@ import { openSandboxDir, type SandboxFile } from './sandbox-fs'
 
 /**
  * Launch, settings, status and history for omp
- * (`@oh-my-pi/pi-coding-agent`), a fork of pi verified against 19.0.1.
+ * (`@oh-my-pi/pi-coding-agent`), a fork of pi verified against 19.8.6.
  *
  * omp reads pi's `PI_CODING_AGENT_DIR` and `PI_CODING_AGENT_SESSION_DIR`,
  * which a workspace sets to pi's dirs, so the workspace names omp's agent
@@ -82,12 +82,24 @@ export function ompLaunchArgs(mode: PermissionMode, model?: string, effort?: str
  */
 export const OMP_PLAN_VAR = 'YAAC_OMP_PLAN'
 
-/** Write the settings overlay into a project's omp home (opened with
- *  `openSandboxDir`). Idempotent; an unchanged file is not rewritten. */
+/**
+ * The marker omp writes once it has offered to copy other tools' user-level
+ * config into its agent dir. With `CLAUDE_CONFIG_DIR` set, as every
+ * workspace sets it, the first TUI launch otherwise opens that offer as a
+ * dialog, which would swallow the pasted opening prompt. omp no longer reads
+ * Claude's home either way.
+ */
+const FOREIGN_CONFIG_REVIEWED = 'foreign-config-reviewed'
+
+/** Write the settings overlay and the foreign-config marker into a
+ *  project's omp home (opened with `openSandboxDir`). Idempotent; an
+ *  unchanged file is not rewritten. */
 export async function ensureOmpSettings(home: ConfinedRoot): Promise<void> {
   const content = `# Written by yaac and loaded by its omp launches (--config).\n${stringify(SETTINGS)}`
   const current = await home.readFile(`agent/${SETTINGS_FILE}`, { maxBytes: 64 * 1024 }).catch(() => null)
   if (current?.toString('utf8') !== content) await home.writeAtomic(`agent/${SETTINGS_FILE}`, content)
+  const reviewed = await home.readFile(`agent/${FOREIGN_CONFIG_REVIEWED}`, { maxBytes: 1024 }).catch(() => null)
+  if (reviewed === null) await home.writeAtomic(`agent/${FOREIGN_CONFIG_REVIEWED}`, 'yaac\n')
 }
 
 /**

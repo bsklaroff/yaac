@@ -401,7 +401,7 @@ describe('agentDriver', () => {
     // The protocol reports the conversation, so the pane reporters skip.
     // Artifact tools are opted in, since the CLI withholds them from SDK
     // sessions.
-    expect(acp).toMatch(/^CLAUDE_CODE_ARTIFACT=1 YAAC_NO_PANE_REPORT=1 exec \/opt\/yaac\/helpers\/daemons\/acpd /)
+    expect(acp).toMatch(/^CLAUDE_CODE_ARTIFACT=1 CLAUDE_CODE_EXECUTABLE=claude YAAC_NO_PANE_REPORT=1 exec \/opt\/yaac\/helpers\/daemons\/acpd /)
     expect(agentDriver('tui').launchCmd(spec)).not.toContain('YAAC_NO_PANE_REPORT')
     expect(acp).toContain('--sock /tmp/yaac-acp/claude-2.sock')
     expect(acp).toContain('-- claude-agent-acp')
@@ -417,11 +417,11 @@ describe('agentDriver', () => {
     expect(acp).not.toContain("'")
     // The adapter takes no flags, so the model goes in an env var.
     const withModel = agentDriver('acp').launchCmd({ ...spec, model: 'claude-opus-5-5' })
-    expect(withModel).toMatch(/^CLAUDE_CODE_ARTIFACT=1 ANTHROPIC_MODEL=claude-opus-5-5 YAAC_NO_PANE_REPORT=1 exec \/opt\/yaac\/helpers\/daemons\/acpd /)
+    expect(withModel).toMatch(/^CLAUDE_CODE_ARTIFACT=1 CLAUDE_CODE_EXECUTABLE=claude ANTHROPIC_MODEL=claude-opus-5-5 YAAC_NO_PANE_REPORT=1 exec \/opt\/yaac\/helpers\/daemons\/acpd /)
     expect(withModel).not.toContain('--model')
     // A 1M-context model is quoted, since a bare `[1m]` is a shell glob.
     expect(agentDriver('acp').launchCmd({ ...spec, model: 'claude-opus-5-5[1m]' }))
-      .toMatch(/^CLAUDE_CODE_ARTIFACT=1 ANTHROPIC_MODEL="claude-opus-5-5\[1m\]" YAAC_NO_PANE_REPORT=1 exec \/opt\/yaac\/helpers\/daemons\/acpd /)
+      .toMatch(/^CLAUDE_CODE_ARTIFACT=1 CLAUDE_CODE_EXECUTABLE=claude ANTHROPIC_MODEL="claude-opus-5-5\[1m\]" YAAC_NO_PANE_REPORT=1 exec \/opt\/yaac\/helpers\/daemons\/acpd /)
     // A model reaches here from a request, a queued child's parent or a
     // restarted conversation's report, which anything in the workspace can
     // set; every launch refuses one it cannot carry.
