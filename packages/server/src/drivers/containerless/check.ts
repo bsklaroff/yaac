@@ -307,18 +307,28 @@ function hostIsMusl(): boolean {
  * Install the pinned version of every agent package this host has an older
  * version of, one at a time. Pins move with yaac releases, so without this
  * the first create after each upgrade waits on npm for the agent it uses.
- * Only packages already used here are installed. A failure is logged and
- * left for the next create that needs the package, which retries it and
- * reports the error.
+ * Only packages already used here are installed, counting the CLI of an
+ * adapter that drives one (`needsCli`), since a pin can start driving a
+ * CLI the host never needed before. A failure is logged and left for the
+ * next create that needs the package, which retries it and reports the
+ * error.
  */
 export async function upgradeUsedAgents(): Promise<void> {
+  const stale = new Set<string>()
+  const used = new Set<string>()
   for (const [binary, pkg] of Object.entries(AGENT_PACKAGES)) {
     const prefix = agentPackagePrefix(pkg)
     // Prefixes are named `<package with + for />@<version>`.
     const stem = `${pkg.package.replace('/', '+')}@`
     const names = await fs.readdir(path.dirname(prefix)).catch((): string[] => [])
-    const usedBefore = names.some((name) => name.startsWith(stem) && !name.includes(STAGING_INFIX))
-    if (!usedBefore || names.includes(path.basename(prefix))) continue
+    if (names.some((name) => name.startsWith(stem) && !name.includes(STAGING_INFIX))) used.add(binary)
+    if (!names.includes(path.basename(prefix))) stale.add(binary)
+  }
+  for (const [tool, adapter] of Object.entries(ACP_ADAPTERS)) {
+    if (adapter.needsCli && used.has(adapter.binary)) used.add(tool)
+  }
+  for (const binary of Object.keys(AGENT_PACKAGES).filter((b) => used.has(b) && stale.has(b))) {
+    const pkg = AGENT_PACKAGES[binary]
     await ensureAgentBinary(binary).catch((err: unknown) => {
       serverLog(`[server] containerless: upgrading ${pkg.package} to ${pkg.version} failed: ${String(err)}`)
     })

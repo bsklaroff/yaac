@@ -449,8 +449,8 @@ describe('prepareStart', () => {
       expect((await getProjectRow(DEMO_PROJECT_ID))?.createDefaults.claude?.efforts)
         .toEqual({ 'claude-opus-4-6': 'max', 'claude-opus-4-7': 'low' })
       expect((await settled({ tool: 'claude', model: 'claude-opus-4-7' })).effort).toBe('low')
-      // Claude Code offers opus-4-5 no effort at all.
-      expect((await settled({ tool: 'claude', model: 'claude-opus-4-5' })).effort).toBeUndefined()
+      // Claude Code offers haiku-4-5 no effort at all.
+      expect((await settled({ tool: 'claude', model: 'claude-haiku-4-5' })).effort).toBeUndefined()
 
       expect((await settled({ tool: 'claude', model: 'claude-opus-4-6', effort: 'low' })).effort).toBe('low')
       // A model outside the catalog is the tool's to judge, like the model.
@@ -460,7 +460,7 @@ describe('prepareStart', () => {
       const shown = listProvisioning().length
       await expect(start({ tool: 'claude', model: 'claude-opus-4-6', effort: 'xhigh' }))
         .rejects.toThrow(/no "xhigh" effort; it supports: low, medium, high, max/)
-      await expect(start({ tool: 'claude', model: 'claude-opus-4-5', effort: 'low' }))
+      await expect(start({ tool: 'claude', model: 'claude-haiku-4-5', effort: 'low' }))
         .rejects.toThrow(/has no effort setting/)
       expect(listProvisioning()).toHaveLength(shown)
     })
@@ -1185,7 +1185,7 @@ describe('prepareStart', () => {
       const prompted: string[] = []
       const chat = {
         whenReady: () => Promise.resolve(),
-        prompt: (text: string) => { prompted.push(text); return Promise.resolve() },
+        prompt: (text: string) => { prompted.push(text); return { done: Promise.resolve() } },
       } as unknown as AcpConversation
       installDriver({
         exec: async (jobName, cmd) => {
@@ -1291,7 +1291,7 @@ describe('prepareStart', () => {
         dev: { run: 'pnpm dev', service: true, needs: ['install'] },
       } })
 
-      const result = await start({ tool: 'claude', model: 'claude-opus-4-5' })
+      const result = await start({ tool: 'claude', model: 'claude-haiku-4-5' })
 
       // Clients bind the ports (docs/port-forward-tunnel.md); the create only
       // declares them.
@@ -1300,7 +1300,7 @@ describe('prepareStart', () => {
       // window opens; its steps wait, pending, for the step reconcile.
       const setup = execOf('new-window')!
       expect(setup).toMatch(/source-file '\/home\/yaac\/\.yaac-logs\/[\dT.-]+Z\/hooks\.conf' \\; new-window/)
-      expect(setup).toContain('claude --permission-mode bypassPermissions --model claude-opus-4-5 '
+      expect(setup).toContain('claude --permission-mode bypassPermissions --model claude-haiku-4-5 '
         + `--settings "{\\"idleCompaction\\":false}" --session-id ${result.sessionId}`)
       const steps = await listWorkspaceSteps(result.workspaceId)
       expect(steps.map((s) => [s.workflowName, s.name, s.origin, s.state])).toEqual([

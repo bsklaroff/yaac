@@ -472,7 +472,7 @@ describe('prepareRestart', () => {
   // agent to one with levels) still names one: the model's default, since
   // naming none would take whatever the shared tool home holds.
   it("relaunches a session with no effort at its model's default", async () => {
-    await stoppedWorkspace('wt-5', { model: 'claude-opus-4-5' })
+    await stoppedWorkspace('wt-5', { model: 'claude-haiku-4-5' })
     await reported(await lead('wt-5'), { model: 'claude-opus-4-7' })
 
     await restart('wt-5')

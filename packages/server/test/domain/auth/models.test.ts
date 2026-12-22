@@ -15,10 +15,10 @@ import {
 describe('modelsForTool', () => {
   it('lists a vendor tool\'s models by bare id, newest first, named, with their effort levels', () => {
     const claude = modelsForTool('claude', undefined)
-    expect(claude[0]).toEqual({ id: 'claude-fable-5-2', name: 'Fable 5.2', efforts: EFFORTS.claude['claude-fable-5-2'] })
+    expect(claude[0]).toEqual({ id: 'claude-opus-5-6', name: 'Opus 5.6', efforts: EFFORTS.claude['claude-opus-5-6'] })
     // Only the models the pinned claude knows (docs/effort-levels.md).
     expect(claude.map((m) => m.id)).toEqual(CLAUDE_MODELS)
-    expect(claude.find((m) => m.id === 'claude-opus-4-5')).not.toHaveProperty('efforts')
+    expect(claude.find((m) => m.id === 'claude-haiku-4-5')).not.toHaveProperty('efforts')
     expect(modelsForTool('codex', undefined).map((m) => m.id)).toEqual(MODELS_BY_PROVIDER['openai'])
   })
 
@@ -134,7 +134,7 @@ describe('modelDisplayName', () => {
   })
 
   it('sees through the decorations a transcript adds', () => {
-    expect(modelDisplayName('claude', 'claude-sonnet-4-5-20250929')).toBe('Sonnet 4.5')
+    expect(modelDisplayName('claude', 'claude-opus-4-5-20251101')).toBe('Opus 4.5')
     expect(modelDisplayName('claude', 'claude-opus-5-5[1m]')).toBe('Opus 5.5')
   })
 

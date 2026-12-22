@@ -2180,17 +2180,14 @@ describe('yaac workspace create suite (real CLI + real server + mocked remotes)'
       defaultModeId?: string
     }> = [
       {
-        // Not `auto`: codex-acp already defaults to `agent`, so no
-        // `session/set_mode` would be sent. `accept-edits` maps to
-        // `workspace-write`, where a failed switch would leave the
-        // conversation looser than requested.
+        // codex-acp opens the session in the mode its launch's `CODEX_CONFIG`
+        // describes, so no `session/set_mode` follows. `accept-edits` is not
+        // codex-acp's own default (`agent`), so a release that stops reading
+        // the config at `session/new` is caught here.
         tool: 'codex',
         posture: 'accept-edits',
         launch: ['NO_BROWSER=1', 'CODEX_PATH=codex', 'codex-acp'],
-        modeId: 'workspace-write',
-        // A failed mode switch is reported in the pane because this default
-        // is looser than `accept-edits`; a release changing it must be caught.
-        defaultModeId: 'agent',
+        defaultModeId: 'workspace-write',
       },
       {
         // The posture uses the same config document as the TUI. The ACP path

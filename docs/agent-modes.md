@@ -20,7 +20,7 @@ docs/permission-modes.md) all read that one table:
 
 | tool | adapter | notes |
 |---|---|---|
-| claude | `claude-agent-acp` | bundles its own SDK |
+| claude | `claude-agent-acp` | runs the pinned `claude` on PATH (`CLAUDE_CODE_EXECUTABLE`) rather than the copy its SDK bundles, which lags the CLI's releases, so the CLI must be installed too |
 | codex | `codex-acp` | drives `codex app-server` (the CLI on PATH, via `CODEX_PATH`), so the CLI must be installed too |
 | opencode | `opencode acp` | a subcommand of the CLI |
 | pi | `pi-acp` | drives `pi --mode rpc`, so the CLI must be installed too; yaac's patch adds `--approve`, so pi trusts the project and loads its `.pi/` and `.agents/skills` as the TUI does |
@@ -397,8 +397,7 @@ agent kept. yaac declares `session.compaction`, so claude's, codex's and
 opencode's adapters report one as `compaction_update`s (claude and opencode
 add the summary, streamed as `compaction_summary_chunk`s; claude's trigger
 and token counts come from the `compact_boundary` SDK message the handshake
-asks for). pi-acp listens only for event names pi no longer sends, so
-automatic compactions are otherwise invisible; yaac's patch
+asks for). pi-acp reports a compaction only as agent text, so yaac's patch
 (`dockerfiles/agent-patches/pi-acp.js`) reports every one as
 `compaction_update`s, with the summary and the token counts under the
 `yaac/compaction` `_meta` key.
@@ -475,9 +474,10 @@ typed mid-turn where its adapter allows:
     implements the method itself and hands back a steer to an idle
     session.
   - pi delivers it once the current tool calls finish, before the next model
-    call, as Enter does in its TUI. pi-acp steers only as yaac patches it at
-    install, in the image and in a host install alike
-    (`dockerfiles/agent-patches/pi-acp.js`, which says when it can go).
+    call, as Enter does in its TUI. pi accepts a steer that lands after its
+    last check for one without delivering it, so yaac's patch of pi-acp
+    (`dockerfiles/agent-patches/pi-acp.js`) recovers such a steer and runs
+    it in the same turn.
   - claude's adapter interrupts: the generation in progress is cut off where
     it stands and the message runs as a second cycle of the same turn. While
     a permission ask is open it waits for the answer instead. claude's TUI
@@ -496,8 +496,8 @@ typed mid-turn where its adapter allows:
 
   The request asks for `idleBehavior: promptRequired`, so a steer that
   arrives just after the turn ended is handed back. Any steer the agent does
-  not take (handed back, refused, or an adapter without the method, such as
-  an unpatched pi-acp in a workspace older than the patch) is queued rather
+  not take (handed back, refused, or an adapter without the method) is
+  queued rather
   than lost. Messages are routed one at a time, so one sent while an earlier
   steer awaits its answer cannot overtake it.
 
@@ -559,9 +559,8 @@ this (v2's `state_update` is still a draft), so each adapter's own is read
 - codex-acp sends `session_info_update` carrying `_meta.codex.threadStatus`
   (`active`/`idle`) for every turn.
 - pi-acp sends `session_info_update` carrying `_meta.piAcp.running`. As yaac
-  patches it, that covers a run pi-acp did not start too: pi-acp adopts the
-  run at pi's `agent_start` as a turn with no `session/prompt` to answer,
-  and queues prompts behind it.
+  patches it, that covers a run pi-acp did not start too, from pi's
+  `agent_start` until it settles; pi-acp queues prompts behind such a run.
 - opencode's ACP server forwards nothing from a turn it did not start, not
   even its content, so such a turn never reaches the record or the pane
   (bsklaroff/yaac#288 tracks the upstream fix). omp's sends no running
@@ -569,8 +568,7 @@ this (v2's `state_update` is still a draft), so each adapter's own is read
 
 A conversation is working while either signal says so. The pane's busy
 indicator, Stop and steering follow the combination: a message sent during a
-turn the agent started itself steers into it like any other, and one
-pi-acp cannot steer into such a run queues behind it in pi-acp.
+turn the agent started itself steers into it like any other.
 
 A report the adapter never follows up would pin the conversation running:
 claude's adapter sends no idle once the CLI under it exits. So the report is
@@ -886,8 +884,7 @@ which is how ACP invokes one) and completes one that does; Tab completes.
 On a phone a picked command is only completed, so it waits for the send
 button like any other message.
 pi runs an extension's command without starting a run of the agent, and
-pi-acp ends that prompt's turn only as yaac patches it
-(`dockerfiles/agent-patches/pi-acp.js`).
+pi-acp ends that prompt's turn when pi answers that it handled it.
 
 The model list is the session's `model` config option, read from the
 `session/new` or `session/load` reply, from any `session/set_config_option`

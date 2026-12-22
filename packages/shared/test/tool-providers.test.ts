@@ -134,15 +134,15 @@ describe('MODELS_BY_PROVIDER', () => {
 // (docs/effort-levels.md). These rows pin what the pinned tools say, so a
 // regeneration that quietly loses a source fails here.
 describe('effort table', () => {
-  it("reads claude's levels and defaults from its own model table", () => {
+  it("asks claude's levels and defaults of the pinned CLI", () => {
     expect(EFFORTS.claude['claude-opus-4-7']).toEqual({ levels: ['low', 'medium', 'high', 'xhigh', 'max'], default: 'xhigh' })
     expect(EFFORTS.claude['claude-opus-4-6']).toEqual({ levels: ['low', 'medium', 'high', 'max'], default: 'high' })
-    // A default other than the `high` fallback, so a parser that stops
-    // reading `default_effort` fails here.
-    expect(EFFORTS.claude['claude-opus-5-5']?.default).toBe('medium')
-    // models.dev lists effort for opus-4-5; Claude Code offers none.
-    expect(EFFORTS.claude['claude-opus-4-5']).toBeUndefined()
-    expect(EFFORTS.claude['claude-sonnet-4-5']).toBeUndefined()
+    // A default other than the API's `high`, so a probe that stops reading
+    // the effort claude sends fails here.
+    expect(EFFORTS.claude['claude-opus-5-6']).toEqual({ levels: ['low', 'medium', 'high', 'xhigh', 'max'], default: 'medium' })
+    // A model Claude Code knows but offers no effort.
+    expect(CLAUDE_MODELS).toContain('claude-haiku-4-5')
+    expect(EFFORTS.claude['claude-haiku-4-5']).toBeUndefined()
   })
 
   it("reads codex's from its bundled catalog, not models.dev", () => {
@@ -153,7 +153,7 @@ describe('effort table', () => {
   // opencode answers before it has loaded models.dev; a table generated
   // from that early answer would hold only its built-in provider.
   it("covers opencode's providers, not only its built-in one", () => {
-    for (const id of ['anthropic/claude-opus-4-7', 'openrouter/anthropic/claude-opus-4.7', 'openrouter/openai/gpt-5']) {
+    for (const id of ['anthropic/claude-opus-4-7', 'openrouter/anthropic/claude-opus-4.7', 'openrouter/openai/gpt-5.5']) {
       expect(EFFORTS.opencode[id]?.levels, id).toContain('high')
     }
     expect(Object.keys(EFFORTS.opencode).length).toBeGreaterThan(1000)

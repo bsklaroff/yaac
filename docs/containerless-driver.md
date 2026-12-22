@@ -209,8 +209,8 @@ the user's preference.
 Under the real `$HOME`, anything an agent writes to a fixed path there
 would be shared by every workspace and the user's own sessions. The pinned
 CLIs and adapters keep to their home variables, with two exceptions. yaac's
-patch fixes one: pi-acp's session map and prompt commands follow
-`PI_CODING_AGENT_DIR`, as pi's do, rather than `~/.pi`
+patch fixes one: pi-acp's session map follows `PI_CODING_AGENT_DIR`, as
+pi's files do, rather than `~/.pi`
 (`dockerfiles/agent-patches/pi-acp.js`).
 
 The other is omp, whose home is split in two. Its agent dir (settings,

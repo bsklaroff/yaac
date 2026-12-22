@@ -150,23 +150,23 @@ export const DEFAULT_AGENT_MODE: AgentMode = 'acp'
 /** claude's `AGENT_CLIS.claude.binarySha256`, typed to be looked up by any
  *  platform name. */
 const CLAUDE_BINARY_SHA256: Partial<Record<string, string>> = {
-  'darwin-arm64': 'e85547190ef8cd983033ba61b17194045a6fea00035da349efeabed86badacc9',
-  'darwin-x64': 'bf40a5555c01e6afe6c028fbe0782f93580f4f0835fd5d13022e039ec76507e1',
-  'linux-arm64': '307f8bada27b37db7553fac75e86004e3dbff5a931ffc611b54fe710ce1eb521',
-  'linux-x64': 'a982d38030b97e750848add2cbb2df6d9a70d5544a22ca9b216a349ba25865e8',
-  'linux-arm64-musl': 'b393a5a8d69ec68e78ef54ca908f282f89236a2364b529898b666755677b0dcf',
-  'linux-x64-musl': '641ef19622b485b5379491f10c5c60ebace53775f1cc700dce03b3d742bbb57a',
+  'darwin-arm64': '249230c523fc20284f09e5f944511769cc4662a0e5799b37dbe545bd8d887618',
+  'darwin-x64': '671920b2761e3bb95c2c2392d7500e1452d49662102b76c9e1125dbd00adf479',
+  'linux-arm64': '55193c39ec51dd1c4629b69717761f1ce4ff2fa1f119f8d9d99e5a23c27546ef',
+  'linux-x64': '90de4f327e39b750d9592f5c5254b398f43b5dbc6faa91dc688b7006966ed7e5',
+  'linux-arm64-musl': 'd2d5cae70e2ccbcf85a6fa04b40b302c92d4aa22b26926f2162a3ddf9a72bc93',
+  'linux-x64-musl': '2bc73f664d12b392fbe6d492e6b947734dc0b23d8b957749bef34c728a02b092',
 }
 
 /** omp's `AGENT_CLIS.omp.binarySha256`, keyed by its release assets' names
  *  (`omp-<platform>`). */
 const OMP_BINARY_SHA256: Partial<Record<string, string>> = {
-  'darwin-arm64': '2fe420bbd00f81899816e51cbeeb9593afa59d9368d62c9d3e78535d540e32f6',
-  'darwin-x64': '8d62502eede8c7a43311798434d0a31a1c024a3abc56bedc4da200cccf94fea1',
-  'linux-arm64': '237ede0f4994d61f523802c4cf562d4e48bae74c188add792d06d051b907cecf',
-  'linux-x64': '6ceef04430851bb1050c6fda3af467412eb44a11df0a6ff8121fe601013c5415',
-  'linux-musl-arm64': '69fda114c77a0c146b916ab76047ca603c00fa69068627f5b9ba52f9662636a0',
-  'linux-musl-x64': '6cb67da8e3c8374ec4a12df1b5c65646492c2cb139fa4d2c02b0f6ec5ce9da61',
+  'darwin-arm64': 'de4fa2003e334dcf82eaef09349a62117fb0d822e4d280b785dfa7560f52e26f',
+  'darwin-x64': 'cd9315fb929cfd2028ce9e1538c92184465e6e3fe5ab3b2b8e8ea944f9bc658e',
+  'linux-arm64': 'f10129bb10f23627e532d045ea83163c5e6d02ed6d9c2579377f43488cc2f1db',
+  'linux-x64': 'db61442cb892ff15771242432255121a56adc16f8204dbe0f4fd8dc042e36d14',
+  'linux-musl-arm64': '5cdf7ada1f740daa840b324d1bc2d4b81719ce5d02df8fbacbd612af64620c25',
+  'linux-musl-x64': '15b6c17bb84d03010cf2fc77a3cf2ad1ad95f3a7794a6286e6d589cd3f97ed87',
 }
 
 /**
@@ -200,19 +200,19 @@ const OMP_BINARY_SHA256: Partial<Record<string, string>> = {
 export const AGENT_CLIS = {
   claude: {
     package: '@anthropic-ai/claude-code',
-    version: '2.1.328',
+    version: '2.1.354',
     binarySha256: CLAUDE_BINARY_SHA256,
   },
   codex: {
     package: '@openai/codex',
-    version: '0.170.0',
-    installScriptSha256: '5a8eea5c3716b555fd8e539db7e5b0e7470bcee5693191b4758a0de373624a70',
+    version: '0.178.0',
+    installScriptSha256: 'a1b306ce2341477eb7d1394055936020e2e1e2889ef02381b2265b57b37b991d',
   },
   opencode: { package: '@opencode/cli', version: '2.2.7' },
-  pi: { package: '@earendil-works/pi-coding-agent', version: '1.5.2' },
+  pi: { package: '@earendil-works/pi-coding-agent', version: '1.10.0' },
   omp: {
     package: '@oh-my-pi/pi-coding-agent',
-    version: '19.0.1',
+    version: '19.8.6',
     binarySha256: OMP_BINARY_SHA256,
   },
 } as const satisfies Record<AgentTool, {
@@ -226,10 +226,10 @@ export const AGENT_CLIS = {
  * The ACP adapter each tool uses in `acp` mode. The image install steps, the
  * host preflight and the driver's launch profiles all derive from this.
  *
- * `needsCli`: the adapter drives the CLI (codex-acp runs `codex app-server`,
- * pi-acp runs `pi --mode rpc`), so the CLI must be on PATH. claude's adapter
- * bundles its own SDK; opencode's and omp's adapters are the CLI itself
- * (`opencode acp`, `omp acp`).
+ * `needsCli`: the adapter drives the CLI (claude-agent-acp runs `claude`
+ * rather than the copy its SDK bundles, codex-acp runs `codex app-server`,
+ * pi-acp runs `pi --mode rpc`), so the CLI must be on PATH. opencode's and
+ * omp's adapters are the CLI itself (`opencode acp`, `omp acp`).
  *
  * `verified`: the version whose advertised session modes yaac maps to
  * permission postures. An adapter that drops a mode fails silently, so a
@@ -239,13 +239,13 @@ export const ACP_ADAPTERS = {
   claude: {
     binary: 'claude-agent-acp',
     package: '@agentclientprotocol/claude-agent-acp',
-    verified: '0.109.0',
-    needsCli: false,
+    verified: '0.119.0',
+    needsCli: true,
   },
   codex: {
     binary: 'codex-acp',
     package: '@agentclientprotocol/codex-acp',
-    verified: '2.8.0',
+    verified: '2.16.1',
     needsCli: true,
   },
   opencode: {
@@ -257,7 +257,7 @@ export const ACP_ADAPTERS = {
   pi: {
     binary: 'pi-acp',
     package: 'pi-acp',
-    verified: '0.0.34',
+    verified: '0.0.36',
     needsCli: true,
   },
   omp: {

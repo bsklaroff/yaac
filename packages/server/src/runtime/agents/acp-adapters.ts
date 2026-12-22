@@ -27,9 +27,9 @@ export interface AcpAdapterProfile extends AcpSessionProfile {
   env(spec: AgentLaunchSpec): string[]
   /**
    * How the model is set: `env` (or argv) at launch, or `set_config_option` (the
-   * `model` config option) after the handshake. Never `session/set_model`:
-   * opencode v2 removed it and pi-acp 0.0.34 answers "Method not found",
-   * while both advertise `model` in `configOptions`.
+   * `model` config option) after the handshake. Never `session/set_model`,
+   * which opencode v2 removed; both adapters that take the model after the
+   * handshake advertise `model` in `configOptions`.
    */
   modelVia: 'env' | 'set_config_option'
   /**
@@ -82,12 +82,17 @@ const PROFILES: Record<AgentTool, AcpAdapterProfile> = {
    * The CLI withholds its Artifact tools from Agent SDK sessions, which is
    * how the adapter starts it, unless `CLAUDE_CODE_ARTIFACT` is set. The
    * TUI gets them by default, so the chat pane opts in to match.
+   *
+   * `CLAUDE_CODE_EXECUTABLE` makes it run the pinned CLI on PATH, the one a
+   * `tui` agent runs, rather than the copy its SDK bundles, which lags the
+   * CLI's releases and so its models.
    */
   claude: {
     bootsEarly: true,
     argv: () => [ACP_ADAPTERS.claude.binary],
     env: (spec) => [
       'CLAUDE_CODE_ARTIFACT=1',
+      'CLAUDE_CODE_EXECUTABLE=claude',
       ...(spec.model !== undefined ? [`ANTHROPIC_MODEL=${claudeModelArg(spec.model)}`] : []),
     ],
     modeIds: {
@@ -115,9 +120,11 @@ const PROFILES: Record<AgentTool, AcpAdapterProfile> = {
    * after each turn to guess the next prompt, which yaac never shows.
    *
    * Its four modes are presets of codex's approval × sandbox grid, one per
-   * posture the TUI offers. Its default is `agent`, weaker than
-   * `accept-edits`, which is why a failed `session/set_mode` steps down to a
-   * stricter mode and is shown in the pane rather than only logged.
+   * posture the TUI offers. A session opens in the mode `CODEX_CONFIG`
+   * describes, so no `session/set_mode` follows. Without that config it
+   * opens in `agent`, weaker than `accept-edits`, which is why a failed
+   * `session/set_mode` steps down to a stricter mode and is shown in the
+   * pane rather than only logged.
    *
    * Reports its thread's running/idle state unasked (`agentRunningReport`),
    * goal continuations included.
@@ -173,9 +180,9 @@ const PROFILES: Record<AgentTool, AcpAdapterProfile> = {
    * not postures, so pi is `bypass`-only. Its asks are extension questions, so they are
    * forwarded even under `bypass`.
    *
-   * An extension can start a run (`sendMessage` with `triggerTurn`). The
-   * pi-acp patch adopts it, reporting its start and queueing prompts behind
-   * it.
+   * An extension can start a run (`sendMessage` with `triggerTurn`).
+   * pi-acp queues prompts behind it, and the pi-acp patch reports it as
+   * running.
    */
   pi: {
     argv: () => [ACP_ADAPTERS.pi.binary],

@@ -61,16 +61,19 @@ describe('startContainerlessDriver', () => {
       }
       return Promise.resolve({ stdout: '', stderr: '' })
     })
-    // claude was used at an older pin; pi already has the current one; codex
-    // was never used here.
+    // claude was used at an older pin; pi already has the current one. Only
+    // codex's adapter was used, at an older pin, and codex-acp drives codex,
+    // so codex counts as used too.
     installed('claude', '0.0.1')
     installed('pi', '0.0.1')
     installed('pi', AGENT_PACKAGES.pi.version)
+    installed('codex-acp', '0.0.1')
 
     await startContainerlessDriver(sinks)
 
-    const claude = AGENT_PACKAGES.claude
-    await vi.waitFor(() => expect(fs.existsSync(path.join(agentPackagePrefix(claude), 'bin', 'claude'))).toBe(true))
-    expect(npm).toEqual([`${claude.package}@${claude.version}`])
+    const { claude, codex } = AGENT_PACKAGES
+    await vi.waitFor(() => expect(fs.existsSync(path.join(agentPackagePrefix(codex), 'bin', 'codex'))).toBe(true))
+    const spec = (p: { package: string; version: string }): string => `${p.package}@${p.version}`
+    expect([...npm].sort()).toEqual([spec(claude), spec(codex), spec(AGENT_PACKAGES['codex-acp'])].sort())
   })
 })

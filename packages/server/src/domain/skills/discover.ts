@@ -291,16 +291,14 @@ async function piReaders(projectId: string, repo: RepoTier): Promise<SkillReader
 
 async function ompReaders(projectId: string, repo: RepoTier): Promise<SkillReader[]> {
   const dir = ompDir(projectId)
-  const claudeHome = claudeDir(projectId)
-  // Like pi's, with omp's own dirs, plus Claude's: the repo's by default, and
-  // Claude's home because omp reads it whenever `CLAUDE_CONFIG_DIR` is set,
-  // as every workspace sets it (checked against 19.0.1). No plugin tier.
+  // Like pi's, with omp's own dirs, plus the repo's Claude ones. omp reads
+  // no tool's user-level config, Claude's home included (checked against
+  // 19.8.6). No plugin tier.
   return [
     repoReader(repo, '.omp/skills'),
     personalReader('omp', await toolHome(projectId, dir), dir, 'agent/skills'),
     repoReader(repo, '.agents/skills'),
     repoReader(repo, '.claude/skills'),
-    personalReader('claude', await toolHome(projectId, claudeHome), claudeHome, 'skills'),
   ]
 }
 

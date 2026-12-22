@@ -254,8 +254,8 @@ hand-started one reports as well:
 Each tool also ends its conversation (claude's and codex's `SessionEnd`, pi's
 `session_shutdown`, the plugin's dispose), which clears the option when the
 agent quits. That matters in a shell pane that outlives the agent. (Verified
-against claude 2.1.328, codex-cli 0.170.0, pi 1.5.2, omp 19.0.1 and
-@opencode/cli 2.2.7.)
+against claude 2.1.354, pi 1.10.0, omp 19.8.6 and @opencode/cli 2.2.7;
+codex's hooks against codex-cli 0.170.0.)
 
 A conversation is **active** exactly when a live agent names it. A pane option
 dies with its pane, and a new pod's tmux starts with none, so a previous pod's
@@ -463,11 +463,13 @@ the project's shared tool homes, so under k8s a pod can reach only its own
 conversations. Agent *config* (settings, `.claude.json`, credentials, skills,
 plugins, `config.toml`) stays shared on purpose.
 
-One tool reads another's: omp loads Claude Code's user config whenever
-`CLAUDE_CONFIG_DIR` is set, as every workspace sets it. So the project's
-Claude skills, and the MCP servers in its `.claude.json` with any secrets in
-their config, reach its omp workspaces too. Claude's `settings.json` hooks do
-not (checked against omp 19.0.1).
+No tool reads another's home: omp reads only the repo's Claude config
+(`.claude/skills` and the like), not the project's Claude home, so neither
+Claude's skills nor the MCP servers in its `.claude.json` reach omp
+workspaces. Because every workspace sets `CLAUDE_CONFIG_DIR`, omp's first TUI
+launch would offer to copy that home's config into its own, in a dialog that
+swallows the pasted prompt, so yaac writes the marker that says the offer
+already ran (`ensureOmpSettings`; checked against omp 19.8.6).
 
 | `history/<id>/…` | Holds | k8s | containerless |
 |---|---|---|---|

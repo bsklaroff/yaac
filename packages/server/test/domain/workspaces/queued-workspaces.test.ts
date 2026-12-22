@@ -565,7 +565,7 @@ describe('updateQueuedWorkspace', () => {
     expect((await updateQueuedWorkspace(local, entry.id, { effort: 'max', model: 'claude-opus-4-7' })).effort)
       .toBe('max')
     expect((await updateQueuedWorkspace(local, entry.id, { model: 'claude-opus-4-6' })).effort).toBe('max')
-    expect(await updateQueuedWorkspace(local, entry.id, { model: 'claude-opus-4-5' })).not.toHaveProperty('effort')
+    expect(await updateQueuedWorkspace(local, entry.id, { model: 'claude-haiku-4-5' })).not.toHaveProperty('effort')
     await expect(updateQueuedWorkspace(local, entry.id, { effort: 'low' })).rejects.toThrow(/no effort setting/)
 
     const retooled = await updateQueuedWorkspace(local, entry.id, { tool: 'codex' })

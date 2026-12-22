@@ -8,10 +8,9 @@ import { installOmpWrapper } from '../omp-homes.js'
 /**
  * Installs the wrapper over a prefix laid out as the image and the
  * containerless install leave omp's binary, with a stand-in binary that
- * prints the homes it was given and, for `--help`, "unpacks" the add-on
- * variant it is told to the way omp does, on a CPU that cannot load the
- * modern one. Then moves the prefix, as the containerless install renames
- * its staging prefix.
+ * prints the homes it was given and, for `config list`, "unpacks" the
+ * add-on the way omp does. Then moves the prefix, as the containerless
+ * install renames its staging prefix.
  */
 describe('installOmpWrapper', () => {
   let dir: string
@@ -20,20 +19,16 @@ describe('installOmpWrapper', () => {
     for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true })
   })
 
-  /** `unpacks`: the variants it writes when asked to. */
-  const standIn = (unpacks: string[]): string => `#!/bin/sh
-if [ "$1" = --help ]; then
-  variant=\${PI_NATIVE_VARIANT:-baseline}
-  case " ${unpacks.join(' ')} " in *" $variant "*)
-    mkdir -p "$PI_NATIVES_DIR/1.0.0" && (umask 022; : > "$PI_NATIVES_DIR/1.0.0/addon-$variant.node") ;;
-  esac
-  [ "$variant" != modern ] || { echo 'cannot load modern' >&2; exit 1; }
+  /** `unpacks`: whether it writes the add-on when asked to. */
+  const standIn = (unpacks: boolean): string => `#!/bin/sh
+if [ "$1 $2" = "config list" ]; then
+  ${unpacks ? 'mkdir -p "$PI_NATIVES_DIR/1.0.0" && (umask 022; : > "$PI_NATIVES_DIR/1.0.0/addon.node")' : ':'}
   [ -z "$FAIL" ] || { echo "$FAIL" >&2; exit 1; }
   exit 0
 fi
 echo "$PI_CODING_AGENT_DIR|$PI_CODING_AGENT_SESSION_DIR|$PI_NATIVES_DIR|$*"
 `
-  const stage = (unpacks = ['modern', 'baseline']): string => {
+  const stage = (unpacks = true): string => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yaac-omp-homes-'))
     dirs.push(dir)
     const binary = path.join(dir, 'staging', 'lib', 'omp', 'omp')
@@ -49,10 +44,10 @@ echo "$PI_CODING_AGENT_DIR|$PI_CODING_AGENT_SESSION_DIR|$PI_NATIVES_DIR|$*"
     const omp = path.join(prefix, 'bin', 'omp')
     const natives = path.join(prefix, 'lib', 'omp', 'natives')
 
-    // Both x64 variants are unpacked at install, group-writable, since a
-    // pod at another uid cannot unpack the one its CPU picks.
-    expect(fs.readdirSync(path.join(natives, '1.0.0')).sort()).toEqual(['addon-baseline.node', 'addon-modern.node'])
-    for (const f of ['', '1.0.0', '1.0.0/addon-modern.node']) {
+    // The add-on is unpacked at install, group-writable, since a pod at
+    // another uid cannot unpack it.
+    expect(fs.readdirSync(path.join(natives, '1.0.0'))).toEqual(['addon.node'])
+    for (const f of ['', '1.0.0', '1.0.0/addon.node']) {
       expect(fs.statSync(path.join(natives, f)).mode & 0o020, f).not.toBe(0)
     }
 
@@ -86,18 +81,14 @@ echo "$PI_CODING_AGENT_DIR|$PI_CODING_AGENT_SESSION_DIR|$PI_NATIVES_DIR|$*"
     expect(fs.readFileSync(omp, 'utf8')).toBe(first)
   })
 
-  it('fails the install when omp leaves out an add-on, rather than leaving a pod to unpack one', () => {
-    expect(() => installOmpWrapper(stage([]))).toThrow(/unpacked no \S+ native add-on/)
-    // On x64 a pod whose CPU lacks AVX2 could not load omp without baseline.
-    if (process.arch === 'x64') expect(() => installOmpWrapper(stage(['modern']))).toThrow(/unpacked no \*-baseline\.node/)
-    // Builds other than linux glibc embed baseline alone.
-    expect(() => installOmpWrapper(stage(['baseline']))).not.toThrow()
+  it('fails the install when omp leaves out the add-on, rather than leaving a pod to unpack it', () => {
+    expect(() => installOmpWrapper(stage(false))).toThrow(/unpacked no native add-on/)
   })
 
   it('fails the install with omp\'s own words when it cannot run here', () => {
     process.env.FAIL = 'version GLIBC_2.99 not found'
     try {
-      expect(() => installOmpWrapper(stage())).toThrow(/omp --help failed: version GLIBC_2\.99 not found/)
+      expect(() => installOmpWrapper(stage())).toThrow(/omp config list failed: version GLIBC_2\.99 not found/)
     } finally {
       delete process.env.FAIL
     }

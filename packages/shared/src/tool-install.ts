@@ -44,9 +44,9 @@ export interface AgentPackage {
 
 /** Packages yaac patches after installing; see `AgentPackage.patch`. */
 const PATCHES: Record<string, AgentPackage['patch']> = {
-  'claude-agent-acp': { script: 'claude-agent-acp.js', entry: 'dist', revision: 4 },
-  'pi-acp': { script: 'pi-acp.js', entry: 'dist/index.js', revision: 7 },
-  omp: { script: 'omp-homes.js', entry: 'omp', revision: 3 },
+  'claude-agent-acp': { script: 'claude-agent-acp.js', entry: 'dist', revision: 5 },
+  'pi-acp': { script: 'pi-acp.js', entry: 'dist/index.js', revision: 8 },
+  omp: { script: 'omp-homes.js', entry: 'omp', revision: 4 },
 }
 
 /**

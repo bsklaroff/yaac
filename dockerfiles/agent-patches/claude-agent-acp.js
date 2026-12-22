@@ -103,10 +103,9 @@ function yaacIdleCompaction() {
   'v1/acp-agent.js': [
     {
       name: 'start the session in the mode session/new names',
-      anchor: `            resume: params._meta?.claudeCode?.options?.resume,
+      anchor: `                ? await this.createSession(request)
 `,
-      insert: 'after',
-      text: `            permissionMode: params._meta?.claudeCode?.options?.permissionMode,
+      text: `                ? await this.createSession(request, { permissionMode: params._meta?.claudeCode?.options?.permissionMode })
 `,
     },
   ],
