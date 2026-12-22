@@ -65,7 +65,7 @@ go-memdb is licensed MPL-2.0. This crate takes its ideas, not its code.
 
 `memtables` is an in-memory database of typed records, in tables, with
 declared indexes, write transactions, immutable snapshots, and the
-changes of each commit. It does no I/O, starts no thread, and links no
+writes of each commit. It does no I/O, starts no thread, and links no
 C. It is generic: nothing in it names Pamir, a role, or a kind.
 
 ### Tables and indexes
@@ -117,12 +117,12 @@ tx.remove::<Pod>(&key);
 let saved = tx.savepoint();
 // ...
 tx.rollback_to(saved);            // undo what came after, at no cost
-let (db, changes) = tx.commit();  // the new database, and what changed
+let (db, writes) = tx.commit();   // the new database, and what was written
 ```
 
 A write transaction holds a copy of the database's root, and every
 write changes the copy, with each index kept current. `commit` gives
-the new root and the changes. Dropping the transaction is its abort.
+the new root and the writes. Dropping the transaction is its abort.
 Since the maps are persistent, a savepoint is a copy of the root, and
 rolling back to it is putting the copy back. go-memdb has no
 savepoints. pamird needs them, since one commit holds several changes,
@@ -132,16 +132,18 @@ A `put` that a unique index refuses returns an error, and writes
 nothing. A read transaction is a snapshot: `db.read()`, or the database
 itself, since a database is never changed in place.
 
-### Changes
+### Writes
 
-A commit's changes are a list of every row it changed, with the table,
+A commit's writes are a list of every row it changed, with the table,
 the key, and the row before and after, collapsed to each row's net
 effect, as go-memdb's `Changes()` is. They are what a caller stores, and
-what a watch is told. The crate keeps no history of them.
+what a watch is told. The crate keeps no history of them. They are named
+writes because a change, in pamird, is what a role is asked to do, and
+one commit holds several.
 
 ### Watches
 
-The first version gives a commit's changes, and nothing more: a caller
+The first version gives a commit's writes, and nothing more: a caller
 that serves watches matches them against what each watch asked for. A
 watch on a query's result, as go-memdb's `WatchCh` is, waits for
 pamird's API to say what its watches are ("Open questions").
@@ -164,10 +166,9 @@ pamird's API to say what its watches are ("Open questions").
   change, and rolls back to it where `decide` refuses, so each change is
   decided against the state the changes before it in its commit left,
   as now.
-- **The thread stores the changes.** A commit's changes are its writes:
-  a row after the commit is a put, and a row with none after it is a
-  removal. The rest of the thread, its store, its commits, its rewrites,
-  and its failures, is as built.
+- **The thread stores the commit's writes.** A row after the commit is a
+  put, and a row with none after it is a removal. The rest of the thread,
+  its store, its commits, its rewrites, and its failures, is as built.
 - **Snapshots are as now:** the committed database, published for the
   loop.
 
@@ -222,7 +223,7 @@ without its indexes, on the records plan's first records.
   savepoints, rollbacks, and commits.
 - **Snapshots.** A snapshot taken before a commit reads as it did, after
   any number of later commits.
-- **Changes.** A commit's changes, applied to the database before it,
+- **Writes.** A commit's writes, applied to the database before it,
   give the database after it.
 - **Unique indexes.** A duplicate is refused, and the transaction is as
   it was before the `put`.
@@ -240,7 +241,7 @@ without its indexes, on the records plan's first records.
   on the row's type, or from options in the role's `.proto` files, where
   each kind's message is.
 - **Watches.** Whether pamird's API needs a watch on a query's result,
-  as go-memdb's are, or only each commit's changes.
+  as go-memdb's are, or only each commit's writes.
 - **Where it begins.** In its own repository from the first commit, or
   as a crate in Pamir's workspace that has no dependency on the rest,
   moved out once its API holds. The second is cheaper while the records
@@ -249,11 +250,11 @@ without its indexes, on the records plan's first records.
 ## Order of work
 
 1. **The crate**, with tables, indexes, transactions, savepoints,
-   snapshots, and changes, and the tests above, in its own repository.
+   snapshots, and writes, and the tests above, in its own repository.
 2. **`pamir-database` on it.** `Records` gives a schema and a
    `decide` over a transaction, the thread rebuilds the state with
    `put`, takes a savepoint before each change, and stores each commit's
-   changes. Its tests' records become a table with an index. Nothing of
+   writes. Its tests' records become a table with an index. Nothing of
    the store changes.
 3. **The records plan** declares each role's kinds and indexes on it.
 4. **Watches**, when the API plan designs them.
