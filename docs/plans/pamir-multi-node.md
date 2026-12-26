@@ -32,17 +32,18 @@ placement. Here it also holds the node list and every join token, spent
 or not, and a placement names a node.
 
 - **A placement is committed before its node is asked to start the
-  pod.** A pod id runs in at most one place, and a node that cannot be
+  pod.** A pod's name runs in at most one place, and a node that cannot be
   reached cannot be asked what it runs. A control role that restarted
   while a node was cut off, and knew its pods only from the nodes, would
-  let one of that node's ids start elsewhere. With the placement in its
-  own database it holds the id until the node is fenced or declared
-  dead ("A pod id runs in at most one place").
+  let one of that node's pods start elsewhere under its name. With the
+  placement in its own database it holds the name until the node is
+  fenced or declared dead ("A pod's name runs in at most one place").
 - **A node's connection made again is a comparison**, the one a single
   machine makes when pamird starts (docs/plans/pamir.md "The two roles
-  agree by comparing, whenever they meet"), with one row more: a pod the
-  node has, which the control role has since placed elsewhere, is
-  stopped there before anything of it is carried.
+  agree by comparing, at each full sync"), and it covers one case more
+  with no rule of its own: a pod the node has, which the control role
+  has since placed elsewhere, is not asked of that node, and is stopped
+  there before anything of it is carried.
 - **The keys are not in it.** The control role's private keys are files
   of root's, so a copy of the database is not a copy of them. The
   database still holds every pod's spec, and a copy of it is kept as
@@ -101,7 +102,7 @@ its root secret, its expiry dates or its dependence on clocks:
 | Join material | the control role's address, a join token (a random secret good for one join), and the fingerprint of the certificate its join listener shows | the first-boot user data of the one machine the token was made for | becoming that worker node, nothing else |
 | A node's key | a WireGuard key pair made on the node, whose private key never leaves it | each node, root only | being that node's end of the tunnel, its address there, and so speaking for the pods placed on it |
 | The control role's keys | its WireGuard key pair, and the key of its join listener | the control node, root only | being the control role to every node |
-| The node list | each node's name, public key and tunnel address | the control role, in its database | the one record of which nodes may connect |
+| The node list | each node's id, name, public key and tunnel address | the control role, in its database | the one record of which nodes may connect |
 | The cloud's token | what the cloud's API takes to create and delete servers and disks | the provider, a program of its own ("Providers"), and nothing else | growing, shrinking and fencing the fleet |
 
 At join the node makes its key pair and sends the token and its public
@@ -121,6 +122,10 @@ shared filesystem's own traffic is another matter, and not settled
   keepalive and a send timeout on connections between machines, which
   closes what the far end can no longer answer within seconds (spike
   1).
+- **Each node has an id**, a UUID the control role makes when the node
+  joins, as each pod and each namespace has. A record that refers to a
+  node names it by the id, so a node that joins under a removed node's
+  name is never taken for the earlier one.
 - **The keys in use change by themselves.** WireGuard agrees new session
   keys every few minutes, so what was recorded is not opened by a key
   stolen later.
@@ -178,14 +183,16 @@ images"), so its root reads and writes every project's files there, as a
 node of the cluster can today. Workers connect only to
 the control node, so none reaches another directly.
 
-**A pod id runs in at most one place.** A node whose pamird has
+**A pod's name runs in at most one place.** A node whose pamird has
 been away longer than a restart takes is reported as unknown, never
 rescheduled from. Its pods may be running still, with the shared tier
-mounted, so their ids stay held: a start of one of them elsewhere is
-refused, naming the node, until that node is one of two things.
+mounted, so their names stay held: a start of one of them elsewhere is
+refused, naming the node, until that node is one of two things. A removal
+asked of one waits as long, and the pod is listed as being removed on a
+node that is unknown.
 
 - **Fenced.** The provider has powered it off. A start that meets a held
-  id asks for this itself where Pamir's config lets it for that node, the
+  name asks for this itself where Pamir's config lets it for that node, the
   operator's choice, since powering a machine off stops every namespace's
   pods on it. It is how a disk is moved off such a node ("Storage and
   images").
@@ -193,8 +200,8 @@ refused, naming the node, until that node is one of two things.
   machine no provider can power off. It is the operator's word that
   nothing runs there.
 
-Either way the node's pods are reported as died with it and their ids are
-free. A node that comes back after that stops any pod the control role
+Either way the node's pods are reported as lost with it and their names
+are free. A node that comes back after that stops any pod the control role
 has since started elsewhere, before it does anything else. Its relay may
 reconnect before its pamird does, and carries nothing of such a pod
 meanwhile: the control node's relay holds the placement that moved, and
@@ -273,10 +280,10 @@ tunnels).
 memory pod are wanted: a pod on each node, handed to each as it joins.
 That is for an operator pod and for a tenant pod alike, with whatever
 `restart` it was given. docs/plans/pamir.md has every pod as one record
-under one id of its namespace ("Every pod is one kind of record"), and
+under one name of its namespace ("Every pod is one kind of record"), and
 what such a request is there is not designed: what each node's pod is
 called, how a restart, a new spec or a removal reaches all of them, what
-a caller list by id makes of them, and what a node that joins later is
+a caller list by name makes of them, and what a node that joins later is
 handed.
 
 ## Providers
@@ -310,7 +317,7 @@ Every decision stays pamird's: that a pod fits nowhere, that a
 node is empty, where a disk may attach, that a node is to be fenced. The
 provider carries them out and decides none. While it is down nothing
 grows, is fenced or has a disk moved, and what waits on those waits: a
-start that needs a node, or a held id's node fenced, is answered as still
+start that needs a node, or a held name's node fenced, is answered as still
 waiting, not as failed.
 
 ## Storage and images
@@ -452,7 +459,7 @@ there.
 1. **Carrying a socket between machines, in a WireGuard tunnel.** A
    pod's socket on one machine reached from a program on another over a
    connection between the relays inside the tunnel, in both directions,
-   with the pod's id attached, and a connection stamped with a pod placed
+   with the pod's name attached, and a connection stamped with a pod placed
    on another node refused by the address it came from. The worker
    behind NAT: the control node dials it once its tunnel is up, and again
    after an idle hour. The tunnel's interface in a namespace of its own,
@@ -501,10 +508,10 @@ there.
 
    Not run: two real machines; TLS in the kernel with the relays
    splicing; pamird's own connection through the tunnel.
-2. **Rejoining.** Cut a node off and start its pod's id elsewhere: the
+2. **Rejoining.** Cut a node off and start a pod under its pod's name elsewhere: the
    start is refused while the node is only unknown, and goes through once
    the node is fenced. Then declare a cut-off node dead without powering
-   it off, start its pod's id elsewhere, reconnect it, and confirm the
+   it off, start a pod under its pod's name elsewhere, reconnect it, and confirm the
    first copy is stopped before anything of it is reachable again.
 3. **Moving a disk.** A pod holding a disk on a node that goes unknown: the
    node powered off through the provider, the disk detached and attached
@@ -516,8 +523,8 @@ there.
 
 - **Carrying images between nodes** rather than pulling from a registry.
 - **What becomes of a pod with `restart: always` whose node is fenced
-  or declared dead.** "A pod id runs in at most one place" has that
-  node's pods reported as died and their ids free, and
+  or declared dead.** "A pod's name runs in at most one place" has that
+  node's pods reported as lost and their names free, and
   docs/plans/pamir.md has a pod with `restart: always` stay until it is
   removed. Whether its record survives its node, and where it is then
   started, is deferred.

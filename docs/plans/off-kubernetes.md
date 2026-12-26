@@ -244,8 +244,8 @@ run on every node, the memory pod in Pamir's `system` namespace since it
 serves the whole machine. On one machine that is two operator pods; how
 one request asks for a pod on every node is not designed
 (docs/plans/pamir-multi-node.md "Placement"). The server, the proxy and
-the tunnels run under runc and the router under gVisor, all four in the
-namespace's user mapping, so that root in one of them is no root on the
+the tunnels run under runc and the router under gVisor, all four
+user-mapped, so that root in one of them is no root on the
 host (docs/plans/pamir.md "A user-mapped runc pod's network namespace is
 its user namespace's"). mountd and the memory pod run unmapped: mountd's
 mounts have to appear on the host, and the memory pod kills a pod
@@ -470,8 +470,8 @@ with no behavior change:
   uninstall leaves it (docs/plans/pamir.md "Every pod belongs to a
   namespace"). It writes `install.json` and registers the origin. An
   upgrade restarts those pods with their new specs, which replaces them
-  (docs/plans/pamir.md "An id names one pod, and a number each run of
-  it"). It refuses a data dir recorded as another kind.
+  (docs/plans/pamir.md "A pod has a name, and each run of it a
+  number"). It refuses a data dir recorded as another kind.
 - **Install runs where Pamir runs.** It builds yaac's images on that
   machine, into its containerd, so it never pushes an image and needs no
   registry token, and an image is always built for the architecture that
@@ -489,8 +489,8 @@ with no behavior change:
   those pods and `uninstall` removes them, which a namespace's socket
   does to no operator pod, so they are root's, as install is. `start`
   starts the stopped pods again, which is a restart of each
-  (docs/plans/pamir.md "An id names one pod, and a number each run of
-  it"). `check` runs mountd's gate (bind into a probe sandbox and enter
+  (docs/plans/pamir.md "A pod has a name, and each run of it a
+  number"). `check` runs mountd's gate (bind into a probe sandbox and enter
   it) and the socket plan's acceptance test.
 - **Starts.** A start asks Pamir for a generic sandbox and binds it, the
   path a start with no spare takes under k8s.
@@ -502,8 +502,8 @@ with no behavior change:
 - **Observation.** Pamir's watch stream, plus a listing on resync. Death
   cause comes from the exit status and OOM events it reports. The
   `pod-stopped` death cause keeps its name. A sandbox's spec does not
-  ask to be removed when it ends (docs/plans/pamir.md "An id names one
-  pod, and a number each run of it"): its record waits for the server,
+  ask to be removed when it ends (docs/plans/pamir.md "A pod has a name,
+  and each run of it a number"): its record waits for the server,
   which may have been down when it died, as the pod's object waits
   today, but only for as long as yaac's namespace keeps a run that has
   ended (docs/plans/pamir.md "Each run is kept for a while, and then all
@@ -636,7 +636,8 @@ and removes machines. What the driver adds on top:
 - **A lost node** is a lost workspace, restarted elsewhere by its owner, as
   today. The restart's start is refused until the lost node is fenced,
   which the start asks for where the install's config lets it
-  (docs/plans/pamir-multi-node.md "A pod id runs in at most one place"),
+  (docs/plans/pamir-multi-node.md "A pod's name runs in at most one
+  place"),
   so two copies of a workspace never write the shared tier at once.
 - **`infra/hetzner-k3s`** becomes a stack that installs containerd, runsc
   and pamird, with its autoscaler replaced by Pamir's

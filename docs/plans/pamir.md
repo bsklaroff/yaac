@@ -115,7 +115,7 @@ never asks") and the statuses the relay writes back are Pamir's state
 files. They are all that its services share while they run, but for
 the resolver's sockets, which pamird hands the relay (below). A pod's
 file holds
-what the relay needs and no more: the pod's id and namespace, its run
+what the relay needs and no more: the pod's name and namespace, its run
 number, whether it is an operator pod or a tenant pod ("Pods are of two
 kinds"), its labels, its egress proxy, its upstreams, its listeners with
 who may open each, the version of the format its netshim speaks ("The
@@ -215,11 +215,11 @@ program finds the directory as it left it.
   relay writes").
 
   A status file belongs to one run, as the socket directory does: each
-  is named by the pod's namespace, its id and its run number, joined by
+  is named by the pod's namespace, its name and its run number, joined by
   dots. The run number is from a counter the worker role keeps in its
   database for the whole node, so no two runs share one, not even two
-  under an id whose pod was removed between them. A pod started again
-  under its id therefore waits for a file only the relay's reading of
+  under a name whose pod was removed between them. A pod started again
+  under its name therefore waits for a file only the relay's reading of
   its new pod file can make, and never takes the last run's status for
   an answer. A watch for the pod's socket did: it took an earlier run's
   socket for the new one, and that pod's first dial failed (spike 45).
@@ -534,7 +534,7 @@ own:
 | | The control role's | The worker role's, on every node |
 |---|---|---|
 | Is the record of | what was asked for | what is there |
-| Holds | Pamir's config; each pod's spec as it was sent, who manages it, whether it is restarted, where it was placed, and the last its node said of it | each of its pods' specs as pamird filled it in, each run of each pod with its containers' exit statuses, the node's own settings as it last applied them, its counters, and the last of Pamir's config it was sent for its netwall |
+| Holds | Pamir's config; each pod's spec with every default filled in, who manages it, whether it is restarted, where it was placed, and the last its node said of it | each of its pods' specs as the control role sent it, each run of each pod with its containers' exit statuses, the machine's own settings as it last applied them, its counters, and the last of Pamir's config it was sent: what its netwall, its files for the relay, and its keeping of runs are worked out from |
 | Is written by | the control role alone | the worker role alone |
 
 A pamird that restarts finds its pods still running and takes them up
@@ -584,14 +584,15 @@ read only at a start.
   one everything it was handed while its last commit ran, so fifty
   starts at once cost a commit or two and not fifty. It decides each
   change against the state the changes before it left, so two starts
-  under one id in one commit are told apart. Each change is still whole
+  under one name in one commit are told apart. Each change is still whole
   or absent by itself: one the role refuses was never written, and is
   answered as refused, and the others stand. Not run.
 - **The schema changes by protobuf's rules**, and a change that older
-  builds could not read whole takes a migration, which registers the
+  builds could not read whole needs a migration, which registers the
   schema it makes. The store keeps each migration's id and its schema's
-  hash, and a pamird refuses a store that has had a migration it does
-  not know.
+  hash, and a pamird refuses a store that has had a migration it does not
+  know. A spec and each piece of the config are messages of the records'
+  own, which the API's follow.
 - **What is removed leaves the file within a day.** redb overwrites no
   freed page, so a removed or replaced value stays in the file until the
   thread rewrites the store into a new file: at each start, once the
@@ -604,32 +605,45 @@ read only at a start.
   registry's files under `/run`, written again from these at each
   start; watch versions and the registry's index, which are memory's.
 
-**The two roles agree by comparing, whenever they meet**: when pamird
+**The two roles agree by comparing, at each full sync**: when pamird
 starts, and on several machines whenever a node's connection is made
 again. Neither writes the other's facts, so nothing has to be voted on.
-The worker role says which pods it has and how each is, and the control
-role holds that against its own:
+The control role sends a node no command. It says which pods the node
+should have, each with its id and its generation, a count of the starts
+and restarts asked for it, and the node says which pods it has and how
+each is. Each acts on the difference, at each full sync and at every
+change after:
 
-| The control role has the pod as | The worker role | Then |
+| The node is asked for | The node has | Then |
 |---|---|---|
-| placed on this node | has it, running or ended | they agree, and the control role takes the node's word for how it is |
-| asked of this node, the start not yet answered | has it | it is placed |
-| asked of this node, the start not yet answered | has none | the start never happened. The control role drops its record, and the start sent again runs |
-| placed on this node | has none | the node lost it, with its disk. A pod whose `restart` is `never` is recorded as died, and one whose `restart` is `always` is started again |
-| nothing: removed since, or never its own | has it | the worker role stops and removes it |
+| a pod | none | it makes it |
+| a pod | it, at that generation | nothing, but to stop it where it is asked to be stopped |
+| a pod | it, at an earlier generation | it starts a new run |
+| nothing | a pod | it stops and removes it |
 
-After the comparison, starts and stops go down and each change in a pod
-goes up, as it happens. A start and a stop may be sent twice and are
-done once ("An id names one pod, and a number each run of it"), so neither role has to know
-whether its last message arrived.
+One case is the control role's. A pod the node reported and no longer
+has was lost, with its disk. A pod whose `restart` is `never` is
+removed, since a node that made it again could run it twice. One whose
+`restart` is `always` is still asked for, and the node makes it again.
+
+What is asked goes down and each change in a pod goes up, as it
+happens. Each says how things should be or are, and not a step from the
+last, so one sent twice changes nothing ("A pod has a name, and each run
+of it a number"), and neither role has to know whether its last message
+arrived. A role stores a record before it passes it on: the control
+role before it asks a node, the worker role before it reports, and the
+control role again before it tells a watcher.
 
 **An empty control database is nothing asked for.** The control role is
 the record of what should exist, and `worker.redb` is never read to fill
 it. A pamird that starts with `/var/lib/pamir/control` removed makes a
-new one, with no namespace, no pod and no placement in it, and the last
-row then stops and removes every pod the node has. Removing it is how a
-machine is cleared. A database pamird cannot read is not an empty one:
-pamird does not start on it, and stops nothing.
+new one, with no namespace, no pod and no placement in it, and the node
+is then asked for no pod, and stops and removes every pod it has.
+Removing it is how a machine is cleared. A database pamird cannot read
+is not an empty one: pamird does not start on it, and stops nothing. A
+worker store that is not there is made new as well: pamird's start then
+removes everything of Pamir's on the node, since no record names it, and
+the control role finds every pod it asked of the node lost.
 
 **What a start makes, something always unmakes.** A pod's start makes
 more than containers: its network namespace, its file for the relay and
@@ -642,7 +656,10 @@ redb stores, in files of root's"), and they go in one of three ways:
 - **A start that fails undoes what it made** before it answers, whatever
   stopped it: an image that is not there, a mount refused, the relay not
   answering, containerd refusing a container. The pod is reported as
-  failed to start, with the reason.
+  failed to start, with the reason. It is a run that ended: its record
+  and what its containers printed are kept as any ended run's are, so a
+  start sent again is answered with the failure and runs nothing. A
+  request either role refuses before it commits leaves nothing there.
 - **A run that ends keeps only its record**: its spec, each container's
   exit status and what the containers printed, for the time its
   namespace sets, so that its caller reads why ("Each run is kept for a
@@ -652,7 +669,9 @@ redb stores, in files of root's"), and they go in one of three ways:
 - **pamird's start removes what neither could.** Each kind of thing it
   makes is in a directory of its own or under a label of Pamir's, so it
   lists them and removes whatever no record in its database names, and whatever
-  belongs to a pod that had not finished starting or has ended. That is
+  belongs to a pod that had not finished starting or has ended. A run
+  that had not finished starting is recorded as ended by pamird's stop,
+  and a pod is then started again only where its `restart` is `always`. That is
   where a pamird killed part way through a start is tidied, and a
   machine that restarted: a scratch file is on disk, outlives a restart,
   and holds a dead pod's files in clear.
@@ -672,21 +691,22 @@ namespace's management socket makes, and is held to those limits:
 | For yaac | mountd and the memory pod; the server, proxy, site router and tunnels | workspaces, spares, site releases, builders |
 | May use | any runtime, any host path, privilege, the host's process namespace (mountd), `internet`, no user mapping | only what their namespace's limits allow (below) |
 | Through a management socket | its status watched, its labels and logs read, and restarted as it is: no spec, stop, exec or removal | everything the socket grants |
-| In a caller list | admitted as an operator pod, by its id or by label | admitted as a tenant pod, by its id or by label |
+| In a caller list | admitted as an operator pod, by its name or by label | admitted as a tenant pod, by its name or by label |
 | Counted by the relay | against the cap on every connection | against the caps on tenant pods too |
 
 The kind is set by the socket a pod was made through, never by anything
 in its spec, and stays for as long as the pod exists.
 
 **Either kind is restarted or not, as its `restart` says.** `restart` is
-`always` or `never`, a setting given with the pod and no kind of its
-own:
+`always` or `never`, a setting of the pod's spec and no kind of its own,
+so a restart with a new spec may change it:
 
 | | `restart: always` | `restart: never` |
 |---|---|---|
 | For yaac | each of its operator pods | each of its tenant pods |
 | When a container exits | the pod is restarted, when any one of them exits | the pod is over once every container of its caller's has exited |
-| After the machine reboots, or where its node lost it | started again, unless it has been explicitly stopped | reported as died |
+| After the machine reboots | started again, unless it has been explicitly stopped | reported as died |
+| Where its node lost it, with its disk | started again, unless it has been explicitly stopped | removed, and whoever watches is told that it was lost |
 | Stopped | stays stopped, and stays a pod, until it is restarted or removed | over |
 | Lasts | until it is removed | until its last run's record goes (below), or it is removed |
 
@@ -696,61 +716,83 @@ never`: its caller, yaac's database for yaac, is the record of intent,
 and its reconcile loop converges, and nothing moves by itself.
 
 **Every pod is one kind of record.** The control role keeps each pod's
-spec as it was sent, its labels, who manages it and its `restart`, an
-operator pod's as a tenant's. None is an entry of Pamir's config
+spec, filled in, which holds its labels and its `restart`, and who
+manages it, an operator pod's as a tenant's. None is an entry of Pamir's config
 ("Pamir's config").
 
-**An id names one pod, and a number each run of it.** A pod's id is its
+**A pod has a name, and each run of it a number.** A pod's name is its
 caller's, an operator pod's as a tenant's, and each run of a pod has a
-run number of its own ("Three programs"):
+run number of its own ("Three programs"). Pamir gives each pod an id as
+well, a UUID made with its record, which tells a pod from an earlier one
+under its name and is what the control role and a node name a pod by
+between themselves:
 
-- A start under an id that is taken, with the spec it was taken with,
+- A start under a name that is taken, with the spec it was taken with,
   is answered with that pod as it stands, running or ended. So a start
   sent twice, its first answer lost, makes one pod and runs it once.
-  What is compared is the spec as the caller sent it, which the control
-  role keeps, where the worker role keeps the one pamird filled in: a
-  default that a newer pamird or a changed namespace limit fills in
-  otherwise would else make the same request another spec.
-- A start under a taken id with another spec is refused, and changes
+  What is compared is the spec filled in: the control role fills in the
+  one it is sent and compares it with the one it keeps. Where a newer
+  pamird or a changed namespace limit fills in another default between
+  the two, the second start is refused, and the pod is left as it is.
+- A start under a taken name with another spec is refused, and changes
   nothing.
 - **A restart may be asked of any pod**, by whoever manages it, whatever
   its `restart` says: that setting is what Pamir does of its own
   accord. A pod that is running is stopped and started, and one that
   has ended or was stopped is started. Either is a new run under the
-  same id.
+  same name.
 - **A restart with a new spec is how a pod is replaced**, stopped then
   started, with the gap accepted. A namespace's socket restarts an
   operator pod only as it is, with no new spec.
-- A new run keeps the pod's id, and its spec, mounts and listeners
+- A new run keeps the pod's name, and its spec, mounts and listeners
   unless the restart changed them. Its containers are new, each on a
   fresh writable layer, as the kubelet's are, since runsc refuses to
   start a container again on a layer it has run on. So are its socket
   directory, its status file and the directory its containers print
   to, each named by the run's number.
-- Removing a pod that still runs is refused: it is stopped first.
-- **A spec may ask that its pod be removed when it ends**, as `docker
-  run --rm` does. Its record then goes with the rest and its id is free
-  at once, however it ended. Its caller learns how from the watch's
+- Removing a pod that still runs is refused: it is stopped first. A stop
+  that was asked is enough, and need not be over.
+- **A node accepts every pod it is asked for.** The control role checks a
+  pod before it is stored. What a node cannot store, as where its disk is
+  full, is sent again when it next connects, and a pod it can store but not
+  run has a run that ended, with why. A pod that a node still cannot take
+  is a fault of Pamir's: the node logs it, and goes on with the others.
+- **A pod's name is free once its node says that the pod is gone.** Until
+  then the pod is listed as being removed, and a start under its name, a
+  stop, and a restart are refused. The control role shows what was asked
+  of a pod and what its node has confirmed as two things, and lets go of
+  nothing that its node may still have. Kubernetes keeps a pod that is
+  being deleted until its kubelet confirms it, the same way. A pod with
+  `restart: never` that its node lost is removed at once, and its name is
+  free.
+- **A spec may ask that its pod be removed when it ends**, unless the
+  pod restarts by itself, as `docker run --rm` does. Its record then
+  goes with the rest, and its name is free, once its node says that it
+  is gone, however it ended. The control role asks its node to remove it
+  when the node reports its end. Its caller learns how from the watch's
   last event for it, which carries each container's exit status, or,
   having missed that, from the pod no longer being listed. What its
   containers printed goes too, so it is for a pod whose caller does not
   read that afterwards.
 
 **Each run is kept for a while, and then all of it goes.** The worker
-role keeps a record of every run and not only the last: its number, the
-spec it ran with, when it began and ended and why, each container's
-exit status, and what its containers printed, in a directory of the
-run's own ("Pamir keeps what each container prints"). A run that has
-ended is kept for a time its namespace's config sets, an hour unless it
-says otherwise, so that its caller reads why it ended. Then its record,
-its spec and its output go together. A spec may hold a secret in its
-environment, and this is how one that was replaced stops being kept: its
-bytes leave the store's file at the store's next rewrite.
+role keeps a record of every run and not only the last: its number,
+which spec it ran with, kept once for the runs that share it, when it
+began and ended and why, each container's exit status, and what its
+containers printed, in a directory of the run's own ("Pamir keeps what
+each container prints"). A run that has ended is kept for a time its
+namespace's config sets, an hour unless it says otherwise, so that its
+caller reads why it ended. Then its record, its spec and its output go
+together. A spec may hold a secret in its environment, and this is how
+one that was replaced stops being kept: its bytes leave the store's file
+at the store's next rewrite.
 
 - **A pod with `restart: never` goes with its last run.** Once that
-  run's time is up and nothing of the pod is running, the pod's record
-  goes and its id is free, with no call to remove it. Until then it may
-  be restarted, and a start under its id is answered with it.
+  run's time is up and nothing of the pod is running, the pod is removed
+  and its name is free, with no call to remove it. Until then it may
+  be restarted, and a start under its name is answered with it. One
+  stopped before its new run began goes the same way, by the time its
+  last run ended, or by its start where it never ran.
 - **A pod with `restart: always` stays until it is removed**, stopped
   or not. Its older runs go when their time is up, and its latest run
   is kept whatever the setting, so that a pod stopped a week ago still
@@ -761,9 +803,11 @@ bytes leave the store's file at the store's next rewrite.
   Each run's record is in pamird's locked memory as well as on disk,
   since the worker role's state holds every record. No count of runs is
   kept beside the time.
-- **pamird keeps one deadline for this**, for the next run whose time
-  is up. It is set only while an ended run is kept, and nothing is
-  polled for it.
+- **Each role runs one retention sweep for this**: the worker role's
+  for the next run that is not its pod's latest, and the control role's
+  for the next pod with `restart: never` whose latest run's time is up,
+  which it then has its node remove. Each waits for that time only while
+  an ended run is kept, and nothing is polled for it.
 
 Not run.
 
@@ -773,7 +817,8 @@ netshim is Pamir's and does not count, as a sidecar does not in
 Kubernetes: once the caller's last container exits, Pamir stops netshim
 and reports the pod as ended, with each container's exit status. It
 stops netshim as it stops any container, with `SIGTERM` and then
-`SIGKILL` after the wait: netshim handles the first, having nothing to
+`SIGKILL` after the wait the pod's spec gives, ten seconds unless it
+says otherwise: netshim handles the first, having nothing to
 save, and exits with success, where a first process of its container
 with no handler would ignore it under runc. Each
 container's exit is an event on the watch as it happens, so a caller for
@@ -812,7 +857,7 @@ machine, is one; mountd, the server, the proxy, the router and the
 tunnels are operator pods of yaac's own namespace.
 
 `system`'s pods are the machine's, not any install's, and no owner is
-recorded. Making one whose id is taken follows the rule for any pod,
+recorded. Making one whose name is taken follows the rule for any pod,
 and an install keeps to it:
 
 - a start identical to the pod there changes nothing;
@@ -877,12 +922,13 @@ from which a client is generated for TypeScript or any other language.
 For a namespace, on its
 management sockets and the admin socket alike:
 
-- start a tenant pod under the caller's id, with its `restart`;
+- start a tenant pod under the caller's name;
 - stop, exec into, and read the events and the logs of a tenant pod;
 - restart a tenant pod, as it is or with a new spec;
-- remove a tenant pod that is not running, and its record with it;
-- read each run of a tenant pod that is still kept: its spec, how it
-  ended and what it printed;
+- remove a tenant pod that is not running, whose record goes once its node
+  says that the pod is gone;
+- read each run of a tenant pod that is still kept: the spec it ran
+  with, as pamird filled it in, how it ended and what it printed;
 - read the logs of an operator pod of the namespace, and restart it as
   it is;
 - read what the namespace's pods are using, operator pods included;
@@ -894,7 +940,7 @@ an operator pod, restarts one with a new spec, stops one and removes
 one. A start there says which kind the pod is.
 
 **A namespace's socket shows how an operator pod is doing, and not what
-it was given.** A watch or a listing there gives an operator pod's id
+it was given.** A watch or a listing there gives an operator pod's name
 and labels, its `restart`, each container's name, image digest, state
 and exit status, its runs and what it uses. Its spec is the admin
 socket's alone. An operator pod's spec is root's writing, and may hold
@@ -1120,7 +1166,7 @@ for one stream alone or for what was printed since a time.
   pod and a container's two files in it, so that a run's output is its
   own ("Each run is kept for a while, and then all of it goes"). The
   directory is named as the run's socket directory is, by the pod's
-  namespace, its id and the run's number, and is the relay's own,
+  namespace, its name and the run's number, and is the relay's own,
   which its unit has systemd make (`StateDirectory=`):
   root's programs read there and write nothing. `/var/lib/pamir` above
   it is root's with the relay's group, as the socket root is, so the
@@ -1182,7 +1228,7 @@ for one stream alone or for what was printed since a time.
 
 **Namespaces separate the users of one machine**, such as an install and
 the test runs beside it, as Kubernetes namespaces do. Every pod belongs to
-one namespace, and a pod's id is unique within it. Each Pamir namespace is
+one namespace, and a pod's name is unique within it. Each Pamir namespace is
 a containerd namespace of its own, so installs keep separate image and
 snapshot records too. That one is named `pamir-` and the namespace's
 name, and carries a label of Pamir's, `pamir.dev/namespace` with the
@@ -1192,7 +1238,7 @@ takes up none it finds without the label: a namespace an operator calls
 images its image API would list and remove and its registry serve.
 
 **Every name a caller chooses is a DNS label.** A namespace's name, a
-pod's id, a container's name and a socket's or an
+pod's name, a container's name and a socket's or an
 upstream's name each become part of a path: `/run/pamir/ns/<name>`, a
 pod's directories for its mounts, its scratch, its sockets and its logs,
 its file for the relay and its status file, and
@@ -1210,13 +1256,13 @@ pod's labels are matched and never part of a path, and are not held to
 it.
 
 - **Each kind has a length.** A namespace's name, a container's, and a
-  pod's id are at most 63 characters, which is
+  pod's name are at most 63 characters, which is
   all a DNS label holds, and a socket's or an upstream's 29. A program in
   a pod opens `/run/pod/<upstream>/<pod>.sock`, and a socket's path holds
   107 bytes, which an upstream of 29 and a pod of 63 fill exactly. So the
   path's limit falls on the name a person chooses and keeps short
-  (`stream`, `site`, `api`), and not on a pod's id, which is most often
-  generated: a UUID is 36, and an id may carry one behind a prefix.
+  (`stream`, `site`, `api`), and not on a pod's name, which is most often
+  generated: a UUID is 36, and a name may carry one behind a prefix.
 - **A name is checked at the API and again where it becomes a path.**
   The control role refuses a request with a name that is not one before
   it commits anything. The relay and netshim read a name as one type,
@@ -1233,8 +1279,8 @@ it.
   lookups are sent to, which are netshim's ("A pod can ask for
   transparent egress"). These are in the crate that holds the names,
   so the words, the files they name, and the ports are written once.
-- **An operator pod's id and a tenant pod's share one space** in a
-  namespace. A start whose id is taken by a pod of the other kind is
+- **An operator pod's name and a tenant pod's share one space** in a
+  namespace. A start whose name is taken by a pod of the other kind is
   refused, so a stamp's caller is one pod whichever kind it is.
 
 Not run.
@@ -1304,14 +1350,16 @@ pod's record like any other ("Every pod is one kind of record"). The
 control role keeps it in its database, the admin socket alone changes
 it, a change of several things at once being one commit, and it applies
 to every node. Each namespace has a section of it: its limits, its
-sockets' caller lists, its host socket's group if it is to have one, its
+sockets' caller lists, its host socket's group if it is to have one, the
+host user its workloads run as where it names one, its
 registry's public keys, what that registry may hold, the resolvers its
 `internet` pods use where those are not the host's, and how long a run
 of one of its pods is kept once it has ended, an hour unless it says
 otherwise. A few settings are a node's own, chosen by install on that
-machine because they depend on it: its pods' address range, whether its
+machine because they depend on it: its pods' address range, the range
+of host ids its namespaces' blocks of ids are cut from, whether its
 relay may bind a port below 1,024, and which of its devices are its
-uplinks. Install writes the range and the uplinks to
+uplinks. Install writes the two ranges and the uplinks to
 `/etc/pamir/pamird.conf`, and pamird reads that file at every start. The
 relay's drop-in for low ports is there exactly where the relay may bind
 one.
@@ -1388,12 +1436,23 @@ operator pods. For that to hold:
   descriptor, and refuses either that lacks one. The flags are the
   host's mount's: on the pod's own view of the directory they would do
   nothing, since the file is run from the host's path. They are the second
-  wall: the first is the namespace's user mapping (below), under which a
+  wall: the first is the pod's user mapping (below), under which a
   file a pod's root writes is nobody's on the host.
-- **A namespace's pods run in a user namespace of its mapping**: root to
-  a range of unprivileged host uids, and the uid its workloads run as to
-  the host uid that owns the directories they mount (for yaac, the install
-  uid), so those files keep one owner on both sides. runsc runs a pod's
+- **A pod runs in a user namespace**: its ids, root's among them, map
+  into a block of 65,536 unprivileged host ids that is its namespace's.
+  A node gives a namespace its block when it first holds the
+  namespace's config, the lowest number no namespace holds there, and
+  cuts it from a range of host ids that is the node's own, as it gives a
+  namespace its addresses from its address range. So no one sets a
+  block. The namespace keeps it while a run of it maps the block, so no
+  two namespaces' runs map one block. A namespace's config may name
+  one user beside that: the uid and gid its workloads run as, which then
+  map to the host uid and gid that own the directories they mount (for
+  yaac, the install uid), so those files keep one owner on both sides.
+  That host uid is the namespace's and not a node's, since it is the
+  number the files are stored under, which shared storage has the same
+  on every node. A change to it reaches a pod at its next run, and the
+  files written before it keep their owner. runsc runs a pod's
   sentry and gofers inside it. The image is not copied for it: Pamir
   prepares each container's root snapshot with containerd's id-mapping
   labels, so the overlay snapshotter mounts the image's layers id-mapped
@@ -1422,7 +1481,7 @@ operator pods. For that to hold:
   and containerd's snapshots. pamird checks the owner and mode of each
   when it starts, containerd's with its own, and starts no pod while one
   is open. It does not reach a caller's host paths: the files a
-  namespace's pods mount are that mapping's on purpose, and the same
+  namespace's pods mount are its workloads' user's on purpose, and the same
   code reads them, which only a user range for each pod ends. Not run.
 - **mountd, an operator pod that binds into sandboxes at the server's
   request, applies the same rules**: only named directories, each opened
@@ -1443,7 +1502,7 @@ operator pods. For that to hold:
   reached only by a pod on its caller list ("A listener names its
   callers"). So a taken management socket reaches what its exec reaches,
   in tenant pods alone, and what a pod it starts is admitted to: the
-  sockets that admit tenant pods, by id or by label, an egress proxy's
+  sockets that admit tenant pods, by name or by label, an egress proxy's
   above all.
 
 A namespace is a boundary against collisions between its users, such as
@@ -1642,7 +1701,7 @@ message from pamird's own process far under one:
   to say. Not run.
 
 A pod's veth is named `pmr` and 12 hex digits of a SHA-256 of its
-namespace's name and the pod's id on the netwall's side, which fits
+namespace's name and the pod's name on the netwall's side, which fits
 Linux's 15-character limit and is only for people reading `ip link`. It
 gets a `/31` from the node's range: `10.250.0.0/16`, or another private
 `/16` the operator names with `--range`, so that every pod's address and
@@ -2172,12 +2231,13 @@ loopback as they would with no netshim.
 The relay delivers each connection to the egress proxy the pod's spec
 names, a socket served by another pod of its namespace, stamped with:
 
-- the pod's id, from where the connection arrived, never from netshim;
-- the destination address and port, and the name when there is one.
+- the pod's name, from where the connection arrived, never from netshim;
+- the destination address and port, and the name it looked up when
+  there is one.
 
-That is one wire format: a PROXY protocol v2 header with the pod's id
-and the name in TLVs, which is the header netd's relay writes to the
-proxy today with the name added. Every stamp below is one, so a stock
+That is one wire format: a PROXY protocol v2 header with the pod's name
+and the looked-up name in TLVs, which is the header netd's relay writes
+to the proxy today with the looked-up name added. Every stamp below is one, so a stock
 proxy (Envoy, HAProxy) reads them. What netshim and the relay exchange
 is not: that hop has a format of Pamir's own (below). Pamir decides
 nothing about the connection: the egress proxy does, and it is the
@@ -2194,37 +2254,37 @@ own:
 
 | Connection | Source | Destination | Pamir's fields |
 |---|---|---|---|
-| A pod's outbound connection, at its egress proxy | the placeholder | the address and port the program dialed | the calling pod's id, and the name it looked up when there was one |
+| A pod's outbound connection, at its egress proxy | the placeholder | the address and port the program dialed | the calling pod's name, and the name it looked up when there was one |
 | A published port off loopback, at the socket it leads to | the peer's address and port | the address and port it came in by | that it came by a published port |
 | A published port on loopback | the placeholder | the address and port it came in by | that it came by a published port |
-| A pod opening a socket through an upstream, another pod's or its namespace's own | the placeholder | the placeholder | the calling pod's id |
+| A pod opening a socket through an upstream, another pod's or its namespace's own | the placeholder | the placeholder | the calling pod's name |
 
 - **A field of its own type for each thing.** The types are in the
   range the format keeps for its users, and none is one a cloud's load
-  balancer writes (`0xE0`, `0xEA`, `0xEE`): `0xE1` the calling pod's id,
+  balancer writes (`0xE0`, `0xEA`, `0xEE`): `0xE1` the calling pod's name,
   `0xE2` the looked-up name, `0xE3` a published port, `0xE4` the
   calling node (docs/plans/pamir-multi-node.md). A stamp's fields are in
-  that order, so the pod's id is first wherever there is one and the
-  name follows it. A stock proxy reads a
+  that order, so the pod's name is first wherever there is one and the
+  looked-up name follows it. A stock proxy reads a
   field by its type and takes the first of a type it finds, so two
   things under one type with a byte to tell them apart, which is how
   the clouds lay theirs out, would hide the second: Envoy and HAProxy
-  both read only the pod's id from a stamp that also carried the name
-  that way, and each read every field once it had a type of its own
+  both read only the pod's name from a stamp that also carried the
+  looked-up name that way, and each read every field once it had a type of its own
   (spike 33). The spike ran with the first two numbers the other way
-  round, the name as `0xE1`, and since neither proxy treats any of the
+  round, the looked-up name as `0xE1`, and since neither proxy treats any of the
   four as its own, which thing has which number changes nothing it
   showed. A receiver ignores a type it does not know, so more can be
   added.
 - **A published port's field has no value.** That it is there is what
   it says. The destination gives the address and the port already, and
   the field is there so that a receiver need not take the lack of a
-  pod's id for a published port: a stamp of some later kind that names
+  pod's name for a published port: a stamp of some later kind that names
   no pod would else be taken for one, by a program that knows its owner
   by this. Both proxies took the empty field and told it from none
   (spike 33).
 - **No namespace.** A receiver hears only pods of its own namespace, so
-  a pod's id is enough, and a field that never varies is one a receiver
+  a pod's name is enough, and a field that never varies is one a receiver
   could come to lean on.
 - **No address from inside a pod.** The source is never the program's
   loopback address, which says nothing to a receiver.
@@ -2387,15 +2447,15 @@ route's source, without which a connection to any other address hangs.
 **A listener names its callers.** Each of a pod's listeners lists
 who may open it, and the relay checks the list before it connects. An
 entry names a kind of pod, operator or tenant, and then which pods of
-that kind: one by its id, or every one that carries a set of labels. So
+that kind: one by its name, or every one that carries a set of labels. So
 an entry has one of four shapes. The relay tells the kind by how the pod
 was made, not by anything the pod says of itself:
 
-- **operator pods, by id or by label.** No tenant pod can be one,
-  whatever its id or its labels: only root makes an operator pod, and
+- **operator pods, by name or by label.** No tenant pod can be one,
+  whatever its name or its labels: only root makes an operator pod, and
   so only root writes its labels.
-- **tenant pods, by id or by label.** Whoever holds the management
-  socket writes a tenant pod's id and labels, so such an entry admits
+- **tenant pods, by name or by label.** Whoever holds the management
+  socket writes a tenant pod's name and labels, so such an entry admits
   any pod that holder chooses to start, and is for sockets meant for
   them: an egress proxy's, which yaac's proxy opens to every sandbox.
 
@@ -2419,7 +2479,7 @@ entry. A listener that means to admit both kinds has an entry for each.
   sockets. A mesh in which each pod may open any other, and holds only
   the connections it is using, meets none of them.
 
-yaac's site router may open a release's site socket, by its id, and no
+yaac's site router may open a release's site socket, by its name, and no
 other pod may, and yaac's server a workspace's `stream` socket the same
 way. Nothing reaches a socket but a pod on its list, a namespace's
 manager included. So a taken management socket reaches no socket an
@@ -2428,10 +2488,10 @@ serves the tailnet tunnel.
 
 **Nothing a pod names leaves its namespace.** Its egress proxy, each
 upstream and each entry of a caller list resolve among the pods of the
-pod's own namespace and nowhere else. A pod's id is unique only there,
+pod's own namespace and nowhere else. A pod's name is unique only there,
 and that is enough for a stamp: an egress proxy hears no pod of another
 namespace, so an install's proxy never serves a test run's pod that
-carries a workspace's id. `system` is a namespace like any other here:
+carries a workspace's name. `system` is a namespace like any other here:
 its pods name only one another, so none serves another namespace's pods
 through a socket. What one does for the whole machine it does with the
 host paths and privilege its spec grants.
@@ -2954,6 +3014,12 @@ goes where those are made:
 
 - tokens are checked by a library in wide use, with the one signature
   algorithm fixed in the registry and never read from the token;
+- a token may be signed by a post-quantum scheme, ML-DSA (FIPS 204), or
+  a hybrid of it with a classical one, and not SLH-DSA, whose signatures
+  run to 50 KB. A namespace's key may be 8 KiB, which holds ML-DSA-87's
+  public key as PEM, about 3.6 KB, or a hybrid's, and the registry takes
+  a request's headers up to 32 KiB, since such a token is about 11 KB
+  once it is the password of `Basic` credentials;
 - a repository's name is parsed once, and the checked value is the one
   the store is given;
 - a blob is in a repository by the registry's own hash of its bytes,
@@ -3343,7 +3409,8 @@ which containerd's Go client would have done for it:
 - **Container ids of its own.** runsc finds a container by any prefix of
   its id, so a pod `a` beside a pod `ab` would make `a` ambiguous. A
   container's id in containerd is a fixed-length hash of its namespace,
-  pod, container name and restart count (kept in the pod's record), and
+  pod, container name, the run's number, and how many times the
+  container has been started in that run, and
   distinct ids of one length are never prefixes of one another. The
   caller's names go on the container as labels and in its spec's
   annotations, which is how Pamir maps containerd's events and lists back,
@@ -3744,11 +3811,13 @@ Under the lock an arena never gives back what it freed, since the kernel
 refuses the call glibc gives it back with, so each arena's peak stays
 locked for good. So each unit holds glibc to one arena for the event
 loop and one for each job thread (`MALLOC_ARENA_MAX`, by
-`Environment=`): three for pamird, whose two database threads take the
-second and the third, two for the relay, whose output thread takes the
-second, and one for the registry, which has no job thread. Past the
-limit glibc gives a thread the first arena it can lock, beginning with
-the main heap, so with two a database thread would share the loop's. A
+`Environment=`): four for pamird, whose two database threads take the
+second and the third and whose worker role's thread that removes a
+run's output takes the fourth, two for the relay, whose output thread
+takes the second, and one for the registry, which has no job thread.
+Past the limit glibc gives a thread the first arena it can lock,
+beginning with the main heap, so with one too few a job thread would
+share the loop's. A
 thread of 256 KiB then locks 284 kB, against 400 kB, and the loop and
 the relay's output thread never wait on each other's allocations, which
 on one shared arena ran four to fourteen times slower when both
@@ -3887,7 +3956,7 @@ itself keep TCP below what a kernel-routed container gets:
   - Under gVisor a pod's pipes are the sentry's, netshim's and its
     workloads' alike, and the host counts none of them.
   - Under runc a pod's pipes are the kernel's, counted against the host
-    user each program runs as, and a namespace's pods share one mapping.
+    user each program runs as, and a namespace's pods share one block.
     So all its netshims draw on one allowance and its workloads on
     another: about a thousand pipes each across the namespace, a pool's
     spare, a transfer in flight and a shell's pipeline all counting. A
@@ -4061,23 +4130,25 @@ passes a pod's memory limit under gVisor and under runc, with the limit
 named in its spec and with the namespace's filled in, and shows every
 container of the pod killed for it and no other pod touched. One kills
 pamird between the control role's commit of a start and the worker
-role's, and after the worker role's, and shows the start sent again run
-once each time. One removes `/var/lib/pamir/control` under running pods
+role's, and after the worker role's, and shows the pod run once each
+time: started by its node where the worker role had not committed it,
+and recorded as ended by pamird's stop where it had, with the start sent
+again answered by the pod as it stands. One removes `/var/lib/pamir/control` under running pods
 and shows every one stopped and removed when pamird next starts, and
 with a `control.redb` it cannot read, pamird not started and no pod
 stopped. One restarts the relay under 500 pods and shows every pod's
 control connection back and no caller's file removed, and a netshim
 whose relay is stopped making no system call until it is dialed. One
-starts a pod again under its id and shows the earlier run's status never
+starts a pod again under its name and shows the earlier run's status never
 taken as the new run's status. One restarts a pod whose `restart` is
 `never`, running and then ended, and shows a new run each time under
-the same id, with the earlier run's exit statuses and output still read,
+the same name, with the earlier run's exit statuses and output still read,
 and a restart with a new spec running the new one. One sets a
 namespace's time for ended runs to a few seconds and shows an ended
 run's record, spec and output gone after it, a pod with `restart: never`
-gone with its last run and its id free, and a stopped pod with
+gone with its last run and its name free, and a stopped pod with
 `restart: always` still there with its latest run. One starts a tenant
-pod with the id and the labels a listener's entry for an operator pod
+pod with the name and the labels a listener's entry for an operator pod
 names, and shows it refused that socket, and admitted by the same entry
 written for tenant pods. One asks for a namespace, a pod, a container
 and a socket whose names hold a `/`, are `..`, have a capital or are a
@@ -4115,7 +4186,7 @@ and a line with a newline in it as one entry.
 ## What is built
 
 The three programs on one machine: start, stop, exec and watch a pod
-under a caller's id; the control role's database and each node's;
+under a caller's name; the control role's database and each node's;
 namespaces and their sockets; the two network modes and the netwall;
 netshim, the relay and egress proxies; listeners with their callers;
 published ports and upstreams; the registry and the image API; logs;
@@ -4171,13 +4242,12 @@ names call the netwall "the floor", the name it had when they ran.
    prefix ("The engine").
 2. **Carrying a socket.** netshim in a gVisor pod takes the pod's
    connections with no proxy settings and hands each to the relay, and
-   the egress proxy reads the pod's id and namespace (from where the
+   the egress proxy reads the pod's name and namespace (from where the
    connection arrived; a stamp carries no namespace, "The stamp's layout
    is part of Pamir's API") and the destination and looked-up name (from
    netshim), a name carried on port 22 as on 443. Each name gets an
    address of its own, kept in the pod's directory. A listener refuses a
-   caller its list leaves out, and a pod of another namespace with the
-   same id. A socket file bound in one container is opened from another
+   caller its list leaves out, and a pod of another namespace with the same name. A socket file bound in one container is opened from another
    over a tmpfs the sandbox shares and over a host directory with
    `host-uds`. An `internet` pod's DNS goes through the relay's resolver
    in the netwall's namespace over UDP, and an answer too large for a
@@ -4364,7 +4434,7 @@ names call the netwall "the floor", the name it had when they ran.
       its socket file took 25 ms at the median under gVisor and 22 ms
       under runc, about 10 ms of it the relay reading all 501 files
       (spike 15);
-    - a pod replaced under its id in one rename left the caller's file
+    - a pod replaced under its name in one rename left the caller's file
       in place, with connections going to the old pod until 6 ms after
       and to the new from then; removed and written again 0.3 s later,
       the file went and came back, and a connection opened between
@@ -4949,7 +5019,7 @@ names call the netwall "the floor", the name it had when they ran.
 33. **An upstream's stamp at a stock proxy.** Envoy 1.34.0 and 1.38.9 with
     the proxy-protocol listener filter, and HAProxy 3.4.8 with
     `accept-proxy`, each on a unix listener, given a header with Pamir's
-    field holding a pod's id:
+    field holding a pod's name:
 
     | Header | Envoy | HAProxy |
     |---|---|---|
@@ -4970,15 +5040,15 @@ names call the netwall "the floor", the name it had when they ran.
     both proxies, each reading the field and reporting the client as
     `192.0.0.8:0`. The last two with a zero source in its place were
     closed by Envoy and taken by HAProxy. A stamp with two fields of
-    one type, the pod's id and the name it looked up, gave each proxy
+    one type, the pod's name and the name it looked up, gave each proxy
     only whichever came first.
 
     Then the same stamps with a type for each field and no byte ahead
-    of the value (`0xE1` the name, `0xE2` the pod's id, `0xE3` a
+    of the value (`0xE1` the looked-up name, `0xE2` the pod's name, `0xE3` a
     published port, `0xE4` the calling node): both proxies read every
-    field by its type, the pod's id and the name of one stamp among
-    them, and neither treats any of the four as its own. The plan has
-    since given the pod's id `0xE1` and the name `0xE2`, which is the
+    field by its type, the pod's name and the looked-up name of one stamp
+    among them, and neither treats any of the four as its own. The plan has
+    since given the pod's name `0xE1` and the looked-up name `0xE2`, which is the
     order a stamp carries them in.
 
     Then a published port's stamp with `0xE3` empty, on loopback and
@@ -5539,7 +5609,7 @@ names call the netwall "the floor", the name it had when they ran.
   It is a follow-up of its own, docs/plans/pamir-relay-handover.md: the
   relay becomes the newer one in place and hands it every connection.
 - **A user range for each pod**, as Kubernetes gives a pod in a user
-  namespace, in place of one mapping for a namespace. The kernel's limits
+  namespace, in place of one block for a namespace. The kernel's limits
   for one user, the pipe allowance among them, would then be each pod's
   own, and a pod's workload would run as a host user nothing else is.
   The files a pod mounts keep one owner only if each host path is mounted

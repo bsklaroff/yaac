@@ -71,7 +71,7 @@ restarted when any of its containers exits, after a wait that doubles
 from a second to a minute while it keeps failing, and is started again
 after a reboot. Each restart is a new run under the same id, with the
 same spec, mounts and listeners and new containers, and is an event on
-the watch ("An id names one pod, and a number each run of it"). One
+the watch ("A pod has a name, and each run of it a number"). One
 with `never` is left to its caller. Compose needs three things more:
 
 - **`on-failure`, with an optional number of attempts**, beside `never`
@@ -94,7 +94,8 @@ with `never` is left to its caller. Compose needs three things more:
 docs/plans/pamir.md already has the rest this plan relies on. A pod is
 restarted on its own node and nowhere else, since Pamir moves no pod:
 one whose node is lost is reported as died with it
-(docs/plans/pamir-multi-node.md "A pod id runs in at most one place"),
+(docs/plans/pamir-multi-node.md "A pod's name runs in at most one
+place"),
 and its host-path data is on that node anyway. A start sent twice still
 makes one pod and runs it once.
 
@@ -338,9 +339,10 @@ registry under a token for that one repository.
   file path of its own, which needs single-file mounts from Pamir's
   spec ("What it asks of Pamir").
 
-A file a service writes into a volume is owned on the host by the
-namespace's user mapping: the workload uid the namespace maps to the
-install's user, or else a uid of the mapped range that no host user is.
+A file a service writes into a volume is owned on the host as the
+pod's user mapping has it: by the install's user, where the namespace
+maps its workloads' uid to it, or else by a uid of the namespace's
+block that no host user is.
 So a Postgres volume is not readable by the user on the host as it is
 under rootful Docker. Rootless Podman has the same trait.
 
