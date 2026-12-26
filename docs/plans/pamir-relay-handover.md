@@ -61,12 +61,15 @@ the two signals that stop it and no other. The relay then:
    here;
 5. becomes the new relay, by the path its unit starts it from.
 
-The new relay finds the table among its descriptors. It reads pamird's
-files as a relay does at any start, then takes up the table against
-them, and runs. While the change is made nothing is carried: bytes wait
-in the sockets and pipes they were in, and a connection opened meanwhile
-waits in its listening socket's queue and is taken when the new relay runs. How
-long that is has not been measured.
+The new relay finds the table among its descriptors. It dials pamird and
+takes its list as a relay does at any start, then takes up the table
+against it, and runs. An upgrade has pamird ready before the relay is
+replaced, so the list is there to take. What a new relay does with its
+table where pamird is not there to give one is not settled. While the
+change is made nothing is carried: bytes wait in the sockets and pipes
+they were in, and a connection opened meanwhile waits in its listening
+socket's queue and is taken when the new relay runs. How long that is has
+not been measured.
 
 **What the table holds:**
 
@@ -87,9 +90,10 @@ which the new relay reads the same.
   does. A netshim keeps its files meanwhile, and a caller is sent no
   list until its targets have reported (docs/plans/pamir.md "The relay
   makes the control connection");
-- the watches on pamird's directory and on the host's `resolv.conf`;
+- the connection to pamird, the watch for its sockets, and the watch on
+  the host's `resolv.conf`;
 - each container's FIFOs, opened again where the names and the run
-  number in the pod's file say they are (docs/plans/pamir.md "pamird is
+  number in the pod's message say they are (docs/plans/pamir.md "pamird is
   the only writer"). The shim holds a reading end, so nothing a
   container printed is lost;
 - a DNS query sent on and not yet answered. The pod's resolver asks
@@ -100,10 +104,11 @@ which the new relay reads the same.
   is not to be dumped, which a program loses when it becomes another
   (docs/plans/pamir.md "No program leaves a core").
 
-**The new relay checks the table against pamird's files.** A pod may
+**The new relay checks the table against pamird's list.** A pod may
 have gone or been started again between the writing of the table and the
 reading of it. A connection or a listening socket whose pod and run
-number no file names is closed, as it is when a pod's file goes, and a
+number the list does not name is closed, as it is when a pod's run ends,
+and a
 pod with no listening socket in the table has its sockets bound.
 
 ## What systemd sees
@@ -132,18 +137,17 @@ systemd for a longer one for that change alone, which a unit may do.
 
 So the worst a handover does is what a restart does now.
 
-**The table's format is what two relays share**, as the format of
-pamird's files is what pamird and the relay share. It carries its
+**The table's format is what two relays share**, as the relay API is
+what pamird and the relay share. It carries its
 version, and a relay reads the versions it knows. That decides how far
 apart two relays may be for a handover, older to newer and back. Beyond
 it the relay is restarted.
 
-**A release that changes the format of pamird's files restarts the
-relay.** A relay reads its own version of those files and no other, and
-such a release restarts pamird and the relay both (docs/plans/pamir.md
-"What a restart costs"). So a handover is for a release that leaves
-that format as it was, and one that changes it ends every connection,
-as a restart does now.
+**A release that changes the relay API restarts the relay.** pamird
+tells a relay nothing where their builds have another schema for that API
+(docs/plans/pamir.md "What a restart costs"). So a handover is for a
+release that leaves the API as it was, and one that changes it ends every
+connection, as a restart does now.
 
 ## A fix for the relay's own security is a restart
 
@@ -160,8 +164,8 @@ upgrade is to do.
 ## What it changes in docs/plans/pamir.md
 
 - "What a restart costs": a relay that is replaced stops nothing but for
-  the length of the change, where the release leaves the format of
-  pamird's files as it was. One that dies, or is ended by the watchdog,
+  the length of the change, where the release leaves the relay API as
+  it was. One that dies, or is ended by the watchdog,
   is as that table has it.
 - "Not planned, for now" loses this.
 - "Testing" gains the cases the spikes below become.
@@ -204,5 +208,5 @@ upgrade is to do.
    old start's connections closed and its listening sockets gone, the new
    start's sockets bound.
 6. **A table written to mislead.** Descriptors that are not sockets,
-   lengths past their bounds, a pod no file names: each refused, and the
-   relay running.
+   lengths past their bounds, a pod that pamird's list does not name:
+   each refused, and the relay running.

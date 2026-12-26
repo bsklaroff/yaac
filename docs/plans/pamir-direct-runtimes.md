@@ -131,7 +131,7 @@ do on purpose:
 
 ## What it changes in docs/plans/pamir.md
 
-- "The engine" gains the seam and loses nothing. What it says of
+- "The pod runner" gains the seam and loses nothing. What it says of
   containerd is the containerd driver's.
 - Under the `runsc` driver with an empty sandbox, "netshim is a pod's
   first container" and what follows from it no longer hold: a netshim

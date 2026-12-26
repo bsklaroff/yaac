@@ -89,6 +89,11 @@ between the machines runs inside the tunnel: pamird's
 connection to the control role, over which the control role makes its
 calls (docs/plans/pamir.md "One path for one machine and for many"), and
 every connection the relays carry ("Connections between machines").
+A node's connection to the control role carries one sync stream, as the
+relay's to pamird does, and the node dials again once it ends. On one
+machine the pipe carries one stream after another, since both its ends
+are pamird's own, but a node may be taken over, and what it did not read
+of a stream would stay in the control node's memory.
 
 **Identities are pinned keys, with no certificate authority**, which is
 WireGuard's own model: each machine has a key pair and accepts only the
@@ -171,17 +176,17 @@ read metadata with, and the netwall drops it for `internet` pods.
 
 **A node speaks only for its own pods.** Every connection a node holds
 comes from its tunnel address, which the kernel takes only from the
-holder of that node's key, and the control role knows where each pod runs
-because it placed it. A carried connection's header names its pod, and
-it is delivered only if that pod is placed on the node whose address it
-came from, which the control node's relay checks against the placements in its
-files; a status
-report or an exec is accepted only for that node's own pods. A compromised
-node can lie to Pamir about its own pods and no one else's. What it can
-reach on its own is more: it mounts the shared filesystem ("Storage and
-images"), so its root reads and writes every project's files there, as a
-node of the cluster can today. Workers connect only to
-the control node, so none reaches another directly.
+holder of that node's key, and the control role knows where each pod
+runs because it placed it. A carried connection's header names its pod,
+and it is delivered only if that pod is placed on the node whose address
+it came from, which the control node's relay checks against the
+placements it is told; a status report or an exec is accepted only for
+that node's own pods. A compromised node can lie to Pamir about its own
+pods and no one else's. What it can reach on its own is more: it mounts
+the shared filesystem ("Storage and images"), so its root reads and
+writes every project's files there, as a node of the cluster can today.
+Workers connect only to the control node, so none reaches another
+directly.
 
 **A pod's name runs in at most one place.** A node whose pamird has
 been away longer than a restart takes is reported as unknown, never
@@ -236,14 +241,15 @@ is not a stamp. A relay writes stamps and parses none, and the spike
 sent one here. Which stamps carry the calling node's field, and what a
 node's name is held to, are settled with those kinds. Not designed.
 
-A relay decides a connection from its files (docs/plans/pamir.md "pamird
-is the only writer"), so a relay that carries for a namespace's pods on
-other nodes needs something of those pods. It needs only what others
+A relay decides a connection from what pamird told it
+(docs/plans/pamir.md "pamird is the only writer"), so a relay that
+carries for a namespace's pods on other nodes needs something of those
+pods. It needs only what others
 match against and reach: whether a pod is an operator pod or a tenant
 pod, its labels, its listeners with who may open each, and its node. Its
 egress proxy, its upstreams and its containers are its own node's alone.
-So a pod's file comes apart here into the part every such node holds and
-the rest, and a caller list by label stays a rule and not a list of
+So a pod's message comes apart here into the part every such node is told
+and the rest, and a caller list by label stays a rule and not a list of
 pods, across nodes as on one: ten thousand pods are a few megabytes of
 that part on each node that holds it. Not designed.
 
@@ -562,7 +568,15 @@ there.
   replaces its own key, and a worker's store is pruned of images "long
   unused". Neither says how often, or whether a timer or an event
   starts it.
-- **How far apart the control role's and a node's versions may be.**
+- **How far apart the control role's and a node's versions may be.** On
+  one machine the two roles are one program, and they exchange only where
+  their builds have the same schema for the worker API, by its hash. Each
+  machine has a program of its own, and they cannot all be replaced at
+  one moment. Under that rule a node of another release is not synced
+  until it is upgraded too: its pods run on and its connections are
+  carried, and no pod there is started, stopped or reported. If that is
+  not enough, the worker API is to take protobuf's own rules for a
+  change, held by `buf`, as the public API has.
 - **How long a start waits for a provider that is down.** It is answered
   as still waiting ("Providers"), with no limit set.
 

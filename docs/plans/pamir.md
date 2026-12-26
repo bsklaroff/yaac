@@ -30,8 +30,8 @@ code a fleet does, as kind does for Kubernetes today, and the follow-up
 adds a transport and the joining machinery rather than a second way to run
 pods. The protocol carries control messages only, on one machine and on
 several. No carried connection rides it and none waits on it: the relay
-decides each from the files pamird writes for it ("Three
-programs"), and joins the two ends itself.
+decides each from what pamird last told it ("Three programs"), and joins
+the two ends itself.
 
 ## What it replaces
 
@@ -99,7 +99,8 @@ distribution's unit is never edited, and the relay's grant of low ports
 where the node allows them. Then it has systemd take what it wrote, as
 an installer for a host's service does, at every run: it makes the
 relay's user, reloads the units, restarts each running service that
-started before a file it reads changed, and enables and starts the
+started before a file it reads changed, pamird first and the other two
+once it is ready ("What a restart costs"), and enables and starts the
 units. Under another root, a host's image, it makes the user and enables
 the units for the image's first boot. With `--no-start` it leaves all of
 that to the operator, whom it tells the commands. It is run again at
@@ -107,133 +108,144 @@ every upgrade, and keeps the settings it finds.
 
 **pamird is the only writer.** What may connect to what is decided there
 and nowhere else: pods and their sockets, caller lists, upstreams,
-egress proxies, published ports. It writes the outcome as files under
-`/run/pamir/relay`: one for each pod, one for each namespace and one for
-the machine, as containerd leaves each container's spec on disk for its
-shim. These files, the registry's files ("The registry reads files and
-never asks") and the statuses the relay writes back are Pamir's state
-files. They are all that its services share while they run, but for
-the resolver's sockets, which pamird hands the relay (below). A pod's
-file holds
-what the relay needs and no more: the pod's name and namespace, its run
-number, whether it is an operator pod or a tenant pod ("Pods are of two
-kinds"), its labels, its egress proxy, its upstreams, its listeners with
-who may open each, the version of the format its netshim speaks ("The
-hop between netshim and the relay is a format of Pamir's own"), its
-containers' names, and for an `internet` pod its address. It holds names
-and no path: the relay works out the pod's socket directory, its
-containers' FIFOs and the directory their output is written to from
-those names and the run number, as pamird did to make them, so nothing
-in a file leads the relay outside its directories. A namespace's file
-holds who may open its management API and its registry, the resolvers
-its `internet` pods' queries go to, and how many connections one of its
-tenant pods may hold. The machine's holds the published ports, the
-relay's caps and what a container's output is held to. The labels and
-the kind are what a caller list is matched against, so a pod's start
-writes its own file and no other pod's. It is not the pod's spec, which
-may hold the pod's environment.
+egress proxies, published ports. It tells the relay the outcome over a
+gRPC API of their own, the relay API, which the relay serves to pamird's
+worker role on a connection it dials to `/run/pamir/relay-api.sock`: a
+message for each pod, one for each namespace, and one for the machine.
+That API, the registry's ("The registry is told, and never asks"), and
+the worker API between pamird's roles are Pamir's internal APIs, and
+have one shape: the program an API is named for serves it, and pamird
+calls it. The first two and the resolver's sockets, which pamird hands
+the relay (below), are all that its services share while they run. A
+pod's message holds what the relay needs and no more: the pod's name and
+namespace, its run number, whether it is an operator pod or a tenant pod
+("Pods are of two kinds"), its labels, its egress proxy, its upstreams,
+its listeners with who may open each, the version of the format its
+netshim speaks ("The hop between netshim and the relay is a format of
+Pamir's own"), its containers' names, and for an `internet` pod its
+address. It holds names and no path: the relay works out the pod's
+socket directory, its containers' FIFOs and the directory their output
+is written to from those names and the run number, as pamird did to make
+them, so nothing in a message leads the relay outside its directories. A
+namespace's message holds who may open its management API and its
+registry, the resolvers its `internet` pods' queries go to, and how many
+connections one of its tenant pods may hold. The machine's holds the
+published ports, the relay's caps and what a container's output is held
+to. The labels and the kind are what a caller list is matched against,
+so a pod's start sends its own message and no other pod's. It is not the
+pod's spec, which may hold the pod's environment.
 
-- **Each file is JSON, read strictly.** A reader refuses a member it
-  does not know, one given twice and one that is missing, so a file is
-  taken whole or not at all, and a person reads one with `cat`.
-- **A file's name is its kind, then its names, joined by dots, then
-  `.json`**: `pod.<namespace>.<pod>.json`, `namespace.<namespace>.json`
-  and `machine.json`. No name holds a dot ("Every name a caller chooses
-  is a DNS label"), so a file's name comes apart one way only, and the
-  relay knows which pod a file that went was for.
-- **Each file is replaced whole**, written under another name and
-  renamed, so the relay never reads half of one. The three programs
-  write, read and watch these files through one library, so a file is
-  put in place and looked for the same way at both ends.
-- **Each is at most 256 KiB**, and a usual pod's is about one. A list
-  by label is a rule and not the pods it admits, so a pod that every
-  other pod of its namespace may open has a file no longer than one
-  that a single pod may.
-- **Each carries the version of its format, and a reader reads its own
-  version and no other** ("What a restart costs").
+- **Each message is checked on receipt.** A reader turns every name into
+  its type, and refuses a name that does not parse, a field it needs
+  that is unset, and a set that names an entry twice, so a message is
+  taken whole or not at all.
+- **One stream in each direction keeps the two in step**, as between
+  pamird's roles: each side sends everything it holds, then says that is
+  all, then sends each change. The relay takes pamird's list as one
+  change, and removes what it did not name, so a pod that ended while
+  the two were apart is gone when they meet.
+- **A connection carries one stream.** Where the stream ends, for any
+  cause, pamird closes the connection, and the service dials again: at
+  once, and then after a wait that doubles while that does not last.
+  What the far end did not read of a stream stays in pamird's memory
+  until the connection closes. A stand-in for a relay taken over ended
+  each stream and read nothing, with twenty namespaces at the config's
+  limits. After an hour by a test's clock, pamird held 396 MB where each
+  new stream was on one connection, and 35 MB with a connection for each.
+- **Each message is at most 5 MiB**, in all three, and a usual pod's is
+  about a kilobyte. The largest that the config's limits allow is a
+  namespace's config, of 4.4 MiB, from the control role to a worker. The
+  largest from the relay is 1.0 MiB, but pamird decodes a message before
+  it can check it, and one of 5 MiB full of empty entries took it 143 MiB
+  for a moment. A list by label is a rule and not the pods it admits, so a
+  pod that every other pod of its namespace may open has a message no
+  longer than one that a single pod may.
+- **Two ends exchange only where their builds have the same schema for
+  the API**, which each tells by the schema's hash ("What a restart
+  costs").
 
-**The relay reads those files and decides every connection from them. It
-never asks.** It watches the directory (inotify) and reads the file each
-event names, and all of them when it starts and when the kernel reports
-that its queue of events overflowed (`IN_Q_OVERFLOW`), so a burst loses
-nothing: it needs no timer for them, and idle it makes no system call
-but its word to systemd's watchdog (below). Reading
-every file on every wake would take its one thread from carrying
-connections for 21 ms at each pod's start with 1,000 pods, against
-0.6 ms (spike 15). So
-no carried connection passes through pamird and none waits for
-it: while pamird is down or being replaced, connections stay
-up, new ones are carried and DNS answers. The files cannot be wrong for
-being old, since nothing changes who may open what while the only writer
-is down. Nothing has to be sent, resent or reconnected, and either
-program finds the directory as it left it.
+**The relay decides every connection from what it was last told. It
+never asks.** It holds what pamird's stream told it and takes each
+change as it comes, so it needs no timer for them, and idle it makes no
+system call but its word to systemd's watchdog (below). Each change says
+what changed: reading everything again at each one would take the
+relay's one thread from carrying connections for 21 ms at each pod's
+start with 1,000 pods, against 0.6 ms (spike 15, which had files). So no
+carried connection passes through pamird and none waits for it: while
+pamird is down or being replaced, connections stay up, new ones are
+carried, and DNS answers. What the relay holds cannot be wrong for being
+old, since nothing changes who may open what while the only writer is
+down. When pamird is back the relay dials it, the moment pamird's socket
+is moved into place, and is sent everything again, which changes nothing
+that was right. A relay that starts while pamird is down holds nothing,
+and carries nothing until pamird is back.
 
 - **A pod's containers start only once the relay says it has applied the
-  pod's file**, so a pod's first connection finds its sockets. The relay
-  answers pamird as pamird asks it, with a file: one for each run, in a
-  directory of the relay's own, `/run/pamir/relay-status`, written under
-  another name and renamed. It says one of three things, each replacing
-  the last:
-  - *applied*, once everything the pod's file asks for is in place: its
-    sockets bound, its upstreams set up, its containers' FIFOs held;
+  pod**, so a pod's first connection finds its sockets. The relay answers
+  on its half of the stream, with a status for each run. It says one of
+  three things, each replacing the last:
+  - *applied*, once everything the pod's message asks for is in place:
+    its sockets bound, its upstreams set up, its containers' FIFOs held;
   - *netshim ready*, once the relay holds a control connection to the
     pod's netshim ("An upstream leads to one socket, or to every socket of
     a name"), which is when the caller's containers may start. The relay
     holds one once its dial is taken into netshim's queue, before netshim
     has read it, so a netshim that hangs after it moved its socket into
     place is reported ready all the same (spike 45);
-  - *failed*, with why, for a file it cannot apply, and pamird reports
+  - *failed*, with why, for a pod it cannot apply, and pamird reports
     that pod's start as failed with the relay's reason.
 
   A status is the pod's for as long as that run is its current one, and
   not only an answer to its start. Where the relay later stops carrying
   for a pod for good, as when it gives up on the control connection to
-  its netshim ("The relay makes the control connection"), it writes
+  its netshim ("The relay makes the control connection"), it says
   *failed* again with why, and pamird reports that as an event on the
-  watch and leaves the pod to its manager. The relay does not write for
+  watch and leaves the pod to its manager. The relay says nothing of
   what comes and goes: once a run's status has said *netshim ready*, a
   control connection lost and made again changes nothing there, so a pod
   that keeps the relay busy that way does not keep pamird busy too. What
   is only a count, output dropped or connections closed at a cap, stays
   in the relay's metrics.
 
-  The relay answers the machine's file the same way, with one status,
-  `machine.json`, that lists the published ports it could not bind and
-  why: an address in use, an address the host does not have, a port
-  below 1,024 without the capability. The status carries the SHA-256
-  digest of the machine's file it answers. pamird and the relay each
-  work it out from the file's bytes, so nothing is stored, the same
-  ports written again after a restart of pamird keep their answer, and
-  pamird takes an answer with another digest as no answer yet. Not run.
+  The relay answers the machine the same way, with one status that lists
+  the published ports it could not bind and why: an address in use, an
+  address the host does not have, a port below 1,024 without the
+  capability. The status names the generation of the config it answers,
+  so the same config said again after a restart of pamird keeps its
+  answer, and pamird takes an answer for another generation as no answer
+  yet. The worker's status says whether the relay that is connected has
+  answered, so a caller never takes a relay that has said nothing, or one
+  that is gone, for one that bound every port. Not run.
 
-  pamird keeps one watch on that directory for every pod (inotify, which
-  works on the host), so a start goes on the moment its file changes,
-  0.2 to 0.3 ms after the relay writes it, and a start took no longer
-  than with a watch on the pod's own directory (spike 45). pamird then
-  watches nothing a pod can write. It reads these files as it reads
-  anything of the relay's ("pamird trusts no name in a directory the
-  relay writes").
+  The relay tries the ports it could not bind again when it is sent the
+  machine again, as pamird is to do when the host gains an address. That
+  call is not built, and comes with the netwall's watch of the host.
 
-  A status file belongs to one run, as the socket directory does: each
-  is named by the pod's namespace, its name and its run number, joined by
-  dots. The run number is from a counter the worker role keeps in its
-  database for the whole node, so no two runs share one, not even two
-  under a name whose pod was removed between them. A pod started again
-  under its name therefore waits for a file only the relay's reading of
-  its new pod file can make, and never takes the last run's status for
-  an answer. A watch for the pod's socket did: it took an earlier run's
-  socket for the new one, and that pod's first dial failed (spike 45).
-  To the relay a pod file that names another run number is a pod removed
-  and a pod added, whether pamird replaced the file in one rename or
-  removed it first: it closes what it carried for the old directory,
-  sets up the new, and tells callers of both, so a caller's file for the
-  pod goes and comes back (spike 14). A start does not wait for its
-  status without end ("A start overlaps what it can").
-- **A pod's file goes when its run ends**, and the relay then closes
-  what it carried for the pod and removes its sockets and its status
-  file. What the run's containers printed stays, for pamird to read
-  and to remove ("Each run is kept for a while, and then all of it
-  goes").
+  A start goes on the moment the run's status arrives. pamird watches
+  nothing a pod can write, and takes a status as data from a program it
+  does not trust: of a bounded size, for a run it told the relay of,
+  with a reason that is printable. One past the size ends the
+  connection. One for another run, or with another reason, is dropped
+  and logged, and the stream goes on. Not run: spike 45 timed a status file,
+  which reached pamird 0.2 to 0.3 ms after the relay wrote it.
+
+  A status belongs to one run, and names it by its run number. The
+  number is from a counter the worker role keeps in its database for the
+  whole node, so no two runs share one, not even two under a name whose
+  pod was removed between them. A pod started again under its name
+  therefore waits for a status only the relay's taking of its new run
+  can make, and never takes the last run's status for an answer. A watch
+  for the pod's socket did: it took an earlier run's socket for the new
+  one, and that pod's first dial failed (spike 45).
+  To the relay a pod's message that names another run number is a pod
+  removed and a pod added: it closes what it carried for the old
+  directory, sets up the new, and tells callers of both, so a caller's
+  file for the pod goes and comes back (spike 14). A start does not wait
+  for its status without end ("A start overlaps what it can").
+- **pamird tells the relay when a pod's run ends**, and the relay then
+  closes what it carried for the pod and removes its sockets. What the
+  run's containers printed stays, for pamird to read and to remove
+  ("Each run is kept for a while, and then all of it goes").
 - **The relay is not root, and holds one capability.** It reads a
   header from every pod, none of them trusted, so a fault there should
   not be root's. Its unit runs it as `pamir-relay`, a user of its own,
@@ -249,24 +261,22 @@ program finds the directory as it left it.
   a unix socket of its own when the relay asks, so the relay never
   enters the namespace. The relay asks when it comes to have an
   `internet` pod, and holding the sockets is part of applying such a
-  pod's file. It is the one thing the relay asks pamird for: a
-  descriptor cannot be left in a file, and everything else it learns
-  from files (above). Once it holds them, pamird's being down changes
-  nothing. A relay that restarts asks again, so an `internet` pod's DNS
-  is refused for the moment the relay is away, and until pamird is
-  back where pamird is down too. Nothing holds the sockets meanwhile:
-  pamird keeps no copy, so a query sent then is refused and its lookup
-  fails, for the 0.4 s or so a relay takes to come back (spike 31). The
-  same restart cuts every connection the relay carries, and an
-  `internet` pod's open connections to the internet are the kernel's
-  and carry on.
-  The message that carries the sockets holds the version of the
-  relay's format, so a change to it restarts both services, as a
-  change to a state file does ("What a restart costs"). Not run: spike
-  27 had systemd bind them, and the relay answered on sockets it was
-  handed. The files it binds in and connects to it reaches as its user
-  ("On the host, a socket is a published port"), and containerd's socket
-  and the admin socket are root's, which it cannot open.
+  pod. It is the one thing the relay asks pamird for outside the relay
+  API: a descriptor cannot travel in a gRPC message. Once it holds them,
+  pamird's being down changes nothing. A relay that restarts asks again,
+  so an `internet` pod's DNS is refused for the moment the relay is
+  away, and until pamird is back where pamird is down too. Nothing holds
+  the sockets meanwhile: pamird keeps no copy, so a query sent then is
+  refused and its lookup fails, for the 0.4 s or so a relay takes to
+  come back (spike 31). The same restart cuts every connection the relay
+  carries, and an `internet` pod's open connections to the internet are
+  the kernel's and carry on. The message that carries the sockets holds
+  the hash of the relay API's schema, so the relay takes them only from
+  a pamird it could be told things by ("What a restart costs"). Not run:
+  spike 27 had systemd bind them, and the relay answered on sockets it
+  was handed. The files it binds in and connects to it reaches as its
+  user ("On the host, a socket is a published port"), and containerd's
+  socket and the admin socket are root's, which it cannot open.
 
   What a relay taken over holds is what it carries: every pod's sockets,
   and each namespace's management socket and registry, where it could
@@ -280,20 +290,21 @@ program finds the directory as it left it.
   under root that would be taken from every other program of root's on
   the host.
 
-**The registry reads files and never asks, as the relay does.** pamird
-writes what it needs under `/run/pamir/registry`: a file for each
-namespace, with the keys its tokens are checked against and what its
-registry may hold, and one for the machine, with the store's reserve and
-the two directories containerd keeps its store in ("The store keeps a
-reserve of free space"). The files are named and written as the relay's
-are ("pamird is the only writer"). No file names a containerd namespace:
-the registry works a namespace's out from its name, by the rule it shares
-with pamird (below), so a fault in pamird cannot point it at another
-program's store. The registry watches the directory and reads the
-file an event names, and all of them when it starts and when the kernel
-reports its queue overflowed. Everything else it does is between the
-relay, which delivers it each connection, and containerd, which it
-reaches itself: no pushed byte passes through pamird.
+**The registry is told, and never asks, as the relay is.** pamird's
+control role tells it what it needs over the registry API, which the
+registry serves on a connection it dials to
+`/run/pamir/registry-api.sock`: a message for each namespace, with the
+keys its tokens are checked against and what its registry may hold, and
+one for the machine, with the store's reserve and the two directories
+containerd keeps its store in ("The store keeps a reserve of free
+space"). No message names a containerd namespace: the registry works a
+namespace's out from its name, by the rule it shares with pamird
+(below), so a fault in pamird cannot point it at another program's
+store. The registry takes pamird's list when it starts and each change
+as it comes, and serves on what it was last told while pamird is down.
+Everything else it does is between the relay, which delivers it each
+connection, and containerd, which it reaches itself: no pushed byte
+passes through pamird.
 
 - **It holds containerd's socket, so it is root.** That socket has no
   finer permission than all of containerd, and whoever opens it can
@@ -379,8 +390,14 @@ systemd reads. pamird says it is ready once its start is done and its
 API is served. The relay's and the registry's units are ordered after
 pamird's, and a unit ordered after one that reports ready waits for
 that report, so at a boot the two start then, when no pod is running
-to need them. Not run: what a systemd that is busy for seconds does to
-its services' watchdogs.
+to need them, and find pamird there to tell them what to hold. Either is
+ready once it has taken pamird's first list, or once it has found no
+pamird to ask, so one that starts while pamird is down is running and
+idle, and not started again and again. That holds once a pamird has run
+since the machine started: before one has made `/run/pamir`, which the
+two units name as a path they may write in, systemd cannot start either,
+and tries again up to 5 seconds apart. Not run: what a systemd that is
+busy for seconds does to its services' watchdogs.
 
 **A program that dies is started again at once.** While the relay is
 down nothing is carried, so how long systemd waits before starting it
@@ -482,36 +499,34 @@ taken whole still holds what it held. Not run.
 
 | Restarted | Stops meanwhile | Carries on | Comes back by |
 |---|---|---|---|
-| pamird | API calls, which a client retries; watches, which resume; pod starts and stops; an exec in flight; reloading the host's table and following the host's addresses; handing the resolver's sockets to a relay that starts | pods; every carried connection, and new ones; DNS; the netwall; pushes and pulls; what containers print | reading its worker database and containerd, then writing the relay's and the registry's files again, which replaces none that was right |
-| The relay | every connection it carries, which reconnect, a push among them; published ports, for the moment; the writing of what containers print, which waits in each one's FIFO; an `internet` pod's DNS, for the moment, or until pamird is back where pamird is down too | pods; the API; the netwall | reading the directory, and asking pamird for the resolver's sockets where it has an `internet` pod |
-| The registry | pushes and pulls in flight, which a build retries | pods; the API; every other connection | reading its directory |
+| pamird | API calls, which a client retries; watches, which resume; pod starts and stops; an exec in flight; reloading the host's table and following the host's addresses; handing the resolver's sockets to a relay that starts; telling the relay and the registry of anything, and a relay or a registry that starts meanwhile, which holds nothing until pamird is back | pods; every carried connection, and new ones, decided from what the relay was last told; DNS; the netwall; pushes and pulls, on what the registry was last told; what containers print | reading its worker database and containerd, then binding the two sockets the relay and the registry dial, and sending each everything again, which changes nothing that was right |
+| The relay | every connection it carries, which reconnect, a push among them; published ports, for the moment; the writing of what containers print, which waits in each one's FIFO; an `internet` pod's DNS, for the moment; all of it until pamird is back, where pamird is down too | pods; the API; the netwall | dialing pamird and taking its list, and asking pamird for the resolver's sockets where it has an `internet` pod |
+| The registry | pushes and pulls in flight, which a build retries; every push and pull until pamird is back, where pamird is down too | pods; the API; every other connection | dialing pamird and taking its list |
 
-The three are restarted apart, the formats of those files being all they
-share while they run. There are two formats: the relay's, which its
-three kinds of file and the status share, and the registry's. Each file
-carries the version of its format, and a service reads its own version
-and no other: nothing is read across versions.
+The three are restarted apart, the relay API and the registry API being
+all they share while they run, with the resolver's sockets. Each end
+knows an API's schema by its hash, which each build works out for
+itself, and two ends of different schemas exchange nothing.
 
-- **An upgrade restarts each service that runs the program it
-  replaced.** The three are one file, so a new release is new code for
-  all three. `pamir install`, run after the file is replaced, restarts
-  each running service that started before a file it reads changed, the
-  program among them, in no prescribed order.
-- **A change to a format changes the code of both services that touch
-  it**, since each has to write or read the new version. An upgrade
-  restarts both, and nothing compares the versions of files to know
-  it. A change to the relay's format therefore ends every
-  connection the relay carries, as any restart of it does.
-- **A service checks the version of every file it reads.** One of
-  another version it ignores, changing nothing it holds, and it waits
-  for the right one to be written. So the order of two restarts does
-  not matter: a relay started ahead of pamird holds nothing until
-  pamird has written, and then holds each pod as its file arrives.
-- **pamird clears out old files when it starts.** A file keeps its name
-  across versions, so writing it again replaces the old one. What is
-  left is a name pamird would no longer write, which its start removes
-  with whatever else no record names ("What a start makes, something
-  always unmakes").
+- **An upgrade restarts pamird first.** The three are one file, so a new
+  release is new code for all three. `pamir install`, run after the file
+  is replaced, restarts pamird where it started before a file it reads
+  changed, waits for it to say it is ready, and only then restarts the
+  relay and the registry, so that neither starts before there is a
+  pamird to tell it what to hold. Where pamird does not start, install
+  restarts nothing else, and the relay and the registry run on as they
+  were. Stopping them too would turn an API that is down into pods with
+  no network.
+- **A change to an API changes the code of both services that speak
+  it**, and its schema's hash with it. An upgrade restarts both. A
+  change to the relay API therefore ends every connection the relay
+  carries, as any restart of it does.
+- **pamird asks a service the hash of its schema before anything else.**
+  To one of another schema it sends nothing, and that service changes
+  nothing it holds until one of the two is replaced.
+- **A relay or a registry that starts while pamird is down holds nothing
+  until pamird is back.** Install's order keeps an upgrade from causing
+  it. What is left is one of the two dying while pamird cannot start.
 
 ## Pods
 
@@ -534,7 +549,7 @@ own:
 | | The control role's | The worker role's, on every node |
 |---|---|---|
 | Is the record of | what was asked for | what is there |
-| Holds | Pamir's config; each pod's spec with every default filled in, who manages it, whether it is restarted, where it was placed, and the last its node said of it | each of its pods' specs as the control role sent it, each run of each pod with its containers' exit statuses, the machine's own settings as it last applied them, its counters, and the last of Pamir's config it was sent: what its netwall, its files for the relay, and its keeping of runs are worked out from |
+| Holds | Pamir's config; each pod's spec with every default filled in, who manages it, whether it is restarted, where it was placed, and the last its node said of it | each of its pods' specs as the control role sent it, each run of each pod with its containers' exit statuses, the machine's own settings as it last applied them, its counters, and the last of Pamir's config it was sent: what its netwall, what the relay is told, and its keeping of runs are worked out from |
 | Is written by | the control role alone | the worker role alone |
 
 A pamird that restarts finds its pods still running and takes them up
@@ -543,6 +558,17 @@ that reboots has stopped every pod: pamird then starts again the ones
 whose `restart` is `always`, and reports each of the others as died with
 the machine, which is its caller's to start again or not ("Pods are of
 two kinds").
+
+**A reboot is told by the kernel's boot id, kept with the runs.** The
+worker role keeps the id of `/proc/sys/kernel/random/boot_id` in its
+store, and changes it in the one commit that ends every run the reboot
+ended. So a start that fails before that commit leaves the old id, and
+the next start still finds that the machine restarted. `/run/pamir`
+being absent does not do: a start makes it first, and one that then
+fails, on a store that does not open say, hides the reboot from the
+next, which would tell the relay of runs whose directories are gone.
+This is the pod runner's to build. Until then pamird goes by `/run/pamir`,
+and no run is recorded as running.
 
 **Both are redb stores, in files of root's.**
 `/var/lib/pamir/control/control.redb` and
@@ -601,9 +627,10 @@ read only at a start.
   tried again after a minute, then after a wait that doubles, up to an
   hour.
 - **What is not in them:** what containers printed, which the relay
-  writes as files under `/var/lib/pamir/logs`; images, which are containerd's; the relay's and the
-  registry's files under `/run`, written again from these at each
-  start; watch versions and the registry's index, which are memory's.
+  writes as files under `/var/lib/pamir/logs`; images, which are
+  containerd's; what the relay and the registry are told, worked out from
+  these each time it is said; watch versions and the registry's index,
+  which are memory's.
 
 **The two roles agree by comparing, at each full sync**: when pamird
 starts, and on several machines whenever a node's connection is made
@@ -646,7 +673,7 @@ removes everything of Pamir's on the node, since no record names it, and
 the control role finds every pod it asked of the node lost.
 
 **What a start makes, something always unmakes.** A pod's start makes
-more than containers: its network namespace, its file for the relay and
+more than containers: its network namespace, what the relay holds of it,
 its socket directory, the binds of its host paths, its scratch files, a
 veth and the netwall's entries for an `internet` pod, its snapshots and
 their lease, a quota for a runc pod's root, and the files its containers
@@ -748,8 +775,8 @@ between themselves:
   unless the restart changed them. Its containers are new, each on a
   fresh writable layer, as the kubelet's are, since runsc refuses to
   start a container again on a layer it has run on. So are its socket
-  directory, its status file and the directory its containers print
-  to, each named by the run's number.
+  directory and the directory its containers print to, each named by the
+  run's number.
 - Removing a pod that still runs is refused: it is stopped first. A stop
   that was asked is enough, and need not be over.
 - **A node accepts every pod it is asked for.** The control role checks a
@@ -827,7 +854,7 @@ stops the pod itself when that one goes. Pamir does not choose which of
 a caller's containers matters. Two cases are not the caller's to end:
 
 - under gVisor a pod ends when its first container does, whatever the
-  others are doing, since that container is the sandbox ("The engine").
+  others are doing, since that container is the sandbox ("The pod runner").
   In a pod that carries connections it is netshim, and its exit is
   reported as netshim's and not as the workload's. The caller's
   containers are killed with it and their exits arrive first, a few
@@ -1129,7 +1156,7 @@ for one stream alone or for what was printed since a time.
   ms at the median beside a printer at full speed, a slow disk and a
   full one, as with nothing printing; on the relay's one thread a
   printer took them to 1.7 ms and a slow disk to a second each. It
-  learns each container's name from the pod's file, and from that and
+  learns each container's name from the pod's message, and from that and
   the run's number where its FIFOs and its files are, as it
   learns everything else. How the thread waits on its FIFOs and hears
   from the loop of a pod started or stopped is not chosen. It runs a
@@ -1174,8 +1201,8 @@ for one stream alone or for what was printed since a time.
   under `/run`, so what a pod printed is still there to read after the
   machine restarts and the pod is reported as died with it. The relay
   makes a container's
-  first file once it holds its FIFOs, and says the pod's file is applied
-  only after ("Three programs"), so no container starts before its
+  first file once it holds its FIFOs, and says the pod is applied only
+  after ("Three programs"), so no container starts before its
   output has a reader.
 - **The logs call is pamird's, and reads those files.** It reads the
   older file and then the newer, and may follow: a follower is woken by
@@ -1201,7 +1228,7 @@ for one stream alone or for what was printed since a time.
 - **pamird trusts no name in a directory the relay writes.** The relay
   is not root so that a fault in it is not root's, and pamird, which is
   root, reads what the relay wrote: a container's files for the logs
-  call, and the relay's status files. A relay taken over could put a
+  call. A relay taken over could put a
   link there to any file on the host and have root read it out through
   the logs call, or a FIFO and have that read wait for good. So pamird:
   - opens what it reads there beneath the directory by descriptor,
@@ -1210,9 +1237,7 @@ for one stream alone or for what was printed since a time.
   - reads only what turns out to be a regular file;
   - removes a run's files entry by entry, by descriptor, as the relay
     removes a pod's directory ("The relay trusts no name in a pod's
-    directory");
-  - takes a status file as data, of at most 4 KiB, and reads only the
-    name it worked out for the run it is waiting on.
+    directory").
 
   The FIFOs are in a directory of root's, which the relay opens them in
   and cannot write. Not run.
@@ -1241,8 +1266,7 @@ images its image API would list and remove and its registry serve.
 pod's name, a container's name and a socket's or an
 upstream's name each become part of a path: `/run/pamir/ns/<name>`, a
 pod's directories for its mounts, its scratch, its sockets and its logs,
-its file for the relay and its status file, and
-`/run/pod/site/<pod>.sock` in another pod. So each is a DNS label, as
+and `/run/pod/site/<pod>.sock` in another pod. So each is a DNS label, as
 Kubernetes holds a namespace's and a container's name to one: lowercase
 letters, digits and `-`, beginning and ending with a letter or a digit.
 A namespace's name also has no two `-` in a row: its containerd namespace
@@ -1266,7 +1290,7 @@ it.
 - **A name is checked at the API and again where it becomes a path.**
   The control role refuses a request with a name that is not one before
   it commits anything. The relay and netshim read a name as one type,
-  from the crate they share, so the relay answers a pod's file whose
+  from the crate they share, so the relay answers a pod's message whose
   names do not parse as failed, and netshim binds no file for a name the
   relay sends that does not. A fault in pamird or a relay taken over
   then still makes no path outside its directory.
@@ -1495,7 +1519,7 @@ operator pods. For that to hold:
   ("Only the admin socket pulls from an outside registry").
 - **A runc pod's containers are held to Pamir's baseline**: the default
   system-call filter, no new privileges and the usual masked paths,
-  which no tenant pod's spec can lift ("The engine"). It is no limit a
+  which no tenant pod's spec can lift ("The pod runner"). It is no limit a
   namespace sets. It is on every runc pod, and what a namespace chooses
   is whether its pods may use runc at all.
 - **The management socket opens no pod's socket itself.** A socket is
@@ -1638,21 +1662,24 @@ broken install, not a passing fault. pamird tells systemd it is ready
 only once the netwall stands and the rest of its start is done ("Each
 program speaks to systemd itself").
 
-The services' directories under `/run/pamir` have to be there before
-the services are: `/run/pamir/ns`, the one directory the registry's
-unit lets it write in and cannot start without, and the three the
-services leave files for each other in. The relay is not root and
-cannot make its own, and a relay that starts before pamird has ever
-run needs a directory there to watch:
+`/run/pamir/ns` has to be there before the registry is: it is the one
+directory the registry's unit lets it write in, and the unit cannot
+start without it. pamird makes it, and `/run/pamir` above it, as the
+first act of each start, and corrects an owner or a mode that is wrong.
+Beside it pamird binds the sockets its services dial, each under another
+name and then renamed into place, so that none is found with the wrong
+owner and the rename is what a service that waits for pamird sees:
 
-| Directory | Owner | Mode | A file in it |
+| Socket | Bound by | Owner | Mode |
 |---|---|---|---|
-| `/run/pamir/relay` | root, group `pamir-relay` | `0750` | root's, the relay's group, `0640` |
-| `/run/pamir/registry` | root | `0700` | root's, `0600` |
-| `/run/pamir/relay-status` | `pamir-relay` | `0750` | the relay's, `0640` |
+| `/run/pamir/relay-api.sock` | the worker role | root, group `pamir-relay` | `0660` |
+| `/run/pamir/registry-api.sock` | the control role | root | `0600` |
+| `/run/pamir/resolver.sock` | the worker role | root, group `pamir-relay` | `0660` |
 
-pamird makes them as the first act of each start, and corrects an
-owner or a mode that is wrong. The relay's and the registry's units are
+A relay or a registry that starts while pamird is down finds no socket,
+or one that nothing listens on, and waits for one to be moved into
+place. One started before any pamird has made `/run/pamir` since the
+machine started cannot start, and systemd tries again. Their units are
 ordered after pamird's (`After=` and `Wants=`, which carry no stop or
 restart), so each service still restarts alone.
 
@@ -2146,17 +2173,16 @@ and a port's number, and each upstream with its shape and its files'
 owner and mode, as records in the format netshim and the relay share
 ("The hop between netshim and the relay is a format of Pamir's own").
 pamird writes it once, and never again into a directory a pod has since
-run in. netshim reads it whole, at most 256 KiB as a pod's file for the
-relay is, and refuses all of it if any of it does not read: it binds
-nothing then and exits, and the pod's start fails with what it printed.
-netshim is told what it runs under in one argument of its container's
-spec, a fact and not a runtime's name, as
-docs/plans/pamir-direct-runtimes.md asks of pamird's own logic: that the
-pod's kernel is its own, which only a program inside reaches, so netshim
-sets its own route and rules and grows its pipes. A gVisor pod has it,
-and a runc pod does not. netshim keeps its names in a file under every
-runtime, so one started again alone, under runc or in a sandbox with no
-first container, has them back.
+run in. netshim reads it whole, at most 256 KiB, and refuses all of it
+if any of it does not read: it binds nothing then and exits, and the
+pod's start fails with what it printed. netshim is told what it runs
+under in one argument of its container's spec, a fact and not a
+runtime's name, as docs/plans/pamir-direct-runtimes.md asks of pamird's
+own logic: that the pod's kernel is its own, which only a program inside
+reaches, so netshim sets its own route and rules and grows its pipes. A
+gVisor pod has it, and a runc pod does not. netshim keeps its names in a
+file under every runtime, so one started again alone, under runc or in a
+sandbox with no first container, has them back.
 
 **pamird puts netshim's image into each namespace's store itself.** A
 container's layer is prepared over a snapshot of its own containerd
@@ -2325,13 +2351,13 @@ is no JSON's.
   says that the connection is the control connection. A path listener's
   stamp follows the header as the first of the bytes netshim moves, so
   netshim passes it on unread, and the relay parses no stamp anywhere.
-- **The format has a version, which a pod's file names.** A netshim
+- **The format has a version, which a pod's message names.** A netshim
   speaks one version for its pod's life, and the relay speaks every
   version a running pod's netshim has. On a connection the relay opens
   it has heard nothing from that netshim, so pamird records the version
-  with the pod and writes it into the pod's file ("Three programs"). A
-  pod whose netshim speaks a version the relay does not has its file
-  answered as failed, and its start fails with that reason. netshim
+  with the pod and puts it into the pod's message ("Three programs"). A
+  pod whose netshim speaks a version the relay does not is answered as
+  failed, and its start fails with that reason. netshim
   speaks the version its definitions file is written in, so the one
   number pamird writes reaches netshim and the relay alike.
 - **A header that does not read closes its connection**, in the relay
@@ -2658,7 +2684,7 @@ it.** It is a connection into the pod's `ingress.sock`, as a delivery
 is, with a header that says what it is. The relay dials it at two
 moments, and at no other:
 
-- **when the relay starts**, for every pod its files name;
+- **when the relay starts**, for every pod pamird's list names;
 - **when a pod's `ingress.sock` is moved into place**, which the relay
   sees by a watch on the pod's directory (inotify, on the host). netshim
   binds the socket under another name, listens and renames, so the dial
@@ -2709,7 +2735,7 @@ gVisor and runc. Four things go with it:
   into place again and the relay by dialing when it does. If that one
   ends the same way, netshim does not ask again and the relay stops
   watching that pod's directory, until the relay starts again or the
-  pod's file changes, so a fault that every list sets off is no loop.
+  pod's message changes, so a fault that every list sets off is no loop.
   Not run.
 - **The relay watches a pod's directory only while it holds no control
   connection to that pod.** Otherwise a netshim renaming files without
@@ -2738,7 +2764,7 @@ listener as a path, with the server as its one caller, and the server
 opens `/run/pod/stream/<pod>.sock`. The relay tells the caller's
 netshim of a pod once the pod's socket is there: for a path, when the
 pod's netshim reports it bound ("A path listener is ready when it is
-bound"), and for a port, when the relay takes the pod's file. The
+bound"), and for a port, when the relay takes the pod. The
 caller may watch its directory for the file: a watch reports it under
 runc and under gVisor, where netshim makes the file inside the
 caller's own sandbox (spike 14). So the server opens a workspace's
@@ -2911,6 +2937,16 @@ thousand times in one package install.
 **containerd's image store is the store**, one containerd namespace per
 Pamir namespace, so installs keep separate image records over shared
 layer data. Pamir keeps no record of images beside containerd's.
+
+**What becomes of a removed namespace's images is not decided.** The
+containerd namespace goes by the Pamir namespace's name, and Pamir takes
+up any that carries its label and that name. So a namespace made with
+the name of a removed one would have the old one's images, which is
+wrong where the name now belongs to someone else. This is to be settled
+before the registry is built. The proposal is that Pamir removes a
+namespace's images with it, and that the label carries the namespace's
+id beside its name, so that what a removal left behind is refused and
+not taken up.
 
 **An image may be put straight into the store**, by a program that holds
 containerd's socket, which is root's: a build whose daemon writes into
@@ -3258,6 +3294,14 @@ for a node that unpacks an image no one vetted today. Pamir cannot stop
 one part way: containerd writes a layer out whatever becomes of the call
 that asked for it (spike 17).
 
+**Whether the registry has to know where the snapshots are is to be
+checked.** The registry API gives it the directory of containerd's
+content and that of its snapshots. A push is checked against the
+content's filesystem alone, and the registry does not unpack or pull
+from outside, so it may have no use for the second. This is to be
+settled when the registry is built: if nothing there reads the
+snapshots' directory, the registry API drops it.
+
 An operator who wants unpacking bounded gives containerd's snapshots a
 filesystem of their own (the snapshotter's `root_path`, on ext4 or xfs),
 and leaves containerd's own records and its content where they are. The
@@ -3294,7 +3338,7 @@ name one, so a pusher no one trusts fills no more than the repositories
 its token lists. The reserve stays the machine's own backstop under all
 three.
 
-## The engine
+## The pod runner
 
 **containerd, through its own gRPC API.** It is the integration gVisor
 documents and the one yaac's pods go through today. Pamir passes through
@@ -3335,7 +3379,7 @@ the same schema generates ("Testing").
   thing made again that answers as already there having been made.
   Nothing between a caller and containerd retries a call.
 - **Neither program waits for containerd to say it is ready.** pamird's
-  admin socket, the netwall and the relay's files need none of it. Calls
+  admin socket, the netwall and the relay API need none of it. Calls
   that need containerd are answered as unavailable until it is there,
   and each program tries it again after 100 ms and twice as long each
   time up to 5 seconds, a timer that runs only while containerd is
@@ -3497,7 +3541,7 @@ is ready. Around those pamird does the rest at once (spike 28):
 - it creates each caller's task as soon as netshim's task exists, before
   netshim has started, and the shim takes several at once;
 - it starts each caller's container the moment netshim is ready, all of
-  them at once. It learns that from the relay's status file for the run,
+  them at once. It learns that from the relay's status for the run,
   which says so once the relay has dialed the `ingress.sock` that
   netshim moved into place ("The relay makes the control connection"),
   so nothing is polled, and it reached pamird as soon as a watch on the
@@ -3514,19 +3558,23 @@ workload's own start, about 50 ms each, and netshim's setup, about 12.
 
 **A start returns when the pod's containers are running, or with why
 they are not, and its network has 30 seconds to be there.** Two things a
-start waits on are another program's to do: the relay applying the pod's
-file, and netshim being ready, and the relay's status file for the run
-says each. Both take milliseconds. A relay that is down takes as long as
-systemd takes to start it again, which the 30 seconds are for, and a
-netshim that hangs would otherwise hold a start for good. So the two
-share one limit, counted from the start's first step. Past it the start
-fails, saying which did not answer, with what it had made for the pod
-removed ("What a start makes, something always unmakes"). A pod with no
-netshim waits only for the relay to say its file is applied. A relay
-that came back 1, 5 and 20 seconds into a start, or was killed between
-the two answers, wrote the status when it was back and the start went
-through about 0.1 s after; one that stayed away 35 seconds failed the
-start at 30 (spike 45).
+start waits on are another program's to do: the relay applying the pod,
+and netshim being ready, and the relay's status for the run says each.
+Both take milliseconds. A relay that is down takes as long as systemd
+takes to start it again, which the 30 seconds are for, and a netshim
+that hangs would otherwise hold a start for good. So the two share one
+limit, counted from the start's first step. Past it the start fails,
+saying which did not answer, with what it had made for the pod removed
+("What a start makes, something always unmakes"). Where it is the relay,
+the failure and a line in pamird's log say how far it came: it has not
+dialed, it was built with another schema of the relay API, or it is
+connected and has not ended its list. Nothing else would show the last,
+since pamird sets no limit on the relay's answers. A pod with no netshim
+waits only for the relay to say it is applied. A relay that came back 1,
+5 and 20 seconds into a start, or was killed between the two answers,
+wrote the status when it was back and the start went through about 0.1 s
+after; one that stayed away 35 seconds failed the start at 30 (spike
+45).
 
 **A pod is tens of host threads, and one containerd shim.** An idle
 gVisor pod of three containers holds about 57 host threads in 10
@@ -3777,7 +3825,7 @@ the pooled relay held 2,019 descriptors and one pipe, against 6,017 and
 3 kB of its own memory a connection (spike 13). What Rust
 pays on pamird's side is code: talking to containerd without
 its Go client takes about three times as much, the points under
-"The engine" among it.
+"The pod runner" among it.
 
 **One event loop, and a thread only where this plan names one.**
 pamird, the relay and the registry each run tokio's
@@ -3988,7 +4036,7 @@ and not a host Pamir has run on.
 | cgroup v2 | a pod's memory limit with its swap, and the event when it is passed | a host still on the first hierarchy |
 | containerd, run at 2.4 | its transfer service, the id-mapping of a snapshot by its labels, a lease's labels and its events. The schema Pamir's client is generated from is that release's | whatever older one a distribution packages, until it is tried. pamird asks containerd its version each time it finds it, and starts, unpacks and pulls nothing on one older than 2.4, saying which it found. A newer one it warns of and uses |
 | runc, run at 1.5 | it joins a user namespace made for it, by its path, for a user-mapped runc pod | an older one, until it is tried |
-| gVisor, 20261123.2 or later | one shim to a pod ("The engine"), and netshim setting its rules with `CAP_NET_ADMIN` alone ("netshim is untrusted by position") | a pod with an egress proxy, on an older one. An older one runs any other pod, with a shim to each container |
+| gVisor, 20261123.2 or later | one shim to a pod ("The pod runner"), and netshim setting its rules with `CAP_NET_ADMIN` alone ("netshim is untrusted by position") | a pod with an egress proxy, on an older one. An older one runs any other pod, with a shim to each container |
 | `nft` on the host | pamird loads the netwall's tables and the host's by running it | the oldest `nft` that takes the tables as rendered, which is not known: the spikes ran 1.1.6 |
 | containerd's snapshots on ext4, xfs or btrfs | overlayfs has to sit on it and id-map it. xfs or ext4 with project quotas on, for a runc pod's root size alone ("A pod's root filesystem has a size") | |
 | Access-control lists on `/run` | the relay is let into each pod's socket directory by one | |
@@ -3996,7 +4044,7 @@ and not a host Pamir has run on.
 | IPv4, and a private `/16` no route of the host's uses | an `internet` pod's addresses and the netwall's rules are IPv4's | `internet` on a host with IPv6 alone |
 | Forwarding allowed for `pamir0` | an `internet` pod's way out. A firewall manager whose policy drops forwarded packets has to let it through, which install warns of where it can see it | |
 | `fs.nr_open` and `fs.file-max` not lowered, `net.core.somaxconn` of 4,096 or more | the relay's and netshim's descriptors, and the relay's queue of connections | |
-| `fs.inotify.max_user_instances` and `max_user_watches` not lowered beneath their defaults | pamird, the relay and the registry each learn of what changes by a watch. pamird holds one on the relay's status directory, which serves every pod's start, and one for each log followed, and the relay one for each pod it holds no control connection to. The instances are few: pamird holds one, the registry one and the relay two, the relay's counted against a user nothing else runs as. Install checks both | |
+| `fs.inotify.max_user_instances` and `max_user_watches` not lowered beneath their defaults | pamird, the relay and the registry each learn of what changes by a watch. pamird holds one for each log followed, the relay and the registry one on `/run/pamir` for pamird's sockets, and the relay one for each pod it holds no control connection to. The instances are few: pamird holds one, the registry one and the relay two, the relay's counted against a user nothing else runs as. Install checks both | |
 | root, for install and the admin socket | | |
 
 What Pamir uses of systemd is its watchdog, its journal, which takes
@@ -4021,7 +4069,7 @@ answers each:
   of Pamir's, where CRI gives a container the runtime's own on a host
   that has AppArmor on. Most of what that profile refuses, the filter,
   the capabilities and the masked paths of Pamir's baseline already do
-  ("The engine"), and having one means install loading a profile into
+  ("The pod runner"), and having one means install loading a profile into
   the host's kernel.
 - **arm64.** gVisor and containerd run there, and nothing of Pamir's
   has. A Mac's VM is one, under Lima or any other
@@ -4040,33 +4088,34 @@ An in-memory fake of the API for unit tests, a fake of containerd served
 inside the test's process for the tests of what calls containerd, and the
 real programs on one machine for the e2e tier, pamird's control and
 worker roles joined by the in-memory pipe and speaking the real
-protocol. The fake of containerd implements the services containerd's own
-schema generates, so the compiler holds it to that schema, and each
-answer it imitates names the file of containerd's source that gives it.
-The same tests run against a real containerd when they are given its
-binary, and the system tests, a tier of their own between these tests and
-the e2e tier, run them against the pinned one, which is what holds the
-fake to the real thing. The netwall's code that needs the kernel has
-system tests of its own, each as root of a user namespace with network
-namespaces of its own, made through `rootlesskit` as the containerd
-tests' are: `nft` loads each rendered table, each netlink message has
-its effect, the namespace is made and pinned, port 53 is bound, and
-each answer of the kernel that a test without root reads from a
-recording is asked of the kernel again and compared. No fake kernel
-stands beside them, since nothing generates one to hold it to. How a
-program starts, reports ready, answers the watchdog and stops has
-system tests under the user's own systemd, which needs no root. What
-needs the limit on locked memory lifted is the e2e tier's, since the
-root of a user namespace cannot lift it.
-netshim's code that needs a kernel has system tests of the same kind,
-and under gVisor too: runsc runs with no root under `rootlesskit`,
-with network `none` and the capabilities its spec names, and a socket
-in a host directory reaches into its sandbox and out of it. So
-netshim's own route and rules, a dial redirected, a lookup answered,
-and a dial handed to the relay's end in the test's process are shown
-under gVisor as under the kernel. The system tests take the runsc
-release Pamir's pods are for, fetched and checked as the pinned
-containerd is.
+protocol. The relay and the registry are each faked for pamird's tests
+by serving the API's generated service inside the test's process, and
+their own tests are pamird, through the generated client. The fake of
+containerd implements the services containerd's own schema generates, so
+the compiler holds it to that schema, and each answer it imitates names
+the file of containerd's source that gives it. The same tests run
+against a real containerd when they are given its binary, and the system
+tests, a tier of their own between these tests and the e2e tier, run
+them against the pinned one, which is what holds the fake to the real
+thing. The netwall's code that needs the kernel has system tests of its
+own, each as root of a user namespace with network namespaces of its
+own, made through `rootlesskit` as the containerd tests' are: `nft`
+loads each rendered table, each netlink message has its effect, the
+namespace is made and pinned, port 53 is bound, and each answer of the
+kernel that a test without root reads from a recording is asked of the
+kernel again and compared. No fake kernel stands beside them, since
+nothing generates one to hold it to. How a program starts, reports
+ready, answers the watchdog and stops has system tests under the user's
+own systemd, which needs no root. What needs the limit on locked memory
+lifted is the e2e tier's, since the root of a user namespace cannot lift
+it. netshim's code that needs a kernel has system tests of the same
+kind, and under gVisor too: runsc runs with no root under `rootlesskit`,
+with network `none` and the capabilities its spec names, and a socket in
+a host directory reaches into its sandbox and out of it. So netshim's
+own route and rules, a dial redirected, a lookup answered, and a dial
+handed to the relay's end in the test's process are shown under gVisor
+as under the kernel. The system tests take the runsc release Pamir's
+pods are for, fetched and checked as the pinned containerd is.
 
 The e2e tier runs the three programs inside a privileged container of
 their own that boots systemd, as kind's node does, since the three
@@ -4152,10 +4201,9 @@ pod with the name and the labels a listener's entry for an operator pod
 names, and shows it refused that socket, and admitted by the same entry
 written for tenant pods. One asks for a namespace, a pod, a container
 and a socket whose names hold a `/`, are `..`, have a capital or are a
-character too long, and shows each refused with nothing made, and a
-pod's file written with such a name answered by the relay as failed. One
-writes a pod's file that names a version of netshim's format the relay
-does not speak, and shows the start failed with that reason and no other
+character too long, and shows each refused with nothing made. One tells
+the relay of a pod whose netshim speaks a version of the format the relay
+does not, and shows the start failed with that reason and no other
 pod touched. One sends the relay and netshim each a header whose framing
 does not read and a control message whose name does not, and shows the
 first closed, the second dropped with its connection kept, and after two
@@ -4173,9 +4221,21 @@ every few seconds under a caller that subscribes again at once, with no
 ping set, and shows that no call is left open with nothing behind it.
 Another restarts each program under load: an upstream's connection, an
 `internet` pod's and a push outlive pamird's restart while new ones open
-and DNS answers, and the relay and the registry each come back from
-their files with pamird stopped, an `internet` pod's DNS alone waiting
-for pamird where the relay was the one restarted. One freezes each of
+and DNS answers, and the relay and the registry, each restarted while
+pamird runs, come back with what pamird tells them. Each restarted with
+pamird stopped holds nothing, and carries or serves again once pamird
+starts, with no restart of its own. One upgrades to a release whose
+pamird does not start, and shows install stopped there, the relay still
+carrying and nothing else restarted, and with a pamird that does start,
+the relay restarted only after pamird is ready. One stops a pod while the
+relay has no stream, and shows it gone from the relay when the stream is
+back, with every other pod's connections untouched. One restarts pamird
+under 500 pods, and again with containerd stopped, and shows no carried
+connection closed and no pod removed from the relay. One, as the relay's
+user, sends pamird a status for a run it was never told of, an answer for
+a port the machine does not publish and a reason with a newline in it,
+and shows each dropped, the stream kept, and none of the reason's text in
+pamird's log. One freezes each of
 the three and shows it ended and back within the watchdog's interval.
 One asks a hung program to stop and shows it gone within 10 seconds.
 One starts a unit with its limit on locked memory at the host's
@@ -4217,7 +4277,7 @@ names call the netwall "the floor", the name it had when they ran.
      read-only against root inside (`EROFS`, and a remount refused), with
      links planted on the way refused by `RESOLVE_BENEATH`;
    - a second container joins the first's sentry through the grouping
-     annotations ("The engine");
+     annotations ("The pod runner");
    - runsc's own `exec --exec-fd`, given the runtime's state directory
      and a container's id, runs a static helper handed in by descriptor
      with its arguments, environment, uid and capabilities as given. That
@@ -4239,7 +4299,7 @@ names call the netwall "the floor", the name it had when they ran.
    mounts the parent's layers from the parent's repository, cold or warm,
    but always asks with `HEAD` first ("A blob is served only through a
    repository it is in"), and that runsc resolves container ids by
-   prefix ("The engine").
+   prefix ("The pod runner").
 2. **Carrying a socket.** netshim in a gVisor pod takes the pod's
    connections with no proxy settings and hands each to the relay, and
    the egress proxy reads the pod's name and namespace (from where the
@@ -4261,7 +4321,7 @@ names call the netwall "the floor", the name it had when they ran.
 
    Under runc netshim's loopback route needed a source address (now in
    "A pod can ask for transparent egress"), and a pod held 77 to 90 host
-   threads ("The engine"). Envoy writes no PROXY header at all from a
+   threads ("The pod runner"). Envoy writes no PROXY header at all from a
    path listener, which is why an upstream to every socket of a name is a
    directory of files rather than a header the program writes.
 3. **A pod whose root is not the host's.** It holds, with the image
@@ -5616,9 +5676,9 @@ names call the netwall "the floor", the name it had when they ran.
   id-mapped, which NFS does not support, and a program that binds into a
   pod after it starts, yaac's mountd, would have to map its binds the
   same way.
-- **Reading a file of another version.**
-  The relay's files carry their format's version, and the two programs
-  run together only where it is the same: a release that changes it
+- **Taking a message of another release's schema.**
+  pamird and the relay compare the hash of the relay API's schema, and
+  work together only where it is the same: a release that changes it
   restarts both ("What a restart costs"). A netshim is older than either
   for as long as its pod
   runs, and the relay speaks its version until then ("The hop between
@@ -5679,7 +5739,7 @@ names call the netwall "the floor", the name it had when they ran.
   cgroup above a namespace's pods to hold their sum: what a machine's
   pods may ask for together is their caller's to count.
 - **A system-call filter of a caller's own.** A runc pod has Pamir's
-  default or, as an operator pod whose spec says so, none ("The engine"). A profile for each
+  default or, as an operator pod whose spec says so, none ("The pod runner"). A profile for each
   pod is a second language of policy, for a pod that could run under
   gVisor in its place.
 - **Roles, read-only access or quotas** within a namespace.
