@@ -17,6 +17,7 @@ import { MAX_TITLE_LENGTH, normalizeTitle } from '@yaac/shared/titles'
 import { FULL_COMMIT_PATTERN, formatCommits, stepSettled } from '@yaac/shared/steps'
 import { formatDuration, formatInZone, minutesUntil, parseDuration } from '@yaac/shared/schedule'
 import { formatSize } from '@yaac/shared/sizes'
+import { routineSettingsSchema, timeoutMinutesSchema } from '@yaac/shared/schemas'
 import {
   AGENT_MODES,
   AGENT_TOOLS,
@@ -26,8 +27,6 @@ import {
   promptFits,
   MODEL_RE,
   PERMISSION_MODES,
-  routineSettingsSchema,
-  timeoutMinutesSchema,
   type AgentMode,
   type AgentTool,
   type Delegate,

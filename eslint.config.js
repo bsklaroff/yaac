@@ -123,9 +123,9 @@ const SELECTION_EFFECT_FILES = [
   'packages/frontend/src/lib/stopWorkspaceFlow.ts',
 ]
 const AUTO_SELECT = {
-  selector: "Identifier[name='autoSelectWorkspace'], Identifier[name='restoreActiveProject']",
-  message: 'autoSelectWorkspace/restoreActiveProject are App\'s effect-side actions. Anything a user '
-    + 'taps must use selectWorkspace/setActiveProject so the mobile shell navigates with it '
+  selector: "Identifier[name='autoSelectWorkspace']",
+  message: 'autoSelectWorkspace is App\'s effect-side action. Anything a user '
+    + 'taps must use selectWorkspace so the mobile shell navigates with it '
     + '(docs/mobile-layout.md).',
 }
 const RAW_CONTROLS = {
@@ -141,15 +141,19 @@ const NO_ANIMATION_ITERATION = {
   selector: "JSXAttribute[name.name='onAnimationIteration']",
   message: 'main.tsx drops animationiteration listeners, so this handler would never run.',
 }
-// The frontend's no-restricted-syntax for `files`. Re-states ImportExpression:
-// redeclaring the rule replaces the base config's options.
+const LATER_IMPORT = {
+  selector: 'ImportExpression:not(CallExpression[callee.name=/^(later|laterModule|lazy)$/] ImportExpression)',
+  message: 'Import statically, or through later() if the first view does not need it (docs/first-load.md "The bundle").',
+}
+// The frontend's no-restricted-syntax for `files`. Redeclaring the rule
+// replaces the base config's options, so it has its own ImportExpression.
 function frontendSyntax(files, { ignores = [], autoSelect = true, raw = true } = {}) {
   return {
     files,
     ignores,
     rules: {
       'no-restricted-syntax': [
-        'error', 'ImportExpression', PIXEL_TYPE, NO_ANIMATION_ITERATION,
+        'error', LATER_IMPORT, PIXEL_TYPE, NO_ANIMATION_ITERATION,
         ...(autoSelect ? [AUTO_SELECT] : []),
         ...(raw ? [RAW_CONTROLS] : []),
       ],

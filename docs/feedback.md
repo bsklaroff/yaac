@@ -72,7 +72,8 @@ X-Yaac-Signature: <base64url Ed25519 signature over the raw body bytes>
     "version": … | null,
     "gitCommit": … | null,
     "userAgent": "…",
-    "app": { "kind": "desktop" | "ios", "version": …, "build": …, "gitCommit": … } | null
+    "app": { "kind": "desktop" | "ios", "version": …, "build": …, "gitCommit": … } | null,
+    "boot": { "script": 40, "whoami": 180, "snapshot": 210, "reveal": 230, "pane": 600 } | null
   } | null
 }
 ```
@@ -88,6 +89,10 @@ and commit its bundle was built from, stamped the same way. The iPhone app
 gives its Info.plist's version and build number, and the commit its scheme's
 pre-action stamps into it (ios/README.md). A browser or the CLI sends
 `null`. A field the app leaves out is `null`.
+
+`client.boot` is how long the webapp's load took to reach each step, in
+milliseconds since the page began loading (docs/first-load.md "Measuring
+it"). A step the page has not reached is absent. The CLI sends `null`.
 
 The webapp's stamp and the server's usually match, since the server serves
 the webapp. A client older than the server means a tab left open across an

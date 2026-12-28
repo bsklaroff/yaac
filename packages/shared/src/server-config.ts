@@ -109,30 +109,31 @@ export class IdentityRejectedError extends Error {
 
 /**
  * Check that the origin answers /health and that /whoami identifies this
- * device (/health is public, so only /whoami proves access). Returns the
- * build id, for skew warnings, and the caller's principal. Throws
- * `IdentityRejectedError` when the server refuses to identify the caller,
- * and an error with a `cause` (the fetch failure) when the request got no
- * answer at all; an HTTP error status means it did get one.
+ * device (/health is public, so only /whoami proves access), both at once.
+ * Returns the build id, for skew warnings, and the caller's principal.
+ * Throws `IdentityRejectedError` when the server refuses to identify the
+ * caller, and an error with a `cause` (the fetch failure) when a request got
+ * no answer at all, `signal` aborting it included; an HTTP error status
+ * means it did get one.
  */
-export async function probeServer(origin: string): Promise<{ buildId: string; principal: Principal }> {
-  let health: Response
-  try {
-    health = await fetch(`${origin}/api/health`, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) })
-  } catch (err) {
-    throw new Error(`cannot reach ${origin}: ${err instanceof Error ? err.message : String(err)}`, { cause: err })
+export async function probeServer(origin: string, signal?: AbortSignal): Promise<{ buildId: string; principal: Principal }> {
+  const timeout = AbortSignal.timeout(PROBE_TIMEOUT_MS)
+  const get = async (route: string): Promise<Response> => {
+    try {
+      return await fetch(`${origin}/api/${route}`, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
+    } catch (err) {
+      throw new Error(`cannot reach ${origin}: ${err instanceof Error ? err.message : String(err)}`, { cause: err })
+    }
   }
+  const [health, whoami] = await Promise.all([get('health'), get('whoami')])
   if (!health.ok) throw new Error(`${origin}/api/health returned HTTP ${health.status}`)
   const { buildId } = await health.json() as { ok: boolean; buildId: string }
-
-  const whoami = await fetch(`${origin}/api/whoami`, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) })
-  if (whoami.status === 401) {
+  if (!whoami.ok) {
     const body = await whoami.json().catch(() => null) as { error?: { message?: string } } | null
-    throw new IdentityRejectedError(
-      `${origin} refused to identify this device: ${body?.error?.message ?? 'HTTP 401'}`,
-    )
+    const reason = body?.error?.message ?? `HTTP ${whoami.status}`
+    if (whoami.status === 401) throw new IdentityRejectedError(`${origin} refused to identify this device: ${reason}`)
+    throw new Error(`identity check against ${origin} failed: ${reason}`)
   }
-  if (!whoami.ok) throw new Error(`identity check against ${origin} failed (HTTP ${whoami.status})`)
   return { buildId, principal: await whoami.json() as Principal }
 }
 

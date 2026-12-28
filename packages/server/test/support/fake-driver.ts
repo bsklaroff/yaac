@@ -126,7 +126,7 @@ function defaultRuntime(): WorkspaceDriver {
     kind: 'k8s',
     workspacePaths: () => workspacePathsFixture(),
     // Attaches instantly and reports nothing unless overridden.
-    start: async (sinks) => { await sinks.recover(); sinks.attached() },
+    start: async (sinks) => { await sinks.recover(); sinks.listed(); sinks.attached() },
     stop: () => {},
     release: () => {},
     find: () => Promise.resolve(undefined),

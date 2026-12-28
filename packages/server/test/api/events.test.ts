@@ -23,6 +23,7 @@ vi.mock('#domain/workspaces/queued-workspaces', async (importOriginal) => ({
 import { EventHub, buildSnapshot } from '#api/events'
 import type { WsLike } from '#api/events'
 import { listActiveWorkspaces } from '#domain/workspaces/list'
+import { beginSettling, workspacesListed } from '#runtime/status'
 import { listHeldWorkspaces } from '#domain/workspaces/queued-workspaces'
 import {
   claimProvisioning, failProvisioning, registerProvisioning, removeProvisioning,
@@ -42,6 +43,7 @@ function emptySnapshot(): ServerSnapshot {
     driver: 'k8s',
     feedbackHost: null,
     startedAtMs: 0,
+    settling: false,
     workspaces: [], workspaceGroups: [], stale: [], projects: [], provisioning: [], projectAdds: [], gitAuthFailures: {},
     queuedWorkspaces: [], heldWorkspaces: [], draftWorkspaces: [], routines: [], workflows: [], sites: [],
     imageBuilds: [],
@@ -59,8 +61,12 @@ function snapshotWithProject(projectId: string): ServerSnapshot {
 
 class FakeWs implements WsLike {
   sent: string[] = []
+  closed = false
   send(data: string): void {
     this.sent.push(data)
+  }
+  close(): void {
+    this.closed = true
   }
 }
 
@@ -68,13 +74,14 @@ class ThrowingWs implements WsLike {
   send(): void {
     throw new Error('socket closed')
   }
+  close(): void {}
 }
 
 describe('EventHub', () => {
-  it('tracks connection membership', () => {
+  it('tracks connection membership', async () => {
     const hub = new EventHub(() => Promise.resolve(emptySnapshot()))
     const a = new FakeWs()
-    hub.add(a)
+    await hub.add(a)
     expect(hub.size).toBe(1)
     hub.remove(a)
     expect(hub.size).toBe(0)
@@ -83,7 +90,7 @@ describe('EventHub', () => {
   it('sends a snapshot to a single connection on connect', async () => {
     const hub = new EventHub(() => Promise.resolve(snapshotWithProject('p1')))
     const ws = new FakeWs()
-    await hub.sendSnapshotTo(ws)
+    await hub.add(ws)
     expect(ws.sent).toHaveLength(1)
     const event = JSON.parse(ws.sent[0]) as { type: string; data: ServerSnapshot }
     expect(event.type).toBe('snapshot')
@@ -102,10 +109,8 @@ describe('EventHub', () => {
     const hub = new EventHub(() => Promise.resolve(current))
     const a = new FakeWs()
     const b = new FakeWs()
-    hub.add(a)
-    hub.add(b)
-
-    await hub.publishSnapshot()
+    await hub.add(a)
+    await hub.add(b)
     expect(a.sent).toHaveLength(1)
     expect(b.sent).toHaveLength(1)
 
@@ -125,17 +130,30 @@ describe('EventHub', () => {
     const hub = new EventHub(() => Promise.resolve(snapshotWithProject('p')))
     const bad = new ThrowingWs()
     const good = new FakeWs()
-    hub.add(bad)
-    hub.add(good)
-    await hub.publishSnapshot()
+    await hub.add(bad)
+    await hub.add(good)
     expect(hub.size).toBe(1)
     expect(good.sent).toHaveLength(1)
   })
 
-  // Builds are async, so two in flight can resolve out of order; the older
-  // one would then broadcast last and leave `lastSerialized` stale until an
-  // unrelated mutation. Serializing keeps the newest snapshot last on the
-  // wire.
+  // Its client would otherwise wait on an open, silent socket until
+  // something changed.
+  it('closes a connection whose first build failed, and keeps the ones already served', async () => {
+    let fail = false
+    const hub = new EventHub(() => (fail ? Promise.reject(new Error('db closed')) : Promise.resolve(emptySnapshot())))
+    const served = new FakeWs()
+    await hub.add(served)
+    fail = true
+    const fresh = new FakeWs()
+    await hub.add(fresh)
+    expect(fresh).toMatchObject({ closed: true, sent: [] })
+    expect(served.closed).toBe(false)
+    expect(hub.size).toBe(1)
+  })
+
+  // Builds are async, so two in flight can resolve out of order, and the
+  // older one would leave clients stale until an unrelated change. A
+  // connection's first frame is built in the same line as the broadcasts.
   it('never lets a slower build overwrite a newer one', async () => {
     const releases: Array<() => void> = []
     let n = 0
@@ -147,9 +165,7 @@ describe('EventHub', () => {
       })
     })
     const ws = new FakeWs()
-    hub.add(ws)
-
-    const publish = hub.publishSnapshot()
+    const publish = hub.add(ws)
     await Promise.resolve()
     void hub.publishSnapshot()
     await Promise.resolve()
@@ -178,9 +194,7 @@ describe('EventHub', () => {
       const snapshot = current
       return Promise.resolve().then(() => snapshot)
     })
-    hub.add(new FakeWs())
-
-    const running = hub.publishSnapshot()
+    const running = hub.add(new FakeWs())
     current = snapshotWithProject('late')
     void hub.publishSnapshot()
     await running
@@ -210,6 +224,14 @@ describe('buildSnapshot', () => {
     const first = (await buildSnapshot()).startedAtMs
     expect(first).toBeLessThanOrEqual(Date.now())
     expect((await buildSnapshot()).startedAtMs).toBe(first)
+  })
+
+  it('says the server is settling until its driver has attached', async () => {
+    expect((await buildSnapshot()).settling).toBe(false)
+    beginSettling()
+    expect((await buildSnapshot()).settling).toBe(true)
+    workspacesListed()
+    expect((await buildSnapshot()).settling).toBe(false)
   })
 
   it('names the feedback endpoint\'s host only when the server has one', async () => {

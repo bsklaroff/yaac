@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { CHANGES_TARGET, FILES_TARGET } from '#lib/files'
 import {
   isSessionUnread, isUnreadWaiting, isUnseenDeath, defaultViewMode, mergeProvisioning, paneViewKey,
-  resolveVacantSelection, unreadWaitingByProject, unseenDeaths, useUiStore,
+  resolveActiveProject, resolveVacantSelection, unreadWaitingByProject, unseenDeaths, useUiStore,
 } from '#lib/store'
 import type {
   ListedAgentStatus, ProvisioningWorkspaceEntry, ServerSnapshot, WorkspaceListEntry,
@@ -159,6 +159,33 @@ describe('unreadWaitingByProject', () => {
       s('w3', 'p1', 'waiting'),
     ]
     expect(unreadWaitingByProject(workspaces, 'me', ['w1'])).toEqual({ p1: 1 })
+  })
+})
+
+describe('resolveActiveProject', () => {
+  const project = (id: string, owner = 'me') => ({ id, name: `${id}-name`, owner }) as ServerSnapshot['projects'][number]
+  const snapshot = {
+    projects: [project('a'), project('b'), project('theirs', 'ada')],
+    workspaces: [workspaceEntry({ workspaceId: 'wb', projectId: 'b' })],
+  }
+
+  it.each([
+    ['a listed project stays', 'a', 'wa', [], null],
+    ['a teammate\'s project switches to viewing them', 'theirs', null, [], { viewedUserId: 'ada' }],
+    ['a project being added stays', 'adding', null, ['adding'], null],
+    ['a project\'s name finds its id', 'b-name', null, [], { activeProjectId: 'b' }],
+    ['no project takes the selected workspace\'s', null, 'wb', [], { activeProjectId: 'b' }],
+    ['a removed project falls back to the first', 'gone', 'w-gone', [], { activeProjectId: 'a', selectedWorkspaceId: null, selectedObject: null }],
+    ['no selection opens the first', null, null, [], { activeProjectId: 'a', selectedWorkspaceId: null, selectedObject: null }],
+  ])('%s', (_case, activeProjectId, selectedWorkspaceId, pending, patch) => {
+    expect(resolveActiveProject({ activeProjectId, selectedWorkspaceId }, snapshot, 'me', pending)).toEqual(patch)
+  })
+
+  it('clears the selection when there are no projects, and goes back to their list on a phone', () => {
+    const none = { projects: [], workspaces: [] }
+    expect(resolveActiveProject({ activeProjectId: 'gone', selectedWorkspaceId: 'w' }, none, 'me', []))
+      .toEqual({ activeProjectId: null, selectedWorkspaceId: null, mobileScreen: 'projects' })
+    expect(resolveActiveProject({ activeProjectId: null, selectedWorkspaceId: null }, none, 'me', [])).toBeNull()
   })
 })
 

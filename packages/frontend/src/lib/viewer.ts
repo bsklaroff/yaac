@@ -1,6 +1,9 @@
-import { useQuery } from '@tanstack/react-query'
+import { queryOptions, useQuery } from '@tanstack/react-query'
 import { api } from '#lib/api'
+import { takeEarly } from '#lib/early'
 import { useUiStore } from '#lib/store'
+import { createApiClient } from '@yaac/shared/api-core'
+import { ServerError } from '@yaac/shared/errors'
 import type { ProjectSummary, ServerSnapshot, Whoami } from '@yaac/shared/types'
 
 /**
@@ -10,11 +13,27 @@ import type { ProjectSummary, ServerSnapshot, Whoami } from '@yaac/shared/types'
  * user switcher, read-only.
  */
 
-/** `GET /whoami`: the caller and the install's users. App's bootstrap. */
-export const whoamiQuery = {
+/** Give up on a server that accepted the request and says nothing, so the
+ *  next retry can ask again. */
+const WHOAMI_TIMEOUT_MS = 10_000
+
+/**
+ * `GET /whoami`: the caller and the install's users. The page's first
+ * request, which index.html has usually sent already. It is retried until
+ * the server answers for itself: a network error, a proxy's failure and a
+ * server still starting are not answers.
+ */
+export const whoamiQuery = queryOptions({
   queryKey: ['whoami'],
-  queryFn: () => api.whoami.$get(),
-}
+  queryFn: (): Promise<Whoami> => {
+    const early = takeEarly('whoami')
+    if (early !== undefined) return createApiClient('', () => early).whoami.$get()
+    return api.whoami.$get(undefined, { init: { signal: AbortSignal.timeout(WHOAMI_TIMEOUT_MS) } })
+  },
+  retry: (_failures, error) =>
+    !(error instanceof ServerError) || error.code === 'INTERNAL' || error.code === 'RUNTIME_UNAVAILABLE',
+  retryDelay: (failures) => Math.min(500 * 2 ** failures, 4_000),
+})
 
 export function useWhoami(): Whoami | undefined {
   return useQuery(whoamiQuery).data

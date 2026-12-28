@@ -387,7 +387,6 @@ const ROUTE_MATRIX: RouteCase[] = [
   { method: 'POST', path: '/api/workspace/:id/dismiss-port', request: `${W}/dismiss-port`, body: { containerPort: 3000 }, access: 'owner', why: 'relays no ports', k8s: [404, 503], containerless: UNSUPPORTED },
 
   // ── shortcuts: the caller's own ───────────────────────────────────────
-  { method: 'GET', path: '/api/shortcuts/get', access: 'owner', callerScoped: true, k8s: 200, containerless: 200 },
   { method: 'POST', path: '/api/shortcuts/set', body: { commandId: 'x', chord: null }, access: 'owner', callerScoped: true, k8s: [200, 204, 400], containerless: [200, 204, 400] },
   { method: 'POST', path: '/api/shortcuts/reset', body: {}, access: 'owner', callerScoped: true, k8s: [200, 204], containerless: [200, 204] },
 

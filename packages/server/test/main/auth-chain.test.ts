@@ -24,6 +24,7 @@ describe('auth middleware chain (buildApp)', () => {
       expect(res.status).toBe(200)
       expect(await res.json()).toEqual({
         kind: 'local', userId: BUILT_IN_USER_ID, users: [{ id: BUILT_IN_USER_ID, login: null, name: 'local', role: 'admin' }],
+        shortcuts: {},
       })
     })
 

@@ -134,9 +134,11 @@ so it has no build to compare, and any server serves it a matching SPA.
 
 ## The desktop shell
 
-The shell reads `server.json`, calls `/whoami` (checking both reachability
-and that the server will identify this device), and loads the origin. It
-never reads a lock.
+The shell reads `server.json`, probes the server (`probeServer`: it answers
+`/health`, and `/whoami` identifies this device, both within 5 seconds), and
+loads the origin. It never reads a lock. Until the origin's page draws, the
+window holds a splash that looks like the frame that page opens on
+(docs/first-load.md "In a native shell").
 
 Which server the app uses is chosen on the shell's own **Servers page**, not
 in the SPA: the SPA is served by a server, so a server list inside it would
@@ -144,8 +146,8 @@ vanish exactly when no server answers. The page is an HTML string on a
 `data:` URL, like the boot splash, so it needs no renderer bundle. The
 window shows it in three cases, all the same page:
 
-- no server is reachable (nothing selected, server down, or device not
-  identified): it states the failure verbatim above the list, instead of
+- no server is reachable (nothing selected, server down, device not
+  identified, or its page would not load): it states the failure verbatim above the list, instead of
   an error dialog over a blank window, and each row offers its own way
   back: Connect, or Start for a stopped install;
 - a Mac with no `yaac`, or with no install and nothing selected: it leads
@@ -157,8 +159,17 @@ window shows it in three cases, all the same page:
 
 The page renders in its own view laid over the window's page rather than
 replacing it, so going back is only removing that view; a reload would
-show the SPA's loading screens on the way. Only that view's `data:` page
-gets answers from the shell's server-changing bridge.
+show the SPA loading on the way. Moving to another server is the same act
+in reverse: the page stays, over the server's page loading beneath it, until
+that page says it has something to show. The clicked row says "Connecting…"
+and its button is a Cancel for as long; a cancel before the server has
+answered changes nothing, and one after it leaves the server selected but
+not open, as does a page that fails to load. A page rendered before this
+Mac's installs have been read says it is looking for them, and is rendered
+again when they are in.
+
+The theme is the app's rather than each server's: whichever server's page
+sets it, every page the shell shows follows (docs/first-load.md).
 
 It is one list of servers. This Mac's installs are named **Local
 containerless server** and **Local kubernetes cluster**, with their origins
@@ -200,8 +211,8 @@ server started from a terminal appears as the saved origin it registered.
 Everything about this Mac's installs above is macOS behavior.
 
 Only that page may change servers or drive this Mac's: the main process
-answers its bridge for the main window's top frame showing a `data:` page,
-which only the shell loads. A server's page can only ask the shell to show
+answers its bridge for the top frame of that page's own view showing a
+`data:` page, which only the shell loads there. A server's page can only ask the shell to show
 it. So a remote server cannot move the machine onto a server it chooses,
 and a port the app forwards onto loopback cannot pass for one of this Mac's
 servers.

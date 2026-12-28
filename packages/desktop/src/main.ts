@@ -12,6 +12,7 @@
  * running it follows `/events` to show waiting workspaces (badge,
  * notifications) and to hold the workspaces' port forwards.
  */
+import fs from 'node:fs/promises'
 import { networkInterfaces } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -30,13 +31,13 @@ import type { DesktopLocalState, DesktopServerOutcome, ProjectSummary, Workspace
 import { AttentionMonitor, badgeText, notificationFor } from '#attention'
 import { startEventsMonitor, type EventsMonitor } from '@yaac/shared/events'
 import { createPreviewProxies, startForwarder, type DesktopForwarder } from '#forwarder'
-import { probeIdentity, runFlow } from '#flow'
+import { runFlow } from '#flow'
 import {
   CLUSTER_SUPPORTED, MANAGES_LOCAL_INSTALLS, createSetupRunner, localView, onPath, setupConfirmation,
 } from '#local-setup'
 import { appMenuTemplate } from '#menu'
 import { splashUrl, type LaunchError } from '#messages'
-import { serversPageUrl } from '#servers-page'
+import { serversPageUrl, type ServersPageState } from '#servers-page'
 import { adoptLoginShellPath, createAuthDaemonRunner } from '#server-process'
 import {
   createRunYaac, installOrigin, installState, parseScope, readLocalServer, runServerAction, trayServerItems,
@@ -46,7 +47,7 @@ import {
   addServerRemote, applyServerSwitch, disconnect, getServerTargets, onTailnet, parseServerSelection, removeServer,
   restoreSelection, serverHealth, type ServerSwitchDeps,
 } from '#server-switch'
-import { backgroundColorFor } from '#theme-bg'
+import { backgroundColorFor, parseTheme, type ThemePref } from '#theme-bg'
 import { buildBadgeBitmap, buildTileBitmap, buildTrayBitmap } from '#tray-icon'
 import { canDiscardPreview, setPreviewFrozen, trackPreviewGuest } from '#preview-lifecycle'
 import { watchMemoryPressure } from '#memory-pressure'
@@ -102,6 +103,20 @@ let serversPage: { error?: LaunchError } | null = null
  * SPA underneath never reloads.
  */
 let pageView: { view: WebContentsView, close: () => void } | null = null
+/** Whether the window's page has said it has something to show (`ready` on
+ *  the bridge), and what to call when it does. */
+const pageReady = { is: false, then: (): void => {} }
+/** How long a covered page may take to say so once it has loaded. One that
+ *  never does, because its script failed or its server is older than the
+ *  call, is uncovered then. */
+const READY_FALLBACK_MS = 10_000
+/** The Servers page's connect under way, which its Cancel aborts. */
+let connecting: AbortController | null = null
+/** Counts `openWindow` calls, so one overtaken by another gives way to it. */
+let openTurn = 0
+/** The `openWindow` calls under way. */
+let opening = 0
+let theme: ThemePref | null = null
 // This machine's servers as the tray last read them, and the action under way.
 let localServers: LocalServers = { server: null, cluster: null }
 let brewFound = false
@@ -140,6 +155,21 @@ function localState(): DesktopLocalState {
 
 function windowStateFile(): string {
   return path.join(app.getPath('userData'), 'window-state.json')
+}
+
+const themeFile = path.join(app.getPath('userData'), 'theme')
+
+function applyTheme(next: ThemePref | null): void {
+  theme = next
+  if (next) nativeTheme.themeSource = next
+}
+
+let creating: Promise<BrowserWindow> | null = null
+/** The window, created if there is none, with the splash in it. */
+function ensureWindow(): Promise<BrowserWindow> {
+  if (win && !win.isDestroyed()) return Promise.resolve(win)
+  creating ??= createWindow().then((w) => (win = w)).finally(() => { creating = null })
+  return creating
 }
 
 async function createWindow(): Promise<BrowserWindow> {
@@ -194,6 +224,7 @@ async function createWindow(): Promise<BrowserWindow> {
   })
   w.once('ready-to-show', () => w.show())
   w.webContents.on('did-navigate', () => {
+    pageReady.is = false
     spaCoversLights = false
     showTrafficLights(w)
   })
@@ -216,6 +247,7 @@ async function createWindow(): Promise<BrowserWindow> {
       w.hide()
     }
   })
+  void w.loadURL(splashUrl()).catch(() => { /* superseded by the next load */ })
   return w
 }
 
@@ -285,45 +317,78 @@ function showPageView(w: BrowserWindow): WebContentsView {
  * no server will accept this device. Returns whether a server was loaded.
  * Leaving the Servers page for the server it was opened over only closes
  * the page, uncovering that server's page with its events still running.
- * While the Servers page shows, the flow's progress goes to the page's own
- * status line rather than a splash, which would replace the covered page.
+ * For another server the page stays, over the one being loaded, until that
+ * has something to show. `probed` skips the probe right after a switch,
+ * which made it, and `signal` gives the whole thing up.
  */
-async function openWindow(): Promise<boolean> {
-  if (!win || win.isDestroyed()) win = await createWindow()
-  const w = win
-  const result = await runFlow({
-    resolveTarget,
-    ensureAuthDaemon: async (target) => {
-      await authDaemonReady
-      authDaemon.ensure(target)
-    },
-    probeIdentity: () => probeIdentity(),
-    onStatus: (text) => {
-      if (!pageView) void w.loadURL(splashUrl(text)).catch(() => { /* superseded by the next load */ })
-    },
-    rendererBaseUrl: env.desktopRendererUrl,
-  })
-  if (!result.ok) {
-    await showUnreachable(w, result.error)
-    return false
-  }
-  const back = serversPage !== null && !serversPage.error && isSameOriginNavigation(w.webContents.getURL(), result.url)
-  // Started only once a server is reachable, so the Servers page doesn't
-  // spin a reconnect loop, and before its page loads, which may route a
-  // preview pane through the forwarder at once.
-  if (!back) startEvents()
+async function openWindow({ probed = false, signal }: { probed?: boolean, signal?: AbortSignal } = {}): Promise<boolean> {
+  const turn = ++openTurn
+  opening++
   try {
-    if (!back) await w.loadURL(result.url)
+    const w = await ensureWindow()
+    const result = await runFlow({
+      resolveTarget,
+      ensureAuthDaemon: async (target) => {
+        await authDaemonReady
+        authDaemon.ensure(target)
+      },
+      probe: (origin) => (probed ? Promise.resolve() : probeServer(origin)),
+      rendererBaseUrl: env.desktopRendererUrl,
+    })
+    if (turn !== openTurn) return false
+    if (!result.ok) {
+      await showUnreachable(w, result.error)
+      return false
+    }
+    const back = serversPage !== null && !serversPage.error && isSameOriginNavigation(w.webContents.getURL(), result.url)
+    if (!back) {
+      // Started only once a server is reachable, so the Servers page doesn't
+      // spin a reconnect loop, and before its page loads, which may route a
+      // preview pane through the forwarder at once.
+      startEvents()
+      const failed = await land(w, result.url, signal)
+      if (turn !== openTurn) return false
+      if (failed !== null) {
+        await showUnreachable(w, { title: `Could not open ${result.url}`, detail: failed, hint: 'Connect again, or pick a different server below.' })
+        return false
+      }
+    }
     serversPage = null
     pageView?.close()
     // A landing often follows a start from a terminal; read it now, so the
     // Servers page opens on current state.
     void refreshLocalServer()
     return true
-  } catch (err) {
-    dialog.showErrorBox('Could not open Yaac', err instanceof Error ? err.message : String(err))
-    return false
+  } finally {
+    opening--
   }
+}
+
+const CANCELLED = 'Cancelled.'
+
+/** Load a server's page and, when the Servers page covers it, wait until it
+ *  has something to show. Returns why it was not opened, or null. */
+async function land(w: BrowserWindow, url: string, signal?: AbortSignal): Promise<string | null> {
+  if (signal?.aborted) return CANCELLED
+  const cancel = (): void => {
+    w.webContents.stop()
+    pageReady.then()
+  }
+  signal?.addEventListener('abort', cancel)
+  try {
+    await w.loadURL(url)
+    if (pageView && !pageReady.is) {
+      await new Promise<void>((resolve) => {
+        pageReady.then = resolve
+        setTimeout(resolve, READY_FALLBACK_MS)
+      })
+    }
+  } catch (err) {
+    if (!signal?.aborted) return err instanceof Error ? err.message : String(err)
+  } finally {
+    signal?.removeEventListener('abort', cancel)
+  }
+  return signal?.aborted ? CANCELLED : null
 }
 
 /**
@@ -341,7 +406,7 @@ async function showUnreachable(w: BrowserWindow, error: LaunchError): Promise<vo
   applyAttention(0, [], [])
   await renderServersPage(w)
   if (!w.webContents.getURL().startsWith('data:')) {
-    await w.loadURL(splashUrl('')).catch(() => { /* superseded by the next load */ })
+    await w.loadURL(splashUrl()).catch(() => { /* superseded by the next load */ })
   }
 }
 
@@ -352,11 +417,11 @@ async function showUnreachable(w: BrowserWindow, error: LaunchError): Promise<vo
  * running underneath.
  */
 async function openServersPage(setup?: ServerScope): Promise<void> {
-  if (!win || win.isDestroyed()) win = await createWindow()
-  win.show()
-  win.focus()
+  const w = await ensureWindow()
+  w.show()
+  w.focus()
   serversPage ??= {}
-  await renderServersPage(win, setup)
+  await renderServersPage(w, setup)
 }
 
 /**
@@ -364,16 +429,20 @@ async function openServersPage(setup?: ServerScope): Promise<void> {
  * Mac's installs, so it shows at once even though a read runs the CLI
  * twice, then reads them again in the background and renders once more if
  * that, or whether Tailscale is up, changed while the page still shows. It
- * leaves alone a page with a call or server action under way, since the
- * reply to it, an error included, goes to the page that made it; the action
- * itself moves the window or renders the page again when it ends. Only
- * before the first read is there nothing to render from, so that one is
- * waited for. A page the window has left by the time the reads return,
- * as when a start lands it meanwhile, is not shown.
+ * leaves alone a page with a call, a connect or a server action under way,
+ * since the reply to it, an error included, goes to the page that made it;
+ * the action itself moves the window or renders the page again when it
+ * ends. Before the first read the page says it is still looking. A page the
+ * window has left by the time the reads return, as when a start lands it
+ * meanwhile, is not shown.
  */
 async function renderServersPage(w: BrowserWindow, setup?: ServerScope): Promise<void> {
   const page = serversPage
-  const machine = (): { local: DesktopLocalState, tailnet: boolean } => ({ local: localState(), tailnet: serverSwitchDeps.tailnetUp() })
+  const machine = (): Pick<ServersPageState, 'local' | 'reading' | 'tailnet'> => ({
+    local: localState(),
+    reading: MANAGES_LOCAL_INSTALLS && localServers.server === null,
+    tailnet: serverSwitchDeps.tailnetUp(),
+  })
   const load = async (): Promise<string> => {
     const shown = machine()
     const targets = await getServerTargets(serverSwitchDeps)
@@ -382,11 +451,10 @@ async function renderServersPage(w: BrowserWindow, setup?: ServerScope): Promise
       .catch(() => { /* superseded by the next load */ })
     return JSON.stringify(shown)
   }
-  if (!localServers.server && !localServers.cluster) await refreshLocalServer()
   const shown = await load()
   void refreshLocalServer().then(async () => {
     const still = serversPage === page && pageView !== null
-    const idle = !serverBusy && pageCallsInFlight === 0
+    const idle = !serverBusy && pageCallsInFlight === 0 && opening === 0
     if (still && idle && JSON.stringify(machine()) !== shown) await load()
   })
 }
@@ -595,10 +663,10 @@ function startEvents(): void {
  * After a server switch: reset the badge and attention monitor, then re-run
  * the boot flow to load the new origin (or the Servers page if it fails).
  */
-function relandOnNewServer(): void {
+function relandOnNewServer(signal?: AbortSignal): void {
   attention = new AttentionMonitor()
   applyAttention(0, [], [])
-  void openWindow()
+  void openWindow({ probed: true, signal })
 }
 
 // The Servers page's IPC. Handlers reply before relanding, which destroys
@@ -645,19 +713,25 @@ handleFromServersPage('server:back', async (): Promise<DesktopServerOutcome> => 
   const ok = await openWindow()
   return ok ? { ok: true } : { ok: false, error: 'still no server' }
 })
-handleFromServersPage('server:switch', async (raw): Promise<DesktopServerOutcome> => {
+/** Select a server with `select`, then move the window to it. */
+async function connect(select: (deps: ServerSwitchDeps) => Promise<DesktopServerOutcome>): Promise<DesktopServerOutcome> {
+  connecting = new AbortController()
+  const { signal } = connecting
+  const outcome = await select({ ...serverSwitchDeps, probeServer: (origin) => probeServer(origin, signal) })
+  if (outcome.ok) setImmediate(() => relandOnNewServer(signal))
+  else if (signal.aborted) return { ok: false, error: CANCELLED }
+  return outcome
+}
+handleFromServersPage('server:switch', (raw): Promise<DesktopServerOutcome> => {
   const sel = parseServerSelection(raw)
-  if (!sel) return { ok: false, error: 'invalid selection' }
-  const outcome = await applyServerSwitch(sel, serverSwitchDeps)
-  if (outcome.ok) setImmediate(() => relandOnNewServer())
-  return outcome
+  if (!sel) return Promise.resolve({ ok: false, error: 'invalid selection' })
+  return connect((deps) => applyServerSwitch(sel, deps))
 })
-handleFromServersPage('server:add-remote', async (url): Promise<DesktopServerOutcome> => {
-  if (typeof url !== 'string') return { ok: false, error: 'invalid arguments' }
-  const outcome = await addServerRemote(url, serverSwitchDeps)
-  if (outcome.ok) setImmediate(() => relandOnNewServer())
-  return outcome
+handleFromServersPage('server:add-remote', (url): Promise<DesktopServerOutcome> => {
+  if (typeof url !== 'string') return Promise.resolve({ ok: false, error: 'invalid arguments' })
+  return connect((deps) => addServerRemote(url, deps))
 })
+handleFromServersPage('server:cancel-connect', () => Promise.resolve(connecting?.abort()), { reads: true })
 // Leaves the machine with no server, so the window lands on this page again.
 handleFromServersPage('server:disconnect', async (): Promise<DesktopServerOutcome> => {
   const outcome = await disconnect(serverSwitchDeps)
@@ -722,6 +796,19 @@ handleFromServersPage('server:setup-cancel', (): Promise<DesktopServerOutcome> =
 // a focused window, so a page cannot use it to raise a hidden one.
 ipcMain.on('window:show-servers', (e) => {
   if (e.sender === win?.webContents && win.isFocused()) void openServersPage()
+})
+ipcMain.on('window:ready', (e) => {
+  if (e.sender !== win?.webContents) return
+  pageReady.is = true
+  pageReady.then()
+})
+// Asked by the preload of every page, which waits for the answer.
+ipcMain.on('window:theme', (e) => { e.returnValue = theme ?? undefined })
+ipcMain.on('window:set-theme', (e, raw: unknown) => {
+  const next = parseTheme(raw)
+  if (e.sender !== win?.webContents || next === null || next === theme) return
+  applyTheme(next)
+  fs.writeFile(themeFile, next).catch((err: unknown) => console.error('saving the theme failed', err))
 })
 ipcMain.on('window:set-buttons-visible', (e, visible: unknown) => {
   if (e.sender !== win?.webContents) return
@@ -803,9 +890,11 @@ async function boot(): Promise<void> {
   // told, so reconnect on wake rather than waiting out the heartbeat.
   powerMonitor.on('resume', () => events?.reconnect())
   Menu.setApplicationMenu(Menu.buildFromTemplate(appMenuTemplate(findInFocusedPreview, process.platform)))
+  applyTheme(parseTheme(await fs.readFile(themeFile, 'utf8').catch(() => null)))
+  // Before the window, whose server may take a while to answer.
+  createTray()
   // A failed boot still shows the Servers page, so the shell keeps running.
   await openWindow()
-  createTray()
 }
 
 void app.whenReady().then(boot)

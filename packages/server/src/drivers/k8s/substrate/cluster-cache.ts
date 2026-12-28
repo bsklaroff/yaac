@@ -137,12 +137,9 @@ export class ClusterCache {
     })
   }
 
-  start(): void {
-    this.pods.start()
-    this.jobs.start()
-    this.proxyState.start()
-    this.proxyRefreshed.start()
-    this.netd.start()
+  /** Resolves once each cache holds its first list. */
+  async start(): Promise<void> {
+    await Promise.all([this.pods, this.jobs, this.proxyState, this.proxyRefreshed, this.netd].map((c) => c.start()))
   }
 
   stop(): void {

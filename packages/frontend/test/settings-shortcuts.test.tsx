@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { screen, fireEvent, waitFor } from '@testing-library/react'
-import { SettingsButton, SettingsDialog } from '#components/SettingsButton'
+import { SettingsButton } from '#components/SettingsButton'
+import { SettingsDialog } from '#components/SettingsDialog'
 import { useUiStore } from '#lib/store'
 import { DEFAULT_BINDINGS, mergeBindings } from '#lib/shortcuts'
 import { mockFetch, renderWithClient, serverError, type FetchMock } from './harness'

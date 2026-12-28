@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
+import { parseStepGraph } from '@yaac/shared/step-graph'
 import {
-  FULL_COMMIT_PATTERN, findCycle, formatCommits, fullNeed, graphHasTask, isAgentWindow, isStepName, lifeDirName, parseStepGraph, sameCommitList,
-  stepFullName, stepSatisfiesNeeds, stepSettled,
+  FULL_COMMIT_PATTERN, findCycle, formatCommits, fullNeed, graphHasTask, isAgentWindow, isStepName, lifeDirName, sameCommitList, stepFullName, stepSatisfiesNeeds, stepSettled,
 } from '@yaac/shared/steps'
 
 describe('parseStepGraph', () => {

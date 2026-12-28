@@ -81,7 +81,7 @@ export function mockFetch(routes: Record<string, Reply> = {}): FetchMock {
  *  owns every fixture project (`owner: TEST_USER_ID`). */
 export const TEST_USER_ID = 'u-me'
 export const TEST_WHOAMI: Whoami = {
-  kind: 'local', userId: TEST_USER_ID, users: [{ id: TEST_USER_ID, login: null, name: 'Me', role: 'admin' }],
+  kind: 'local', userId: TEST_USER_ID, users: [{ id: TEST_USER_ID, login: null, name: 'Me', role: 'admin' }], shortcuts: {},
 }
 
 /** A query client configured like the app's (main.tsx): no retries, and no
@@ -104,6 +104,7 @@ export const serverSnapshot = (over: Partial<ServerSnapshot> = {}): ServerSnapsh
   driver: 'k8s',
   feedbackHost: null,
   startedAtMs: 0,
+  settling: false,
   workspaces: [],
   workspaceGroups: [],
   stale: [],
@@ -123,9 +124,9 @@ export const serverSnapshot = (over: Partial<ServerSnapshot> = {}): ServerSnapsh
   ...over,
 })
 
-/** Render inside a fresh query client. */
-export function renderWithClient(ui: ReactElement, client = testQueryClient()): RenderResult {
-  return render(createElement(QueryClientProvider, { client }, ui))
+/** Render inside a fresh query client, into `container` if given one. */
+export function renderWithClient(ui: ReactElement, client = testQueryClient(), container?: HTMLElement): RenderResult {
+  return render(createElement(QueryClientProvider, { client }, ui), container && { container })
 }
 
 /*

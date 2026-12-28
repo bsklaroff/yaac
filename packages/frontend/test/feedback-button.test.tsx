@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, onTestFinished } from 'vitest'
 import { screen, fireEvent, waitFor } from '@testing-library/react'
 import { FeedbackButton } from '#components/FeedbackButton'
+import { bootMarks } from '#lib/bootMarks'
 import { mockFetch, renderWithClient, serverSnapshot, testQueryClient } from './harness'
 
 /** jsdom decodes no images, so the downscale's bitmap is faked; an image
@@ -22,6 +23,8 @@ describe('FeedbackButton', () => {
     const shell = window as unknown as { yaacWindow?: unknown }
     shell.yaacWindow = { app: { kind: 'ios', version: '0.1.0', build: '2' } }
     onTestFinished(() => { delete shell.yaacWindow })
+    // As the page's load left it.
+    Object.assign(bootMarks(), { script: 40, snapshot: 210 })
     renderWithClient(<FeedbackButton />, testQueryClient(undefined, serverSnapshot({ feedbackHost: 'feedback.example.test' })))
     fireEvent.click(screen.getByRole('button', { name: 'Send feedback' }))
     const box = await screen.findByPlaceholderText<HTMLTextAreaElement>(/what's working/i)
@@ -39,7 +42,7 @@ describe('FeedbackButton', () => {
     expect(server.called('POST /api/feedback')[0].body).toEqual({
       message: 'the sidebar flickers',
       images: [{ type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' }],
-      client: { userAgent: navigator.userAgent, app: { kind: 'ios', version: '0.1.0', build: '2' } },
+      client: { userAgent: navigator.userAgent, app: { kind: 'ios', version: '0.1.0', build: '2' }, boot: { script: 40, snapshot: 210 } },
     })
     expect(box.value).toBe('')
     expect(document.querySelectorAll('img')).toHaveLength(0)

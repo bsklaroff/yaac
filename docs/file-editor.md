@@ -696,7 +696,8 @@ the error in its place and both panes mark their tree "Not up to date".
   matches paths (a rename's old
   one too) the way quick-open does, keeping the list's order.
 - **Find in diffs** (Cmd/Ctrl-F in the Changes pane, or its header's search
-  button) uses the find bar's controls (`FindControls` in `ui/FindPanel`),
+  button) uses the find bar's controls (`FindControls` in
+  `components/PaneFindBar`),
   as the editor's and the conversation's do, with no replace row, over the
   diff lines of every file the filter shows, in the order shown
   (`useDiffFind`). Hunk headers are left out. The lines are joined into one
@@ -767,8 +768,8 @@ the error in its place and both panes mark their tree "Not up to date".
 ### Editor pane (`WorkspaceFile`)
 
 The editor is CodeMirror via `ui/CodeEditor`. Its language comes from
-`#lib/highlight` (`languageForPath` → `editorLanguage`), which the diff view
-also uses, and its theme uses the app's CSS variables and the same `tok-*`
+the file's path (`languageForPath` in `#lib/highlight`, then `editorLanguage`
+in `#lib/highlighter`), as the diff view's does, and its theme uses the app's CSS variables and the same `tok-*`
 colors as the diff. The pane stays mounted while hidden, like a terminal, so
 undo history, cursor and unsaved text survive. Across a reload it keeps only
 the line at the top of the editor, in its `paneView` entry: a line rather
@@ -803,7 +804,7 @@ take keystrokes the user has since started typing somewhere else.
   read-only widgets between them) or `changes` (unchanged stretches folded
   away). The diff is against the file at the base and follows edits live.
   A file with no change, or a binary or oversized original, shows plain.
-- **Find** is `ui/FindPanel`, CodeMirror's search panel redrawn in React: a
+- **Find** is `components/FindPanel`, CodeMirror's search panel redrawn in React: a
   query field with a live "3 of 12" count, case / whole-word / regex toggles,
   previous / next, and a replace row behind a chevron. Enter and Shift+Enter
   step. Escape returns to the editor without reaching `document`, so a dialog

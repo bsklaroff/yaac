@@ -81,8 +81,13 @@ interface Lane {
   consecutiveFailures: number
 }
 
-/** The running watchers, by workspace, for `reconnectStatusWatcher`. */
+/** The running watchers, by workspace. */
 const started = new Map<string, WorkspaceStatusWatcher>()
+
+/** Every workspace a watcher runs for. */
+export function watchedWorkspaces(): WatchedWorkspace[] {
+  return [...started.values()].map((w) => w.session)
+}
 
 /** Have a workspace's watcher dial again now if it is waiting to retry
  *  (`WorkspaceStatusWatcher.reconnect`). */

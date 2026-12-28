@@ -21,7 +21,8 @@ import {
   type ProjectRow,
 } from '#db'
 import { ServerError } from '@yaac/shared/errors'
-import { isStepName, NAME_RULE, parseStepGraph, type StepGraph } from '@yaac/shared/steps'
+import { parseStepGraph } from '@yaac/shared/step-graph'
+import { isStepName, NAME_RULE, type StepGraph } from '@yaac/shared/steps'
 import { formatUtcTimestamp } from '@yaac/shared/time'
 import type { RepoStart, WorkflowEntry, WorkflowSummary } from '@yaac/shared/types'
 import { authorizeProject, isPerson, requirePerson, type Actor } from '#domain/access'

@@ -10,7 +10,8 @@ vi.mock('#components/CodeEditor', () => ({
 }))
 
 import { ProjectSettings } from '#components/settings/ProjectSettings'
-import { SettingsButton, SettingsDialog } from '#components/SettingsButton'
+import { SettingsButton } from '#components/SettingsButton'
+import { SettingsDialog } from '#components/SettingsDialog'
 import { useUiStore, type ProjectPage } from '#lib/store'
 import {
   imageRevision, imageSummary, mockFetch, projectRepo, renderWithClient, repoSummary, serverSnapshot, testQueryClient, TEST_USER_ID,

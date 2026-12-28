@@ -105,6 +105,7 @@ export const ADA = 'a1b2c3d4-0000-4000-8000-00000000ada0'
 export function serveProjects(api: FakeApi, projects: Array<[string, string, string?]>): void {
   api.on('GET /api/whoami', { json: {
     kind: 'tailnet', userId: ME, login: 'me@example.com', name: 'Me',
+    shortcuts: {},
     users: [{ id: ME, login: 'me@example.com', name: 'Me' }, { id: ADA, login: 'ada@example.com', name: 'Ada' }],
   } })
   api.on('GET /api/project/list', { json: projects.map(([id, name, owner]) => ({ id, name, owner: owner ?? ME, repos: [] })) })

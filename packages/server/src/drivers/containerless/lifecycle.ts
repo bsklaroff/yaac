@@ -40,8 +40,10 @@ const WATCH_REARM_MS = 1_000
  */
 async function recoverWorkspaces(): Promise<void> {
   const markers = await readMarkers()
-  for (const marker of markers) {
-    const alive = await socketAnswers(marker)
+  // At once, since a wedged socket takes its whole timeout to say so.
+  const answers = await Promise.all(markers.map(socketAnswers))
+  for (const [i, marker] of markers.entries()) {
+    const alive = answers[i]
     restoreWorkspace(marker, alive, alive
       ? { reason: 'pod-stopped' }
       : {
@@ -230,6 +232,7 @@ export async function startContainerlessDriver(sinks: DriverSinks): Promise<void
   sinks.workspacesChanged(listWorkspaces())
   syncWatches(sinks)
   startPortSweep(() => notifyWorkspaceListChanged())
+  sinks.listed()
   sinks.attached()
   void upgradeUsedAgents()
 }

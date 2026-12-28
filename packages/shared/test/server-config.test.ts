@@ -166,17 +166,23 @@ describe('withServerSelected', () => {
 describe('probeServer', () => {
   afterEach(() => vi.unstubAllGlobals())
 
-  it('checks /health then /whoami, and returns the build id and who this device is', async () => {
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(Response.json({ ok: true, buildId: 'b1' }))
-      .mockResolvedValueOnce(Response.json({ kind: 'tailnet', login: 'bob@x', name: 'Bob' }))
-    vi.stubGlobal('fetch', fetchMock)
+  /** A server answering each probed route once, in either order. */
+  function serve(health: Response, whoami: Response): string[] {
+    const asked: string[] = []
+    vi.stubGlobal('fetch', (url: string) => {
+      asked.push(url)
+      return Promise.resolve(url.endsWith('/health') ? health : whoami)
+    })
+    return asked
+  }
+  const HEALTHY = (): Response => Response.json({ ok: true, buildId: 'b1' })
 
+  it('asks /health and /whoami, and returns the build id and who this device is', async () => {
+    const asked = serve(HEALTHY(), Response.json({ kind: 'tailnet', login: 'bob@x', name: 'Bob' }))
     expect(await probeServer('https://srv.ts.net')).toEqual({
       buildId: 'b1', principal: { kind: 'tailnet', login: 'bob@x', name: 'Bob' },
     })
-    expect(fetchMock.mock.calls.map(([u]) => u as string))
-      .toEqual(['https://srv.ts.net/api/health', 'https://srv.ts.net/api/whoami'])
+    expect(asked.sort()).toEqual(['https://srv.ts.net/api/health', 'https://srv.ts.net/api/whoami'])
   })
 
   it('throws prescriptively on unreachable or unhealthy servers', async () => {
@@ -187,21 +193,32 @@ describe('probeServer', () => {
     // The cause marks a request that got no answer, unlike an HTTP error status.
     expect((unreachable as Error).cause).toEqual(new Error('ECONNREFUSED'))
 
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({}, { status: 500 })))
+    serve(Response.json({}, { status: 500 }), Response.json({}, { status: 500 }))
     await expect(probeServer('https://srv.ts.net')).rejects.toThrow(/HTTP 500/)
   })
 
-  it('names a refused identity, in the server\'s words', async () => {
+  it('gives up when its caller does', async () => {
+    vi.stubGlobal('fetch', (_url: string, { signal }: { signal: AbortSignal }) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason as Error))
+    }))
+    const caller = new AbortController()
+    const probe = probeServer('https://slow.ts.net', caller.signal)
+    caller.abort()
+    await expect(probe).rejects.toThrow(/cannot reach https:\/\/slow\.ts\.net/)
+  })
+
+  it('names a refused identity, and a refused start, in the server\'s words', async () => {
     // A tagged device through tailscale serve: the fix is on the tailnet,
     // and the server's message says so.
-    vi.stubGlobal('fetch', vi.fn()
-      .mockResolvedValueOnce(Response.json({ ok: true, buildId: 'b' }))
-      .mockResolvedValueOnce(Response.json({
-        error: { code: 'UNAUTHENTICATED', message: 'a tagged device, or Funnel' },
-      }, { status: 401 })))
+    serve(HEALTHY(), Response.json({ error: { code: 'UNAUTHENTICATED', message: 'a tagged device, or Funnel' } }, { status: 401 }))
     const err = await probeServer('https://srv.ts.net').catch((e: unknown) => e)
     expect(err).toBeInstanceOf(IdentityRejectedError)
     expect(String(err)).toMatch(/refused to identify this device: a tagged device, or Funnel/)
+
+    serve(HEALTHY(), Response.json({ error: { code: 'START_REFUSED', message: 'secret.key is missing' } }, { status: 503 }))
+    const refused = await probeServer('https://srv.ts.net').catch((e: unknown) => e)
+    expect(refused).not.toBeInstanceOf(IdentityRejectedError)
+    expect(String(refused)).toMatch(/secret\.key is missing/)
   })
 })
 

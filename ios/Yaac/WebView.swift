@@ -6,14 +6,16 @@ import WebKit
  * the server identifies this phone through `tailscale serve` exactly as it
  * does Safari, so nothing here holds a credential.
  *
- * The page gets one bridge, `window.yaacWindow`, with the three calls the SPA
+ * The page gets one bridge, `window.yaacWindow`, with the calls the SPA
  * makes of a native shell (`windowApi()` in
- * packages/frontend/src/lib/platform.ts): show the server
- * list, open a link in Safari, and preview a workspace's forwarded port
- * (`PreviewView`). It also carries `app`, this app's version, build number
- * and commit, which the SPA sends with feedback (docs/feedback.md). Like
- * the desktop shell's, it cannot change which server the app is on, so a
- * server cannot move the app to one it chooses. Navigation away from the origin opens in Safari instead.
+ * packages/frontend/src/lib/platform.ts): say it has something to show, set
+ * the app's theme, show the server list, open a link in Safari, and preview
+ * a workspace's forwarded port (`PreviewView`). It also carries that theme,
+ * and `app`, this app's version, build number and commit, which the SPA
+ * sends with feedback (docs/feedback.md). Like the desktop shell's, it
+ * cannot change which server the app is on, so a server cannot move the app
+ * to one it chooses. Navigation away from the origin opens in Safari
+ * instead.
  */
 struct WebView: UIViewRepresentable {
   let origin: String
@@ -36,9 +38,14 @@ struct WebView: UIViewRepresentable {
     return String(decoding: data, as: UTF8.self)
   }()
 
-  private static let bridge = """
+  /// Installs the bridge before the page's own scripts run, on every load.
+  private static func installBridge(in controller: WKUserContentController, theme: Theme?) {
+    let bridge = """
     window.yaacWindow = {
       app: \(appInfo),
+      theme: \(theme.map { "'\($0.rawValue)'" } ?? "undefined"),
+      ready: () => window.webkit.messageHandlers.yaac.postMessage({ op: 'ready' }),
+      setTheme: (theme) => window.webkit.messageHandlers.yaac.postMessage({ op: 'setTheme', theme: String(theme) }),
       showServers: () => window.webkit.messageHandlers.yaac.postMessage({ op: 'showServers' }),
       openExternal: (url) => window.webkit.messageHandlers.yaac.postMessage({ op: 'openExternal', url: String(url) }),
       openPreview: (workspaceId, port) => window.webkit.messageHandlers.yaac.postMessage({
@@ -49,12 +56,15 @@ struct WebView: UIViewRepresentable {
       }),
     }
     """
+    controller.removeAllUserScripts()
+    controller.addUserScript(WKUserScript(source: bridge, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+  }
 
   func makeCoordinator() -> Coordinator { Coordinator(origin: origin, store: store) }
 
   /*
    * The default data store persists each origin's localStorage, where the
-   * SPA keeps its theme, selection and mobile screen. The page pads itself
+   * SPA keeps its selection and mobile screen. The page pads itself
    * for the notch and home indicator (`viewport-fit=cover`), so the scroll
    * view must not inset it again, and the page never scrolls, so it does not
    * bounce either. Because the page sets `viewport-fit=cover`, WebKit passes
@@ -64,16 +74,14 @@ struct WebView: UIViewRepresentable {
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .default()
     config.allowsInlineMediaPlayback = true
-    config.userContentController.addUserScript(
-      WKUserScript(source: Self.bridge, injectionTime: .atDocumentStart, forMainFrameOnly: true)
-    )
+    Self.installBridge(in: config.userContentController, theme: store.theme)
     config.userContentController.add(context.coordinator, name: "yaac")
 
     let web = FullScreenWebView(frame: .zero, configuration: config)
     web.navigationDelegate = context.coordinator
     web.uiDelegate = context.coordinator
     web.isOpaque = false
-    web.backgroundColor = .systemBackground
+    web.backgroundColor = .yaacShell
     web.scrollView.contentInsetAdjustmentBehavior = .never
     web.scrollView.bounces = false
     #if DEBUG
@@ -107,6 +115,12 @@ struct WebView: UIViewRepresentable {
             let op = body["op"] as? String
       else { return }
       switch op {
+      case "ready":
+        store.pageReady(origin)
+      case "setTheme":
+        guard let theme = (body["theme"] as? String).flatMap(Theme.init(rawValue:)), theme != store.theme else { return }
+        store.theme = theme
+        WebView.installBridge(in: controller, theme: theme)
       case "showServers":
         store.showingServers = true
       case "openExternal":

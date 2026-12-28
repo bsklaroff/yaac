@@ -150,9 +150,9 @@ and `brew` is macOS behavior.
   (`'server'` or `'cluster'`), and asks for state or a cancel; the
   commands are a fixed table in the main process, which validates every
   IPC payload. Every server call (switch, add, remove, setup, start, stop,
-  cancel, state) is accepted only from the main window's top frame showing
-  a `data:` page, which only the shell loads: the window follows no
-  navigation its page starts to another origin. A server's page can only
+  cancel, state) is accepted only from the top frame of the Servers page's
+  own view showing a `data:` page, which only the shell loads there: that
+  view follows no navigation. A server's page can only
   ask for the Servers page to be shown. Before a setup runs, the main process shows a native
   confirmation listing its commands and the taps it trusts, with Cancel as
   the default, which no page can answer.
@@ -186,8 +186,10 @@ and `brew` is macOS behavior.
   bridge (`setWindowButtonsVisible`). On
   Linux and Windows the window keeps its native frame, the SPA draws no
   controls, and the menu bar (a File menu with Quit in place of the macOS
-  app menu) is hidden until Alt is pressed. The native background follows
-  the SPA's `--color-shell` for the OS appearance (`src/theme-bg.ts`). Window bounds persist across
+  app menu) is hidden until Alt is pressed. The native background, the
+  splash and the Servers page use the SPA's colors, and the theme last chosen
+  on any server's page applies to all of them (`src/theme-bg.ts`, kept in
+  the app's `theme` file). Window bounds persist across
   launches and are restored only if still on a display
   (`src/window-state.ts`). The role-based menu keeps Cmd-C/V working in the
   xterm terminals, and links open in the system browser.
@@ -299,11 +301,6 @@ comes out with a stapled ticket, since electron-builder skips notarization
 with only a warning when credentials are missing. The release flow is in
 homebrew/README.md.
 
-## Known limitations
-
-- The SPA's manual Light/Dark override recolors the page but not the native
-  window background. The default System theme is correct.
-
 ## Verifying by hand
 
 | | server on this machine | server elsewhere |
@@ -358,6 +355,12 @@ The Servers page:
 - With a server running, open the yaac menu and pick Servers: the page shows
   that server's row first with a green check and "← Back to" it, which
   returns to the workspace that was open without any loading screen.
+- With two servers saved, Connect on the other: its row says "Connecting…"
+  with a Cancel until the other server's workspaces appear, with nothing in
+  between. Cancel one that hangs (`kill -STOP` its server) and the row's
+  Connect is back.
+- Choose Dark in one server's settings and switch: the splash, the Servers
+  page and the other server are all dark, and still are after a relaunch.
 
 `test-playwright-scripts/desktop-server-picker.js` drives these against a real
 Electron build, and `test-playwright-scripts/desktop-onboarding.js` drives a

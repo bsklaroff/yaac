@@ -140,7 +140,7 @@ function timedOut(r: WorkspaceRow): boolean {
  *  recorded stops are still worth listing. */
 async function runningIds(): Promise<string[]> {
   try {
-    return (await workspaceDriver().list()).map((w) => w.workspaceId).filter(Boolean)
+    return (await workspaceDriver().list(undefined, { preferCache: true })).map((w) => w.workspaceId).filter(Boolean)
   } catch {
     return []
   }

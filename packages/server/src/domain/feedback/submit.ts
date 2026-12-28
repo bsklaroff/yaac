@@ -130,14 +130,15 @@ async function loadKey(): Promise<crypto.KeyObject> {
   return key
 }
 
-/** What the client says about itself: its build stamp, its user agent,
- *  and the native app around the webapp if there is one. Reported by the
- *  client, so not vouched for. */
+/** What the client says about itself: its build stamp, its user agent, the
+ *  native app around the webapp if there is one, and how long the webapp's
+ *  load took. Reported by the client, so not vouched for. */
 interface FeedbackClient {
   version?: string | undefined
   gitCommit?: string | undefined
   userAgent: string
   app?: { kind: string; version?: string | undefined; build?: string | undefined; gitCommit?: string | undefined } | undefined
+  boot?: Record<string, number> | undefined
 }
 
 /**
@@ -184,6 +185,7 @@ export async function submitFeedback(
                 gitCommit: client.app.gitCommit ?? null,
               }
             : null,
+          boot: client.boot ?? null,
         }
       : null,
   })

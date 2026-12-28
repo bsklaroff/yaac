@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach, beforeAll, beforeEach, vi } from 'vitest'
+import { describe, it, expect, afterEach, beforeAll, beforeEach, onTestFinished, vi } from 'vitest'
 import { render, screen, cleanup, waitFor, fireEvent, within, act } from '@testing-library/react'
 import { QueryClientProvider, type QueryClient } from '@tanstack/react-query'
 import type { JSX, ReactNode } from 'react'
@@ -39,6 +39,7 @@ import type { Opening } from '#lib/opening'
 import { chatDraftKey, flushTypedText, useUiStore } from '#lib/store'
 import { IS_MAC } from '#lib/platform'
 import { DISCONNECT_NOTICE_DELAY_MS } from '#lib/reconnect'
+import { codeTools } from '#lib/useCodeTools'
 import { filesKey } from '#lib/useWorkspaceChanges'
 import { agentEvent as agent, mockFetch, serverError, sessionEntry, testQueryClient, userEvent as user } from './harness'
 import { resizeAll } from './setup'
@@ -1201,6 +1202,21 @@ describe('WorkspaceChat rendering', () => {
     // The totals are on the row, so a collapsed edit still shows its size.
     expect(screen.getByText('+1')).toBeTruthy()
     expect(screen.getByText('−1')).toBeTruthy()
+  })
+
+  it('shows an edit whole, uncounted, when the diff code cannot be loaded', async () => {
+    vi.spyOn(codeTools, 'loaded').mockReturnValue(undefined)
+    vi.spyOn(codeTools, 'load').mockRejectedValue(new Error('offline'))
+    onTestFinished(() => { vi.restoreAllMocks() })
+    stream.events = [toolCall(0, {
+      toolCallId: 't1',
+      title: 'Edit a.ts',
+      kind: 'edit',
+      content: [{ type: 'diff', path: '/workspace/a.ts', oldText: 'one\ntwo\n', newText: 'one\nTWO\n' }],
+    })]
+    const { container } = show()
+    await waitFor(() => expect(textsOf(container, '.diff-hl > div')).toEqual(['−one', '−two', '+one', '+TWO']))
+    expect(screen.queryByText('+2')).toBeNull()
   })
 
   it('lets the reader close an edit, and reopen it', () => {

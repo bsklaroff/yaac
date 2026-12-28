@@ -108,6 +108,13 @@ describe('restoreAllWorkspaceForwarders', () => {
     expect(declared).toEqual([])
   })
 
+  it('probes every workspace at once, so slow ones do not add up', async () => {
+    mockTmuxAlive.mockReturnValue(new Promise(() => {}))
+    list.mockResolvedValue([workspace({ workspaceId: 's1' }), workspace({ workspaceId: 's2' })])
+    void restoreAllWorkspaceForwarders(offered)
+    await vi.waitFor(() => { expect(mockTmuxAlive).toHaveBeenCalledTimes(2) })
+  })
+
   it('skips a workspace that already has forwarders, since nothing was lost', async () => {
     forwardedPorts.mockResolvedValue([{ containerPort: 3000, hostPort: 3000 }])
     list.mockResolvedValue([workspace()])

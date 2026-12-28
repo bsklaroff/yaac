@@ -4,7 +4,7 @@ import {
   PROXY_OWNER_KEY_PATTERN,
 } from './proxy-constants'
 import type { GitAuthFailure, RefreshedToolCredentials } from '@yaac/shared/types'
-import { claudeOAuthBundleSchema, codexOAuthBundleSchema } from '@yaac/shared/types'
+import { claudeOAuthBundleSchema, codexOAuthBundleSchema } from '@yaac/shared/schemas'
 
 /**
  * Decoders for the objects the proxy writes: the state ConfigMap (blocked

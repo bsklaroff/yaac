@@ -38,6 +38,10 @@ describe('GET /health', () => {
       .toMatchObject({ ready: false, access: null, refused: 'no' })
     const whoami = await app.request('/api/whoami')
     expect(whoami.status).toBe(503)
-    expect(await whoami.text()).toContain('the server refused to start: no')
+    expect(await whoami.json()).toEqual({ error: { code: 'START_REFUSED', message: 'the server refused to start: no' } })
+    // While the mode settles the answer is one to ask again after.
+    const starting = await buildApp({ buildId: 'b', isReady: () => false, access: () => undefined }).request('/api/whoami')
+    expect(starting.status).toBe(503)
+    expect(await starting.json()).toMatchObject({ error: { code: 'RUNTIME_UNAVAILABLE' } })
   })
 })

@@ -16,7 +16,8 @@ import {
   workspaceDir,
   type AgentHistoryPart,
 } from '@yaac/shared/project-paths'
-import { conversationIdSchema, type AgentMode, type AgentTool } from '@yaac/shared/types'
+import { conversationIdSchema } from '@yaac/shared/schemas'
+import type { AgentMode, AgentTool } from '@yaac/shared/types'
 import { serverLog } from '#lib/log'
 import { workspacesSandboxed } from '#drivers/driver'
 import { openRoot, type ConfinedRoot } from '#lib/confined-fs'

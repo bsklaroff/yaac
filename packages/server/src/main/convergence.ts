@@ -1,5 +1,5 @@
 import { workspaceDriver } from '#drivers/driver'
-import { StatusWatcherManager, onLiveAgentsChanged, onStreamHealthLost, onWaitingEnded, onWindowsChanged } from '#runtime/status'
+import { StatusWatcherManager, onLiveAgentsChanged, onStreamHealthLost, onWaitingEnded, onWindowsChanged, workspacesListed } from '#runtime/status'
 import { acpLaunchModel, onAcpConversationEvent } from '#runtime/agents'
 import { startUsageSampler, stopUsageSampler } from '#runtime/usage'
 import { loadToolAuthEntry } from '#domain/auth'
@@ -129,6 +129,7 @@ export async function attachConvergence(opts: {
         serverLog(`[server] restore forwarders failed: ${errorText(err)}`)
       }
     },
+    listed: workspacesListed,
     attached: opts.onAttached,
   })
   startUsageSampler()

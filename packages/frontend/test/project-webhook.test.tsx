@@ -184,6 +184,7 @@ describe('ProjectWebhook', () => {
     const member: Whoami = {
       kind: 'tailnet', userId: TEST_USER_ID, login: 'me@x.com', name: 'Me',
       users: [{ id: TEST_USER_ID, login: 'me@x.com', name: 'Me', role: 'member' }],
+      shortcuts: {},
     }
     const asMember = mockFetch({})
     renderGeneral('hers', 'u-ada', member)

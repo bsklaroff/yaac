@@ -23,7 +23,9 @@
  * `data:` URL, and its buttons use the preload's `window.yaacServer`
  * bridge, which the main process answers for this page alone. On success an
  * action either moves the window to a server or has the shell render this
- * page again, so the script only ever shows failures. A setup's progress
+ * page again, so the script only ever shows failures. A connect keeps the
+ * page up until the server's own page has something to show, so its button
+ * turns into a Cancel and its row says so. A setup's progress
  * lives in the main process, so the page polls for it and picks it up again
  * after a reload. The servers' health is asked for once the page has loaded,
  * so a server that does not answer never holds the page up.
@@ -33,6 +35,7 @@ import { isLoopbackOrigin } from '@yaac/shared/server-api'
 import type { DesktopInstallState, DesktopLocalState, DesktopServerTargets } from '@yaac/shared/types'
 import type { LaunchError } from '#messages'
 import type { ServerScope } from '#server-control'
+import { frameColor } from '#theme-bg'
 
 export interface ServersPageState {
   /** Why the window has no server; absent when the page is opened over one. */
@@ -40,6 +43,9 @@ export interface ServersPageState {
   targets: DesktopServerTargets
   /** This Mac's installs, as last read. */
   local: DesktopLocalState
+  /** Whether that read is still to come. The page says so rather than call
+   *  anything missing, and is rendered again once it is in. */
+  reading?: boolean
   /** A setup to show opened, as the tray's "Set up…" asks. */
   setup?: ServerScope
   /** Whether this machine is on its tailnet (`onTailnet`). */
@@ -61,7 +67,8 @@ const BUSY_TEXT = { setup: 'Setting up…', start: 'Starting…', stop: 'Stoppin
  * Whether the page leads with setup: there is no `yaac` CLI, or there is
  * one but no install and no server selected.
  */
-function showsOnboarding({ local, targets }: ServersPageState): boolean {
+function showsOnboarding({ local, targets, reading }: ServersPageState): boolean {
+  if (reading) return false
   return !local.cli || (local.installs.server === 'missing' && local.installs.cluster === 'missing' && targets.current === null)
 }
 
@@ -181,11 +188,13 @@ function setupHtml(state: ServersPageState, scope: ServerScope, open: boolean): 
 }
 
 export function serversPageHtml(state: ServersPageState): string {
-  const { error, targets, local } = state
+  const { error, targets, local, reading } = state
   const onboarding = showsOnboarding(state)
   // A Mac with nothing set up and no saved server gets a welcome, not an error.
   const fresh = onboarding && targets.saved.length === 0
-  const heading = fresh ? { title: 'Set up Yaac' } : error ?? { title: 'Servers' }
+  // Nor, until its installs are read, a Mac that may have nothing set up.
+  const unsure = reading && targets.saved.length === 0
+  const heading = fresh ? { title: 'Set up Yaac' } : (unsure ? undefined : error) ?? { title: 'Servers' }
 
   const scopes = (['server', 'cluster'] as const).filter((s) => local.installs[s] !== null)
   const installed = scopes.filter((s) => local.installs[s] !== 'missing')
@@ -212,7 +221,8 @@ export function serversPageHtml(state: ServersPageState): string {
         reached over your tailnet, so connecting to one will likely fail until you start it.</p>` : ''
   const servers = fresh ? '' : `
       <h2>Servers</h2>${banner}
-      ${ordered.length > 0 ? `<ul class="rows">${ordered.join('')}</ul>` : '<p class="empty">No servers configured yet.</p>'}
+      ${ordered.length > 0 ? `<ul class="rows">${ordered.join('')}</ul>` : reading ? '' : '<p class="empty">No servers configured yet.</p>'}
+      ${reading ? '<p class="note">Looking for this Mac’s servers…</p>' : ''}
       ${installed.length > 0 ? '<p class="note">Local servers keep running when the app quits.</p>' : ''}`
 
   const setups = missing.length === 0 ? '' : `
@@ -231,7 +241,7 @@ export function serversPageHtml(state: ServersPageState): string {
       body {
         margin: 0; min-height: 100vh;
         font-family: system-ui, sans-serif;
-        background: light-dark(#fafafa, #111);
+        background: ${frameColor('shell')};
         color: light-dark(#222, #ddd);
         font-size: 13px;
       }
@@ -249,7 +259,7 @@ export function serversPageHtml(state: ServersPageState): string {
                 font-size: 12px; white-space: pre-wrap; word-break: break-word; }
       .rows { list-style: none; margin: 0; padding: 0; }
       .row { display: flex; align-items: center; gap: 8px; }
-      .rows .row, .install { background: light-dark(#fff, #1a1a1a); border-radius: 7px;
+      .rows .row, .install { background: ${frameColor('surface')}; border-radius: 7px;
                              padding: 8px 10px; margin-bottom: 6px; }
       .origin, .name { flex: 1; min-width: 0; }
       .origin { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -341,11 +351,12 @@ export function serversPageHtml(state: ServersPageState): string {
         }
         function busy(on) {
           buttons.forEach(function (b) { b.disabled = on || b.hasAttribute('data-blocked') })
+          document.querySelector('#add input').disabled = on
         }
         // On success the shell replaces this page, so only failures update it.
         function handle(promise, busyText) {
           busy(true)
-          setStatus(busyText || 'Connecting…', 'busy')
+          setStatus(busyText || '', 'busy')
           promise.then(function (outcome) {
             if (outcome && outcome.ok) return
             busy(false)
@@ -354,6 +365,35 @@ export function serversPageHtml(state: ServersPageState): string {
             busy(false)
             setStatus(String((err && err.message) || err), 'error')
           })
+        }
+        // Connect with the button clicked, which becomes the Cancel until it settles.
+        var connecting = null
+        function connect(btn, call) {
+          if (btn === connecting) {
+            btn.disabled = true
+            bridge.cancelConnect()
+            return
+          }
+          var label = btn.textContent
+          var tag = document.createElement('span')
+          tag.className = 'tag'
+          tag.textContent = 'Connecting…'
+          var done = function () {
+            connecting = null
+            tag.remove()
+            btn.textContent = label
+          }
+          handle(call().then(function (outcome) {
+            if (!outcome || !outcome.ok) done()
+            return outcome
+          }, function (err) {
+            done()
+            throw err
+          }))
+          connecting = btn
+          btn.parentNode.insertBefore(tag, btn)
+          btn.textContent = 'Cancel'
+          btn.disabled = false
         }
         function each(selector, onClick) {
           document.querySelectorAll(selector).forEach(function (btn) {
@@ -366,7 +406,7 @@ export function serversPageHtml(state: ServersPageState): string {
           return
         }
         each('#back', function () {
-          handle(bridge.back())
+          handle(bridge.back(), 'Connecting…')
         })
         // A setup's state lives in the main process; poll it while one runs.
         var runEl = document.getElementById('run')
@@ -462,7 +502,7 @@ export function serversPageHtml(state: ServersPageState): string {
         })
         each('button.connect', function (btn) {
           var url = btn.getAttribute('data-url')
-          handle(btn.hasAttribute('data-add') ? bridge.addRemote(url) : bridge.switchTo({ url: url }))
+          connect(btn, function () { return btn.hasAttribute('data-add') ? bridge.addRemote(url) : bridge.switchTo({ url: url }) })
         })
         each('button.disconnect', function () {
           handle(bridge.disconnect(), 'Disconnecting…')
@@ -474,11 +514,11 @@ export function serversPageHtml(state: ServersPageState): string {
         document.getElementById('add').addEventListener('submit', function (e) {
           e.preventDefault()
           var url = e.target.elements.url.value.trim()
-          if (!url) {
+          if (!url && !connecting) {
             setStatus('Enter a server origin.', 'error')
             return
           }
-          handle(bridge.addRemote(url))
+          connect(e.target.querySelector('button'), function () { return bridge.addRemote(url) })
         })
       })()
     </script>

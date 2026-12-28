@@ -1,4 +1,5 @@
 import { and, eq, inArray } from 'drizzle-orm'
+import type { Chord } from '@yaac/shared/types'
 import { getDb } from './client'
 import { preferences, shortcutOverrides } from './schema'
 
@@ -6,26 +7,15 @@ import { preferences, shortcutOverrides } from './schema'
  * Per-user settings: every function takes the owning user's id.
  */
 
-/** A persisted keyboard-shortcut chord: a physical key `code` plus the four
- *  modifier states. Mirrors the frontend `Chord`, which the server can't
- *  import. */
-export interface SerializedChord {
-  code: string
-  alt: boolean
-  ctrl: boolean
-  meta: boolean
-  shift: boolean
-}
-
 /** `preferences` row keys for the git identity workspaces commit under. */
 export const GIT_USER_NAME_KEY = 'git_user_name'
 export const GIT_USER_EMAIL_KEY = 'git_user_email'
 
 /** A user's saved shortcut overrides (empty when none are set). */
-export async function getShortcutOverrides(owner: string): Promise<Record<string, SerializedChord>> {
+export async function getShortcutOverrides(owner: string): Promise<Record<string, Chord>> {
   const db = await getDb()
   const rows = await db.select().from(shortcutOverrides).where(eq(shortcutOverrides.owner, owner))
-  const out: Record<string, SerializedChord> = {}
+  const out: Record<string, Chord> = {}
   for (const row of rows) {
     out[row.commandId] = {
       code: row.code,
@@ -39,7 +29,7 @@ export async function getShortcutOverrides(owner: string): Promise<Record<string
 }
 
 /** Persist a single command's rebind, leaving the other overrides intact. */
-export async function setShortcutOverride(owner: string, id: string, chord: SerializedChord): Promise<void> {
+export async function setShortcutOverride(owner: string, id: string, chord: Chord): Promise<void> {
   const db = await getDb()
   await db.insert(shortcutOverrides)
     .values({ owner, commandId: id, ...chord })

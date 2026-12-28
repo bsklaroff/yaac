@@ -35,12 +35,9 @@ import { MAX_ATTACHMENT_BYTES } from '@yaac/shared/attachments'
 // MAX_TITLE_LENGTH, so routes accept no longer. Otherwise two long names
 // sharing a prefix would resolve to one group.
 import { MAX_TITLE_LENGTH, normalizeTitle } from '@yaac/shared/titles'
+import { draftWorkspaceSettingsSchema, agentOptionsSchema, queuedWorkspaceSettingsSchema, timeoutMinutesSchema } from '@yaac/shared/schemas'
 import {
-  draftWorkspaceSettingsSchema,
   MAX_LOG_COMMITS,
-  agentOptionsSchema,
-  queuedWorkspaceSettingsSchema,
-  timeoutMinutesSchema,
 } from '@yaac/shared/types'
 
 const queuedSettings = queuedWorkspaceSettingsSchema.shape

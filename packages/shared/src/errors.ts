@@ -7,6 +7,7 @@ export type ErrorCode =
   | 'VALIDATION'
   | 'CONFLICT'
   | 'RUNTIME_UNAVAILABLE'
+  | 'START_REFUSED'
   | 'UNAUTHENTICATED'
   | 'FORBIDDEN'
   | 'APPROVAL_REQUIRED'
@@ -43,6 +44,8 @@ export function defaultStatus(code: ErrorCode): number {
     case 'VALIDATION': return 400
     case 'CONFLICT': return 409
     case 'RUNTIME_UNAVAILABLE': return 503
+    // The server is up but will serve nothing until it is started again.
+    case 'START_REFUSED': return 503
     case 'UNAUTHENTICATED': return 401
     // The caller is known but does not own the resource.
     case 'FORBIDDEN': return 403

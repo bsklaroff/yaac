@@ -88,7 +88,7 @@ const OTHER = '6f1c1c55-7a53-4bd5-9a0f-0b3a3d1b1a02'
 
 /** Render the badge as `ME`, whose `whoami` App has already loaded. */
 function renderBadge(): void {
-  renderWithClient(<UsageBadge />, testQueryClient({ kind: 'local', userId: ME, users: [] }, snapshot))
+  renderWithClient(<UsageBadge />, testQueryClient({ kind: 'local', userId: ME, users: [], shortcuts: {} }, snapshot))
 }
 
 function pill(): HTMLElement {

@@ -17,9 +17,9 @@ import {
   textSizeStep,
   UNBOUND,
   validateChord,
-  type Chord,
   type ShortcutKey,
 } from '#lib/shortcuts'
+import type { Chord } from '@yaac/shared/types'
 
 /** An Alt keydown for `code`, with optional field overrides. */
 const key = (code: string, over: Partial<ShortcutKey> = {}): ShortcutKey => ({

@@ -26,6 +26,7 @@ import { resolveServerPort, bindWithAutoIncrement } from '@yaac/shared/server-po
 import { ensureDataDir } from '@yaac/shared/project-paths'
 import { TmpDirRefusal } from '@yaac/shared/paths'
 import { startReconciler } from '#main/reconciler'
+import { beginSettling, isSettling } from '#runtime/status'
 import { setWorkspaceDriver, workspaceDriver, workspacesSandboxed } from '#drivers/driver'
 import { failInterruptedBuilds, importLegacyBuildDirs } from '#domain/images'
 import { importProjectConfigFiles, pushProjectSecrets } from '#domain/projects'
@@ -158,8 +159,9 @@ export async function runServer(opts: ServerRunOptions): Promise<void> {
   }
 
   const hub = new EventHub()
-  // Set once DB init finishes; `/health` reports it as `ready` so
-  // `yaac server start` waits for real readiness.
+  // Set once DB init finishes; `/health` reports `ready` from it and from
+  // `isSettling`, so `yaac server start` waits until the server also knows
+  // its workspaces.
   let ready = false
   // The settled access mode, or why this start was refused.
   let access: AccessMode | { refused: string } | undefined
@@ -174,7 +176,7 @@ export async function runServer(opts: ServerRunOptions): Promise<void> {
       (err: unknown) => serverLog(`[server] plan-usage refresh failed: ${errorText(err)}`),
     )
   }, 5 * 60_000)
-  const deps = { buildId, isReady: () => ready, access: () => access }
+  const deps = { buildId, isReady: () => ready && !isSettling(), access: () => access }
   const app = buildApp(deps)
 
   registerWebSocketRoutes(app, hub)
@@ -236,6 +238,8 @@ export async function runServer(opts: ServerRunOptions): Promise<void> {
     await removeLock(lease.instance)
     process.exit(1)
   }
+  // Before `access`, which admits the first request that reads workspaces.
+  beginSettling()
   try {
     access = await settleAccessMode()
   } catch (err) {

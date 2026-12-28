@@ -245,7 +245,9 @@ everything push-fed before the reconcile loop drains. `release()` drops what
 a draining pass still needed (the forward declarations, the proxy client's
 state) after the drain. `start` resolving does not mean attached, since a driver may defer
 that until first use. `sinks.attached` signals it, and the reconcile loop
-starts then. `sinks.recover` fires earlier, once the substrate is usable
+starts then. `sinks.listed` may come before it: every
+workspace has been reported, so clients may be told the list
+(docs/first-load.md). `sinks.recover` fires earlier, once the substrate is usable
 but before anything watches it; the forwarder restore runs there.
 
 Two verbs worth knowing:

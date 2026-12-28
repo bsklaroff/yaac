@@ -1,3 +1,4 @@
+import type { ThemePref } from '#lib/theme'
 import type { PortMapping } from '@yaac/shared/types'
 
 /** True when the SPA is running inside the Electron desktop shell (vs a browser). */
@@ -52,7 +53,8 @@ export interface ShellApp {
  * The bridge a native shell exposes on `window`: the Electron preload
  * (packages/desktop/src/preload.ts), or the iPhone app
  * (ios/Yaac/WebView.swift), which has no window to drive or ports to forward
- * and provides only `showServers`, `openExternal` and `openPreview`.
+ * and provides only `ready`, `setTheme`, `showServers`, `openExternal` and
+ * `openPreview`.
  */
 interface YaacWindow {
   /** The shell's own build, which feedback reports carry (docs/feedback.md):
@@ -60,6 +62,14 @@ interface YaacWindow {
    *  build number. */
   app?: ShellApp
   openExternal: (url: string) => void
+  /** The page is worth looking at: its first view is drawn, or a notice
+   *  that there will be none. The shell keeps what it was showing until
+   *  then (docs/first-load.md "In a native shell"). */
+  ready?: () => void
+  /** The theme chosen in this shell, on whichever server's page; absent
+   *  before the first one says (`setTheme`). index.html reads it too. */
+  theme?: ThemePref
+  setTheme?: (theme: ThemePref) => void
   /** Show the shell's Servers page. */
   showServers: () => void
   /** Show or hide the macOS traffic lights (coverTrafficLights). */

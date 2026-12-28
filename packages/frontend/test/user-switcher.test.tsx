@@ -21,6 +21,7 @@ const project = (id: string, owner: string): ProjectSummary =>
 
 const ME: Whoami = {
   kind: 'tailnet', userId: 'u-me', login: 'me@x.com', name: 'Me',
+  shortcuts: {},
   users: [{ id: 'u-ada', login: 'ada@x.com', name: 'Ada', role: 'admin' }, { id: 'u-me', login: 'me@x.com', name: 'Me', role: 'member' }],
 }
 

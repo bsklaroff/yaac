@@ -47,16 +47,13 @@ export async function restoreAllWorkspaceForwarders(
     return
   }
 
-  const candidates = []
-  for (const w of workspaces) {
-    if (!w.running || !w.workspaceId || !w.projectId || !w.jobName) continue
-    if ((await runtime.forwardedPorts(w.workspaceId)).length > 0) continue
-    if (!(await isTmuxSessionAlive(w))) continue
-    candidates.push(w)
-  }
-
-  await Promise.allSettled(candidates.map(async (w) => {
+  // At once, since clients wait for this and a workspace that does not
+  // answer takes a probe's whole timeout.
+  await Promise.all(workspaces.map(async (w) => {
+    if (!w.running || !w.workspaceId || !w.projectId || !w.jobName) return
     try {
+      if ((await runtime.forwardedPorts(w.workspaceId)).length > 0) return
+      if (!(await isTmuxSessionAlive(w))) return
       await provisionForwarders(w.workspaceId, w.jobName, await offered(w))
     } catch (err) {
       serverLog(

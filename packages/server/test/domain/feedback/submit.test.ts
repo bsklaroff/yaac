@@ -81,7 +81,7 @@ async function codeOf(p: Promise<unknown>): Promise<string | undefined> {
 describe('submitFeedback', () => {
   it('signs every send with one install key, and says what server and client sent it', async () => {
     const alice = { kind: 'tailnet', userId: 'u1', login: 'alice@example.com', name: 'Alice' } as const
-    const client = { version: '1.2.2', gitCommit: 'def456', userAgent: 'Mozilla/5.0', app: { kind: 'ios', version: '0.1.0', build: '2' } }
+    const client = { version: '1.2.2', gitCommit: 'def456', userAgent: 'Mozilla/5.0', app: { kind: 'ios', version: '0.1.0', build: '2' }, boot: { snapshot: 180 } }
     expect(await submitFeedback(alice, { message: 'first', client })).toEqual({ host: new URL(url).host })
     await submitFeedback(alice, { message: 'second' })
 

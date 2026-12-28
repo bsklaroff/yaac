@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { editorLanguage, languageForPath, languageForFence, highlightLine, type HighlightSegment } from '#lib/highlight'
+import { languageForPath, languageForFence } from '#lib/highlight'
+import { editorLanguage, highlightLine, type HighlightSegment } from '#lib/highlighter'
 
 const joined = (segs: HighlightSegment[]): string => segs.map((s) => s.text).join('')
 

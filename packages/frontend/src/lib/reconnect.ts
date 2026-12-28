@@ -1,4 +1,5 @@
 import { wsUrl } from '@yaac/shared/api-core'
+import type { EarlySocket } from '#lib/early'
 
 /**
  * The SPA's WebSockets to the server's streams: `/events` (useEvents), an
@@ -36,19 +37,26 @@ export interface ReconnectingSocket {
  * that shows the attach is healthy, so a server that accepts, reports a
  * problem and closes still backs off. Callbacks come only from the current
  * socket; `close` reports whether the dropped socket had opened.
+ *
+ * `early` is a socket to the same path opened before this code ran. It is
+ * the first connection unless it has already closed.
  */
 export function reconnectingSocket(path: () => string, on: {
   open?: () => void
   /** Returns true when the frame shows a healthy attach. */
   message: (data: unknown) => boolean
   close?: (opened: boolean) => void
-}): ReconnectingSocket {
+}, early?: EarlySocket): ReconnectingSocket {
   let sock: WebSocket | null = null
   let delay = INITIAL_RECONNECT_DELAY_MS
   let timer: ReturnType<typeof setTimeout> | undefined
 
   const connect = (): void => {
-    const s = new WebSocket(wsUrl(window.location.origin, path()))
+    const adopted = early
+    early = undefined
+    const s = adopted !== undefined && adopted.socket.readyState <= WebSocket.OPEN
+      ? adopted.socket
+      : new WebSocket(wsUrl(window.location.origin, path()))
     s.binaryType = 'arraybuffer'
     sock = s
     let opened = false
@@ -67,6 +75,12 @@ export function reconnectingSocket(path: () => string, on: {
       timer = setTimeout(connect, delay)
       delay = Math.min(delay * 2, MAX_RECONNECT_DELAY_MS)
     }
+    if (s !== adopted?.socket) return
+    if (s.readyState === WebSocket.OPEN) {
+      opened = true
+      on.open?.()
+    }
+    for (const frame of adopted.frames) on.message(frame)
   }
 
   const wake = (): void => {

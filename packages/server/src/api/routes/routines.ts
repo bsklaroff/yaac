@@ -11,7 +11,8 @@ import {
   updateRoutine,
 } from '#domain/workspaces'
 import type { IdentityEnv } from '#api/http/web-auth'
-import { ROUTINE_RUNS_PAGE_MAX, routineSettingsSchema } from '@yaac/shared/types'
+import { routineSettingsSchema } from '@yaac/shared/schemas'
+import { ROUTINE_RUNS_PAGE_MAX } from '@yaac/shared/types'
 
 /**
  * Routines (docs/routines.md): cron-scheduled workspaces. The snapshot

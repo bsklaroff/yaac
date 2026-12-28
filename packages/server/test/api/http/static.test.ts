@@ -80,8 +80,25 @@ describe('registerStaticRoutes', () => {
     expect(await (await app.request('/assets/app-abc.js')).text()).toBe('console.log(1)')
   })
 
+  it('serves the brotli copy beside an asset to a request that accepts one', async () => {
+    await fs.writeFile(path.join(dir, 'assets', 'app-abc.js.br'), 'compressed')
+    const br = await app.request('/assets/app-abc.js', { headers: { 'accept-encoding': 'gzip, br' } })
+    expect(await br.text()).toBe('compressed')
+    expect(Object.fromEntries(br.headers)).toMatchObject({
+      'content-encoding': 'br',
+      'content-type': expect.stringContaining('text/javascript') as unknown,
+      'cache-control': 'public, max-age=31536000, immutable',
+      vary: 'Accept-Encoding',
+    })
+    const plain = await app.request('/assets/app-abc.js')
+    expect(await plain.text()).toBe('console.log(1)')
+    expect(plain.headers.get('content-encoding')).toBeNull()
+  })
+
   it('404s a missing asset and a missing shell', async () => {
-    expect((await app.request('/assets/missing.js')).status).toBe(404)
+    const missing = await app.request('/assets/missing.js')
+    expect(missing.status).toBe(404)
+    expect(missing.headers.get('cache-control')).toBeNull()
     await fs.rm(path.join(dir, 'index.html'))
     expect((await app.request('/')).status).toBe(404)
   })

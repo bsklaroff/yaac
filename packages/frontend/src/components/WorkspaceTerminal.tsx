@@ -213,7 +213,10 @@ export function WorkspaceTerminal({
       }
     }
 
-    const gate = createSettleGate(() => setSettled(true), hasContent)
+    const gate = createSettleGate(() => {
+      setSettled(true)
+      useUiStore.getState().paneSettled()
+    }, hasContent)
 
     // (Re)attach to the workspace's pane. tmux outlives the connection, and
     // each attach starts with a snapshot that resets this terminal, so

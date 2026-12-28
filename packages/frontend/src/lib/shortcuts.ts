@@ -1,4 +1,5 @@
 import { IS_MAC } from '#lib/platform'
+import type { Chord } from '@yaac/shared/types'
 
 /** Cycling direction decoded from a workspace keydown:
  *  -1 = previous (left/up), 1 = next (right/down). */
@@ -7,19 +8,6 @@ export type CycleDelta = 1 | -1
 /** The keyboard-event fields matching needs, so tests need not build a full
  *  KeyboardEvent. */
 export type ShortcutKey = Pick<KeyboardEvent, 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'code'>
-
-/**
- * A normalized key chord: a physical key plus the four modifier states.
- * Matched on `code` (the physical key) rather than `key` so macOS Option
- * dead-keys ("˜", "†") and keyboard-layout differences never affect it.
- */
-export interface Chord {
-  code: string
-  alt: boolean
-  ctrl: boolean
-  meta: boolean
-  shift: boolean
-}
 
 /**
  * The rebindable commands. Directional commands have one id per direction

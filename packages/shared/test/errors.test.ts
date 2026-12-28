@@ -9,6 +9,7 @@ describe('shared errors', () => {
         VALIDATION: 400,
         CONFLICT: 409,
         RUNTIME_UNAVAILABLE: 503,
+        START_REFUSED: 503,
         UNAUTHENTICATED: 401,
         FORBIDDEN: 403,
         APPROVAL_REQUIRED: 403,

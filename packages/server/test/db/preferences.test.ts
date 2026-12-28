@@ -14,9 +14,9 @@ import {
   setTimeZone,
 } from '#db'
 // Shape of a stored chord, for building fixtures. Not under test here.
-import type { SerializedChord } from '#db/preferences'
+import type { Chord } from '@yaac/shared/types'
 
-const chord = (code: string, over: Partial<SerializedChord> = {}): SerializedChord => ({
+const chord = (code: string, over: Partial<Chord> = {}): Chord => ({
   code, alt: true, ctrl: false, meta: false, shift: false, ...over,
 })
 

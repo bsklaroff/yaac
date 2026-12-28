@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import { execFileSync } from 'node:child_process'
+import { claudeOAuthBundleSchema } from '#schemas'
 import {
-  claudeOAuthBundleSchema,
   type AgentTool,
   type ClaudeOAuthBundle,
   type CodexOAuthBundle,

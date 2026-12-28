@@ -17,9 +17,8 @@ import {
   type ApiKeyTool,
   type CustomEndpoint,
 } from '@yaac/shared/tool-providers'
+import { claudeOAuthBundleSchema, codexOAuthBundleSchema } from '@yaac/shared/schemas'
 import {
-  claudeOAuthBundleSchema,
-  codexOAuthBundleSchema,
   type AgentTool,
   type ClaudeOAuthBundle,
   type CodexOAuthBundle,

@@ -60,7 +60,8 @@ import type {
   LiveAgent,
   WatchedSession,
 } from './drivers'
-import { conversationIdSchema, type AgentTool, type PermissionMode } from '@yaac/shared/types'
+import { conversationIdSchema } from '@yaac/shared/schemas'
+import type { AgentTool, PermissionMode } from '@yaac/shared/types'
 import type { AcpEventInit } from '@yaac/shared/acp'
 
 /**

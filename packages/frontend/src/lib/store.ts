@@ -1,18 +1,20 @@
 import { create } from 'zustand'
 import { replaceEqualDeep } from '@tanstack/react-query'
 import { addColumn, isPaneLayout, paneTargets, removeTarget, renameTargets, singleColumn, withActive, type PaneLayout } from '#lib/layout'
+import { markBoot } from '#lib/bootMarks'
 import { previewTarget } from '#lib/preview'
 import { stepTarget } from '#lib/steps'
 import { CHANGES_TARGET, FILES_TARGET, changesTarget, fileKey, fileTarget, placeFile, type ChangesRange } from '#lib/files'
 import { HISTORY_TARGET } from '#lib/panes'
 import { COMMITS_TARGET } from '#lib/commits'
-import { DEFAULT_BINDINGS, type BindingMap, type Chord, type ShortcutId } from '#lib/shortcuts'
+import { windowApi } from '#lib/platform'
+import { DEFAULT_BINDINGS, type BindingMap, type ShortcutId } from '#lib/shortcuts'
 import { applyThemeAttribute, type ThemePref } from '#lib/theme'
 import {
   isNewWorkspaceForm, seedNewWorkspace, type NewWorkspaceForm, type NewWorkspaceOpts, type PendingDraft,
 } from '#lib/newWorkspace'
 import type {
-  AgentTool, GitProgress, ProjectSummary, ProvisioningWorkspaceEntry, ServerSnapshot, SessionEntry, StoppedWorkspaceEntry,
+  AgentTool, Chord, GitProgress, ProjectSummary, ProvisioningWorkspaceEntry, ServerSnapshot, SessionEntry, StoppedWorkspaceEntry,
   WorkspaceListEntry,
 } from '@yaac/shared/types'
 import type { ErrorCode } from '@yaac/shared/errors'
@@ -45,7 +47,7 @@ const clampFontSize = (px: number): number =>
  * workspace after a project switch, and a derived screen would then skip
  * the workspace list. So user actions (`setActiveProject`,
  * `selectWorkspace`, `openWorkspace`) change the screen, and the app's own
- * (`restoreActiveProject`, `autoSelectWorkspace`) don't.
+ * (`resolveActiveProject`, `autoSelectWorkspace`) don't.
  */
 export type MobileScreen = 'projects' | 'workspaces' | 'pane'
 
@@ -418,6 +420,39 @@ export function unreadWaitingByProject(
 }
 
 /**
+ * What changes in the selection for it to name a project `viewer` is shown,
+ * or null when it does already.
+ *
+ * An active project of another user's (a link, or a reload) switches to
+ * viewing that user. One that is no id here may be a link naming the project
+ * instead; else the selected workspace says which project it is in. Failing
+ * all, it is the first project, without navigating into it on mobile, since
+ * the user did not choose it. With no projects at all, the selection is
+ * cleared and mobile goes back to the project list, where the welcome is.
+ * `pending` names the projects being added, selectable before they are
+ * listed.
+ */
+export function resolveActiveProject(
+  { activeProjectId, selectedWorkspaceId }: Pick<UiState, 'activeProjectId' | 'selectedWorkspaceId'>,
+  snapshot: Pick<ServerSnapshot, 'projects' | 'workspaces'>,
+  viewer: string | undefined,
+  pending: string[],
+): Partial<Pick<UiState, 'activeProjectId' | 'selectedWorkspaceId' | 'selectedObject' | 'viewedUserId' | 'mobileScreen'>> | null {
+  const active = snapshot.projects.find((p) => p.id === activeProjectId)
+  if (active !== undefined) return active.owner === viewer ? null : { viewedUserId: active.owner }
+  if (activeProjectId !== null && pending.includes(activeProjectId)) return null
+  const projects = snapshot.projects.filter((p) => p.owner === viewer)
+  if (projects.length === 0) {
+    return activeProjectId === null ? null : { activeProjectId: null, selectedWorkspaceId: null, mobileScreen: 'projects' }
+  }
+  const holder = snapshot.workspaces.find((w) => w.workspaceId === selectedWorkspaceId)?.projectId
+  const found = projects.find((p) => p.name === activeProjectId) ?? projects.find((p) => p.id === holder)
+  return found !== undefined
+    ? { activeProjectId: found.id }
+    : { activeProjectId: projects[0].id, selectedWorkspaceId: null, selectedObject: null }
+}
+
+/**
  * The workspace to select when the selection is left empty without the user
  * choosing it, or null to leave it empty. This covers two cases:
  *   1. the active project changed, and
@@ -553,6 +588,10 @@ interface UiState {
   /** Per-workspace counter; bumping one remounts and reattaches that
    *  workspace's terminals (e.g. after a restart). */
   terminalNonces: Record<string, number>
+  /** How many times a terminal or chat has shown its first content, which
+   *  paces the background attaches (`useEagerCount`). */
+  settledPanes: number
+  paneSettled: () => void
   /** Per-workspace pane layout. A missing key means the default single
    *  column (see `layoutOf`). */
   layouts: Record<string, PaneLayout>
@@ -818,9 +857,6 @@ interface UiState {
   /** Whether the command palette is showing. */
   paletteOpen: boolean
   setPaletteOpen: (open: boolean) => void
-  /** Like `setActiveProject`, for when App picks a project itself. Leaves
-   *  the mobile screen alone (see MobileScreen). */
-  restoreActiveProject: (projectId: string) => void
   /** The user picked a workspace; on mobile this moves to the pane screen. */
   selectWorkspace: (id: string | null) => void
   /** Like `selectWorkspace`, for when the app picks a workspace itself (see
@@ -965,6 +1001,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   lastProjectOf: {},
   focusNonce: 0,
   terminalNonces: {},
+  settledPanes: 0,
   layouts: {},
   sidebarOpen: true,
   sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
@@ -987,6 +1024,8 @@ export const useUiStore = create<UiState>((set, get) => ({
   paneView: {},
   // Every saved field's default goes above this line, so a loaded value wins.
   ...loadPersisted(),
+  // A native shell's theme is the same whichever server it shows.
+  ...(windowApi()?.theme !== undefined ? { themePref: windowApi()?.theme } : {}),
   activeTabs: {},
   findPending: null,
   dirtyFiles: {},
@@ -1206,9 +1245,6 @@ export const useUiStore = create<UiState>((set, get) => ({
     if (projectId === get().activeProjectId) go()
     else navigate(go)
   },
-  restoreActiveProject: (projectId) => set({
-    activeProjectId: projectId, selectedWorkspaceId: null, selectedObject: null,
-  }),
   // A deselect (null) doesn't change the mobile screen.
   selectWorkspace: (id) => {
     const go = (): void => set((s) => ({
@@ -1232,6 +1268,10 @@ export const useUiStore = create<UiState>((set, get) => ({
   reconnectTerminal: (workspaceId) => set((s) => ({
     terminalNonces: { ...s.terminalNonces, [workspaceId]: (s.terminalNonces[workspaceId] ?? 0) + 1 },
   })),
+  paneSettled: () => {
+    markBoot('pane')
+    set((s) => ({ settledPanes: s.settledPanes + 1 }))
+  },
   setWorkspaceLayout: (workspaceId, layout) => set((s) => ({
     layouts: { ...s.layouts, [workspaceId]: layout },
   })),

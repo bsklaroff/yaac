@@ -1,8 +1,10 @@
 import { useMemo, type JSX, type ReactNode } from 'react'
 import clsx from 'clsx'
-import { highlightLine, type HighlightLanguage, type HighlightSegment } from '#lib/highlight'
 import type { CodeLine } from '#lib/code'
-import { wordChanges, type DiffLine, type TextRange } from '#lib/diff'
+import type { DiffLine, TextRange } from '#lib/diff'
+import type { HighlightLanguage } from '#lib/highlight'
+import type { HighlightSegment } from '#lib/highlighter'
+import { useCodeTools } from '#lib/useCodeTools'
 
 /** A find match's span in a line's text. */
 export interface FindMark {
@@ -104,11 +106,12 @@ export function DiffView({
   words?: ReadonlyMap<number, TextRange[]>
 }): JSX.Element {
   // `diff-hl` below scopes the tok-* colors (index.css).
+  const tools = useCodeTools()
   const highlighted = useMemo(
-    () => (language ? lines.map((line) => (line.kind === 'hunk' ? null : highlightLine(line.text, language))) : null),
-    [lines, language],
+    () => (language && tools ? lines.map((line) => (line.kind === 'hunk' ? null : tools.highlightLine(line.text, language))) : null),
+    [tools, lines, language],
   )
-  const words = useMemo(() => given ?? wordChanges(lines), [given, lines])
+  const words = useMemo(() => given ?? tools?.wordChanges(lines), [tools, given, lines])
   return (
     <div className="diff-hl font-mono text-sm leading-[1.5]">
       {lines.map((line, idx) => {
@@ -122,7 +125,7 @@ export function DiffView({
         const num = line.kind === 'del' ? line.oldNo : line.newNo
         const segments = highlighted?.[idx] ?? null
         const overlays: Overlay[] = [
-          ...(words.get(idx) ?? []).map((r) => ({ ...r, className: line.kind === 'add' ? WORD_ADD : WORD_DEL })),
+          ...(words?.get(idx) ?? []).map((r) => ({ ...r, className: line.kind === 'add' ? WORD_ADD : WORD_DEL })),
           ...(marks?.get(idx) ?? []).map((m) => ({ ...m, className: m === current ? CURRENT_MARK : MARK, current: m === current })),
         ]
         return (
@@ -171,9 +174,10 @@ export function CodeView({
   language: HighlightLanguage | null
   className?: string
 }): JSX.Element {
+  const tools = useCodeTools()
   const highlighted = useMemo(
-    () => (language ? lines.map((line) => highlightLine(line.text, language)) : null),
-    [lines, language],
+    () => (language && tools ? lines.map((line) => tools.highlightLine(line.text, language)) : null),
+    [tools, lines, language],
   )
   // Show the gutter for the whole block if any line is numbered.
   const numbered = lines.some((line) => line.no !== undefined)
