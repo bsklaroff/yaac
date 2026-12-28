@@ -61,6 +61,10 @@ const ZOOMED_SCALE = 1.01
  * input and never scrolls back; `#root` is `position: fixed`, so offsetting
  * it by that scroll keeps the app over the visible region.
  *
+ * `--app-covered` is how much of the layout viewport the keyboard covers. iOS
+ * keeps reporting the home indicator's inset while the keyboard is over it, so
+ * `safe-area-inset` (index.css) takes this off to sit flush on the keyboard.
+ *
  * A pinch-zoom also pans the viewport, and following that pan would make a
  * zoomed page impossible to look around, so the offset is skipped while
  * zoomed. Only enabled on mobile, since desktop pinch-zoom shouldn't reflow
@@ -73,6 +77,7 @@ export function useVisualViewportHeight(enabled: boolean): void {
     const clear = (): void => {
       root.style.removeProperty('--app-height')
       root.style.removeProperty('--app-top')
+      root.style.removeProperty('--app-covered')
     }
     if (!enabled || !vv) {
       clear()
@@ -81,6 +86,7 @@ export function useVisualViewportHeight(enabled: boolean): void {
     const apply = (): void => {
       root.style.setProperty('--app-height', `${vv.height}px`)
       root.style.setProperty('--app-top', `${vv.scale > ZOOMED_SCALE ? 0 : vv.offsetTop}px`)
+      root.style.setProperty('--app-covered', `${Math.max(0, root.clientHeight - vv.height * vv.scale)}px`)
     }
     apply()
     vv.addEventListener('resize', apply)

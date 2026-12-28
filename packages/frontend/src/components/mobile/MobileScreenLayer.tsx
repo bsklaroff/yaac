@@ -21,7 +21,7 @@ export function MobileScreenLayer({
     <div
       inert={!active}
       className={clsx(
-        'absolute inset-0 flex flex-col bg-shell',
+        'absolute inset-0 flex flex-col bg-shell safe-area-inset',
         !active && 'invisible pointer-events-none',
       )}
     >

@@ -367,9 +367,9 @@ function Shell({ connected }: { connected: boolean }): JSX.Element {
     // mounted when a phone rotates across the breakpoint. On desktop a
     // placeholder (welcome, or a project being added or removed) takes the
     // place of both sidebar and pane.
-    <div className={clsx('bg-shell safe-area-inset', isMobile
-      ? 'relative h-full overflow-hidden'
-      : 'flex h-full')}
+    <div className={clsx('h-full bg-shell', isMobile
+      ? 'relative overflow-hidden'
+      : 'flex safe-area-inset')}
     >
       {isMobile ? (
         <MobileScreenLayer active={mobileScreen === 'projects'}>
@@ -429,8 +429,8 @@ function Shell({ connected }: { connected: boolean }): JSX.Element {
       {(isMobile || !placeholder) && <div
         inert={isMobile && mobileScreen !== 'pane'}
         className={clsx(isMobile
-          ? ['absolute inset-0', mobileScreen !== 'pane' && 'invisible pointer-events-none']
-          : 'min-w-0 flex-1 bg-surface')}
+          ? ['absolute inset-0 safe-area-inset', mobileScreen !== 'pane' && 'invisible pointer-events-none']
+          : 'min-w-0 flex-1', 'bg-surface')}
       >
         {/* A stopped workspace covers the workspace view rather than
             replacing it, so its terminals stay mounted and laid out. */}
