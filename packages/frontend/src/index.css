@@ -27,10 +27,12 @@
  * Nothing animates inside what `invisible` hides, such as a pane that is
  * mounted but off screen. Hiding an element does not stop its animations,
  * and Chromium runs a hidden element's on the main thread, a frame every
- * time the screen refreshes.
+ * time the screen refreshes. They are removed rather than paused, so each
+ * starts afresh when shown: the phone hides and shows whole screens, and a
+ * paused animation that iOS failed to resume would stay frozen.
  */
 .invisible, .invisible::before, .invisible::after, .invisible *, .invisible *::before, .invisible *::after {
-  animation-play-state: paused !important;
+  animation: none !important;
 }
 
 /* Drop-shadow colour for menus, popovers and dialogs. */
