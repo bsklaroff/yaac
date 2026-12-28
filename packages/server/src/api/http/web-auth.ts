@@ -172,10 +172,11 @@ export function identify(
     if (isPublicPath(c.req.path)) return next()
     const current = access()
     if (typeof current !== 'string') {
-      const message = current === undefined
-        ? 'the server is still starting'
-        : `the server refused to start: ${current.refused}`
-      return c.json({ error: { code: 'RUNTIME_UNAVAILABLE', message } }, 503)
+      return c.json({
+        error: current === undefined
+          ? { code: 'RUNTIME_UNAVAILABLE', message: 'the server is still starting' }
+          : { code: 'START_REFUSED', message: `the server refused to start: ${current.refused}` },
+      }, 503)
     }
     const who = identifyRequest((name) => c.req.header(name), c.req.url)
     if ('refused' in who) return c.json({ error: { code: 'UNAUTHENTICATED', message: who.refused } }, 401)

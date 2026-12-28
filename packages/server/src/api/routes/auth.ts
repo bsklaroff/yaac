@@ -26,15 +26,12 @@ import {
   updateEndpoint,
 } from '#domain/auth'
 import { listRepoSummaries, probeRepoPushAccess } from '#domain/repos'
+import { customEndpointCreateSchema, customEndpointPatchSchema, endpointDiscoverSchema, toolAuthPayloadSchema } from '@yaac/shared/schemas'
 import {
   AGENT_TOOLS,
   FAKE_AUTH_KINDS,
   LOGIN_CALLBACKS,
   LOGIN_TOOLS,
-  customEndpointCreateSchema,
-  customEndpointPatchSchema,
-  endpointDiscoverSchema,
-  toolAuthPayloadSchema,
 } from '@yaac/shared/types'
 import { personId } from '#domain/access'
 

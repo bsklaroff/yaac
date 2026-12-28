@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import {
+  queryOptions,
   useInfiniteQuery,
   useQuery,
   useQueryClient,
@@ -129,6 +130,15 @@ export function useStoppedWorkspaces(
   }
 }
 
+/** The fetch behind `useStoppedEntry`, which the page's start makes ahead of
+ *  the first view (`useBoot`). */
+export const stoppedEntryQuery = (projectId: string | null, workspaceId: string | null, version: string) => queryOptions({
+  queryKey: ['stopped-entry', projectId, workspaceId, version],
+  queryFn: async () => (await api.workspace['list-stopped'].$get({
+    query: { project: projectId ?? '', workspace: workspaceId ?? '' },
+  })).entries[0] ?? null,
+})
+
 /**
  * One stopped workspace of the active project, for the main pane: from the
  * optimistic list or any loaded page at once, then fetched by id, so a deep
@@ -149,10 +159,7 @@ export function useStoppedEntry(
     .find((e) => e.workspaceId === workspaceId && e.projectId === projectId)
   const enabled = opts.enabled && projectId !== null && workspaceId !== null
   const { data, isLoading } = useQuery({
-    queryKey: ['stopped-entry', projectId, workspaceId, opts.version],
-    queryFn: async () => (await api.workspace['list-stopped'].$get({
-      query: { project: projectId ?? '', workspace: workspaceId ?? '' },
-    })).entries[0] ?? null,
+    ...stoppedEntryQuery(projectId, workspaceId, opts.version),
     enabled,
     // The same workspace's previous answer stands while a new version
     // loads, so a stop elsewhere doesn't blank it.

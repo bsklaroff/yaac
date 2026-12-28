@@ -3,7 +3,8 @@ import type { ServerSnapshot } from '@yaac/shared/types'
 
 /**
  * The server snapshot, as `useEvents` last stored it (`receiveSnapshot`).
- * Undefined until the first frame arrives over the WebSocket. The caller
+ * Undefined only while the page is starting, when none of the workspace UI
+ * is mounted (`useBoot`). The caller
  * re-renders on every frame that changes anything, so a component that
  * reads only a few fields takes them with `useSnapshotSelect` instead.
  */
@@ -24,8 +25,7 @@ export function useSnapshotSelect<T>(select: (snapshot: ServerSnapshot | undefin
   return useUiStore((s) => select(s.snapshot))
 }
 
-/** Whether this server runs sites. False until the first snapshot frame, so
- *  a Site tab never flashes on containerless. */
+/** Whether this server runs sites. */
 export function useSitesSupported(): boolean {
-  return useSnapshotSelect((s) => s !== undefined && s.driver !== 'containerless')
+  return useSnapshotSelect((s) => s?.driver !== 'containerless')
 }

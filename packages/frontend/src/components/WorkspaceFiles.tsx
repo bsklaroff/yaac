@@ -9,7 +9,7 @@ import { WORKTREE_REF, type SymlinkTarget, type WorkspaceChange, type WorkspaceD
 import { DEFAULT_FONT_SIZE, layoutOf, paneViewKey, useUiStore } from '#lib/store'
 import { ChangesStrip, CommitHeader } from '#components/ChangesStrip'
 import { DiffView } from '#components/DiffView'
-import { PaneFindBar, useFindQuery } from '#components/FindPanel'
+import { PaneFindBar, useFindQuery } from '#components/PaneFindBar'
 import { LineCountsLabel } from '#components/LineCountsLabel'
 import { PathLabel } from '#components/PathLabel'
 import { TextSizeMenu } from '#components/TextSizeMenu'

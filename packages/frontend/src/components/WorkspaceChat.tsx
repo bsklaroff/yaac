@@ -93,6 +93,7 @@ export function WorkspaceChat({ workspaceId, conversationId, opening, onStarted,
   useEffect(() => {
     if (connected) {
       attachedRef.current = true
+      useUiStore.getState().paneSettled()
       setDropped(false)
       return
     }

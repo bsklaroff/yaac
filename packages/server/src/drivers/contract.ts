@@ -615,8 +615,11 @@ export interface DriverSinks {
    * watching only after this resolves.
    */
   recover: () => Promise<void>
-  /** Attached and watching. The reconcile loop starts here, not when
-   *  `start` returns. */
+  /** Every workspace there is has been reported to `workspacesChanged`, so
+   *  clients may be told the list. Comes before `attached`. */
+  listed: () => void
+  /** Attached and watching, with what a launch needs in place. The reconcile
+   *  loop and the queue start here, not when `start` returns. */
   attached: () => void
 }
 

@@ -10,6 +10,7 @@ const snap = (entries: Array<Partial<WorkspaceListEntry>>): ServerSnapshot => ({
   driver: 'k8s',
   feedbackHost: null,
   startedAtMs: 0,
+  settling: false,
   workspaceGroups: [],
   queuedWorkspaces: [],
   heldWorkspaces: [],

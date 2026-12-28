@@ -50,13 +50,16 @@ export interface EventsMonitorDeps {
 
 /**
  * Parse a raw `/events` frame; return the snapshot payload, or null for
- * anything that isn't a `snapshot` event (or is malformed).
+ * anything that isn't a `snapshot` event (or is malformed), and for one a
+ * just-started server sent before it knew its workspaces, whose missing ones
+ * would read as stopped.
  */
 function parseSnapshotMessage(raw: string): ServerSnapshot | null {
   try {
     const parsed = JSON.parse(raw) as { type?: unknown; data?: unknown }
     if (parsed.type === 'snapshot' && parsed.data !== null && typeof parsed.data === 'object') {
-      return parsed.data as ServerSnapshot
+      const snapshot = parsed.data as ServerSnapshot
+      return snapshot.settling ? null : snapshot
     }
   } catch {
     // malformed frame — ignore

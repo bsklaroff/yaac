@@ -28,7 +28,7 @@ app's own choices:
 
 | A tap goes through | The app choosing goes through |
 |---|---|
-| `setActiveProject` → `workspaces` | `restoreActiveProject` (no move) |
+| `setActiveProject` → `workspaces` | `resolveActiveProject` (no move) |
 | `selectWorkspace` → `pane` | `autoSelectWorkspace` (no move) |
 | `openWorkspace` → `pane` (tray/notification jump, just-created workspace) | — |
 | `openNewWorkspace` → `pane` (the +, Alt+N, a draft or queued row) | — |
@@ -36,9 +36,9 @@ app's own choices:
 | `openHome` → `workspaces` (the rail's or projects screen's Home) | — |
 | `selectHomeWorkspace` → `pane` (a session picked on Home) | — |
 
-An eslint rule allows the two right-hand actions only in `App.tsx`, the store
-and the delete flow (`lib/stopWorkspaceFlow.ts`, which selects the row below a
-deleted open workspace). Calling one from a component is a lint error.
+An eslint rule allows `autoSelectWorkspace` only in `App.tsx`, the store and
+the delete flow (`lib/stopWorkspaceFlow.ts`, which selects the row below a
+deleted open workspace). Calling it from a component is a lint error.
 
 A shared `?project=…&workspace=…` link is read straight into the initial
 state by `loadSelection`, bypassing `openWorkspace`. So `defaultMobileScreen`
@@ -128,7 +128,8 @@ the title's hover marquee is off. Dragging rows between groups is mouse-only
   iPhone app). The second holds the git status, with the chips (timeout,
   volume, a release's site, containerless) at its right end.
 - **Eager attach drops to 2** (from 12). Each pre-attached pane is a live PTY
-  stream; twelve suits a desktop on a LAN, not a metered radio.
+  stream; twelve suits a desktop on a LAN, not a metered radio. Either way
+  they take turns after the pane being shown (docs/first-load.md).
 
 ## Terminals and the soft keyboard
 

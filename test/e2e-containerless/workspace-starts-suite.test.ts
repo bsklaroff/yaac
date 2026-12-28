@@ -480,12 +480,17 @@ describe.skipIf(!CAN_RUN)('containerless recovery across a server restart', () =
     // Restarting the server must not stop any agent.
     await expect(tmux(id, 'has-session', '-t', 'yaac')).resolves.toBeDefined()
 
-    // The new server recovers it from the markers on disk. Polled, since
-    // recovery runs after the server starts answering.
-    await vi.waitFor(
-      async () => expect((await listWorkspaces()).map((w) => w.workspaceId)).toContain(id),
-      { timeout: 20_000, interval: 250 },
-    )
+    // The new server recovers it from the markers on disk after it starts
+    // answering. A page connected meanwhile is told so (`settling`), and the
+    // first snapshot it may draw already has the workspace.
+    const watch = collectSnapshots(server.lock.port)
+    try {
+      const drawable = (): ServerSnapshot | undefined => watch.all.find((s) => !s.settling)
+      await vi.waitFor(() => expect(drawable()).toBeDefined(), { timeout: 20_000, interval: 100 })
+      expect(drawable()?.workspaces.map((w) => w.workspaceId)).toContain(id)
+    } finally {
+      watch.ws.close()
+    }
 
     await runYaac(serverEnv, 'workspace', 'stop', id)
   }, 180_000)

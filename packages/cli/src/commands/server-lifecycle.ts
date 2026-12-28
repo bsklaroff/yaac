@@ -205,9 +205,9 @@ async function startServer(opts: ServerAccessOptions, keepSelection: boolean): P
     YAAC_TOKEN_LISTEN: listen,
   })
   // Wait for readiness, not just liveness: /health answers before the DB
-  // opens and first-boot migrations block the event loop for seconds. 30s
-  // covers a cold-start migration with headroom.
-  const fresh = await waitForReadyLock(30_000)
+  // opens and first-boot migrations block the event loop for seconds. After
+  // them the server may take 15s to settle (docs/first-load.md).
+  const fresh = await waitForReadyLock(60_000)
   if (fresh.buildId !== cliBuildId) {
     throw new Error(
       `server buildId ${fresh.buildId} does not match CLI buildId ${cliBuildId}`,

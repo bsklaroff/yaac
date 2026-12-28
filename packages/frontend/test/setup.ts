@@ -1,6 +1,8 @@
-import { afterEach } from 'vitest'
+import { afterEach, beforeAll } from 'vitest'
 import { cleanup } from '@testing-library/react'
-import { countMatches, type QuerySpec } from '#lib/matchCount'
+import { countMatches } from '#lib/countMatches'
+import { loadLater } from '#lib/later'
+import type { QuerySpec } from '#lib/matchCount'
 
 /*
  * Setup for every unit:frontend file (named in the root vitest.config.ts):
@@ -90,6 +92,9 @@ globalThis.ResizeObserver = FakeResizeObserver
 globalThis.IntersectionObserver = FakeIntersectionObserver as unknown as typeof IntersectionObserver
 globalThis.Worker = FakeWorker as unknown as typeof Worker
 window.matchMedia = matchMedia
+
+// A test draws what the page does once its later chunks are in.
+beforeAll(loadLater)
 
 afterEach(() => {
   cleanup()

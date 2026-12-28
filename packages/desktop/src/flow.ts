@@ -1,25 +1,12 @@
 /**
  * Boot flow: resolve the server registered in `server.json`, check that it
- * answers `GET /whoami` for this device, and return its origin for the
- * window to load. After that the window is a plain browser on that origin.
+ * will serve this device, and return its origin for the window to load. After that the window is a plain browser on that origin.
  *
  * An unreachable server becomes a failure the window renders on its
  * Servers page (servers-page.ts), which can start this machine's server.
  */
-import {
-  getApiClient, isLoopbackOrigin, type ApiClientOptions, type ServerTarget,
-} from '@yaac/shared/server-api'
-import type { Principal } from '@yaac/shared/types'
+import { isLoopbackOrigin, type ServerTarget } from '@yaac/shared/server-api'
 import type { LaunchError } from '#messages'
-
-/**
- * Ask the selected server who this device is. Rejects with the server's
- * message when it is unreachable or won't identify this device. The
- * build-skew warning is off because the shell has no build id to compare.
- */
-export async function probeIdentity(opts: ApiClientOptions = {}): Promise<Principal> {
-  return getApiClient({ ...opts, warnOnBuildSkew: false }).whoami.$get()
-}
 
 export interface FlowDeps {
   /** @yaac/shared resolveServerTarget: throws when no server is selected. */
@@ -29,13 +16,13 @@ export interface FlowDeps {
    * awaited: resolving the login-shell PATH can take up to 5s.
    */
   ensureAuthDaemon(target: ServerTarget): Promise<void>
-  /** `probeIdentity`; throws with a descriptive message. */
-  probeIdentity(): Promise<unknown>
-  onStatus(text: string): void
+  /** @yaac/shared probeServer, or nothing right after a switch, which has
+   *  just probed it; throws with a descriptive message. */
+  probe(origin: string): Promise<unknown>
   /**
    * URL to load instead of the server origin. `desktop:hot` sets it to Vite
-   * (:1420), which proxies the API to the server. The identity probe still
-   * talks to the real server.
+   * (:1420), which proxies the API to the server. The probe still talks to
+   * the real server.
    */
   rendererBaseUrl?: string
 }
@@ -45,7 +32,6 @@ export type FlowResult =
   | { ok: false, error: LaunchError }
 
 export async function runFlow(deps: FlowDeps): Promise<FlowResult> {
-  deps.onStatus('Locating yaac server…')
   let target: ServerTarget
   try {
     target = await deps.resolveTarget()
@@ -64,9 +50,8 @@ export async function runFlow(deps: FlowDeps): Promise<FlowResult> {
   // cards saying what to run, so it never blocks the window.
   void deps.ensureAuthDaemon(target).catch(() => { /* best-effort */ })
 
-  deps.onStatus(`Connecting to ${target.baseUrl}…`)
   try {
-    await deps.probeIdentity()
+    await deps.probe(target.baseUrl)
   } catch (err) {
     // Only a server on this machine gets a command in the hint.
     return failure({
@@ -82,7 +67,6 @@ export async function runFlow(deps: FlowDeps): Promise<FlowResult> {
 
   // target.baseUrl has no trailing slash; strip any from the override too.
   const base = deps.rendererBaseUrl?.replace(/\/+$/, '') ?? target.baseUrl
-  deps.onStatus(`Opening ${base}…`)
   return { ok: true, url: `${base}/` }
 }
 

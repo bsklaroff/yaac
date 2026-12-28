@@ -216,6 +216,17 @@ export function liveAgents(projectId: string, workspaceId: string): LiveAgent[] 
 }
 
 /**
+ * Whether every agent of the workspace has been listed and classified, so
+ * its status is an observation rather than the `waiting` default. A pane
+ * that only names a conversation, listed under its pane id, is never
+ * classified.
+ */
+export function hasObservedAgents(projectId: string, workspaceId: string): boolean {
+  const e = store.get(key(projectId, workspaceId))
+  return e?.liveAgents?.every((a) => a.handle.startsWith('%') || e.agents.has(a.handle)) === true
+}
+
+/**
  * Whether the workspace's watcher connection is healthy, i.e. a driver is
  * attached to its tmux right now. No entry → false (unknown, not dead).
  */

@@ -111,7 +111,7 @@ describe('destroyWorkspace', () => {
   it('kills the tmux server, confirms it is really gone, and reports the set without it', async () => {
     const workspacesChanged = vi.fn()
     await startContainerlessDriver({
-      trigger: () => {}, workspacesChanged, recover: () => Promise.resolve(), attached: () => {},
+      trigger: () => {}, workspacesChanged, recover: () => Promise.resolve(), listed: () => {}, attached: () => {},
     })
     try {
       registered()

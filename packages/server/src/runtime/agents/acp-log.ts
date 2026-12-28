@@ -18,7 +18,7 @@
 import type { FileHandle } from 'node:fs/promises'
 import { StringDecoder } from 'node:string_decoder'
 import { acpLogDir } from '@yaac/shared/project-paths'
-import { conversationIdSchema } from '@yaac/shared/types'
+import { conversationIdSchema } from '@yaac/shared/schemas'
 import {
   ACP, ACPD, AcpProjection, CLAUDE_SDK_MESSAGE, agentRunningReport, backgroundWorkReport, fromOtherSession, messageIdOf,
   sessionEffort, sessionModeId, sessionModel, sessionModels, sessionStateModeId, toContentList,

@@ -12,6 +12,9 @@ vi.mock('#drivers/containerless/host', async (importOriginal) => ({
   onPath: mockOnPath,
 }))
 import { startContainerlessDriver, stopContainerlessDriver } from '#drivers/containerless/lifecycle'
+import { containerlessJobName, containerlessWorkspacePaths } from '#drivers/containerless/paths'
+import { writeMarker } from '#drivers/containerless/registry'
+import type { RuntimeHandle } from '#drivers/contract'
 import { setDataDir } from '@yaac/shared/paths'
 import { AGENT_PACKAGES, agentPackagePrefix } from '@yaac/shared/tool-install'
 
@@ -34,6 +37,7 @@ const sinks = {
   trigger: () => {},
   workspacesChanged: () => {},
   recover: () => Promise.resolve(),
+  listed: () => {},
   attached: () => {},
 }
 
@@ -75,5 +79,35 @@ describe('startContainerlessDriver', () => {
     await vi.waitFor(() => expect(fs.existsSync(path.join(agentPackagePrefix(codex), 'bin', 'codex'))).toBe(true))
     const spec = (p: { package: string; version: string }): string => `${p.package}@${p.version}`
     expect([...npm].sort()).toEqual([spec(claude), spec(codex), spec(AGENT_PACKAGES['codex-acp'])].sort())
+  })
+  it('asks every workspace\'s tmux at once, and reports them all before it says it has listed them', async () => {
+    const PROJECT = '11111111-1111-4111-8111-111111111111'
+    const id = (n: number): string => `22222222-2222-4222-8222-22222222222${n}`
+    const ids = [id(1), id(2), id(3)]
+    for (const [i, workspaceId] of ids.entries()) {
+      await writeMarker({ projectId: PROJECT, workspaceId, createdAtMs: i, launchEnv: {} })
+    }
+    // Each socket answers only once all three have been asked. The second's
+    // is dead.
+    const deadSock = containerlessWorkspacePaths(containerlessJobName(PROJECT, id(2))).tmuxSock
+    let asked = 0
+    let release = (): void => {}
+    const all = new Promise<void>((resolve) => { release = resolve })
+    mockRunHost.mockImplementation(async (argv: string[]) => {
+      if (!argv.includes('has-session')) return { stdout: 'tmux 3.4\n', stderr: '' }
+      if (++asked === ids.length) release()
+      await all
+      if (argv[2] === deadSock) throw new Error('no server running')
+      return { stdout: '', stderr: '' }
+    })
+
+    const seen: string[] = []
+    await startContainerlessDriver({
+      ...sinks,
+      workspacesChanged: (w: RuntimeHandle[]) => { seen.push(w.map((h) => `${h.workspaceId.at(-1)}:${h.running}`).join(' ')) },
+      listed: () => { seen.push('listed') },
+      attached: () => { seen.push('attached') },
+    })
+    expect(seen).toEqual(['1:true 2:false 3:true', 'listed', 'attached'])
   })
 })

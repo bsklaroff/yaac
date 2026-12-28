@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ServerTarget } from '@yaac/shared/server-api'
 import type { FlowDeps } from '#flow'
-import { probeIdentity, runFlow } from '#flow'
+import { runFlow } from '#flow'
 
 const LOCAL: ServerTarget = { baseUrl: 'http://127.0.0.1:8787' }
 const REMOTE: ServerTarget = { baseUrl: 'https://srv.ts.net' }
@@ -9,14 +9,14 @@ const REMOTE: ServerTarget = { baseUrl: 'https://srv.ts.net' }
 interface FakeOptions {
   resolve?: Array<ServerTarget | Error>
   ensure?: (target: ServerTarget) => Promise<void>
-  probe?: () => Promise<unknown>
+  probe?: (origin: string) => Promise<unknown>
   rendererBaseUrl?: string
 }
 
 function fakeDeps(opts: FakeOptions = {}) {
   const resolutions = [...(opts.resolve ?? [LOCAL])]
-  const statuses: string[] = []
   const ensure = vi.fn(opts.ensure ?? (() => Promise.resolve()))
+  const probe = vi.fn(opts.probe ?? (() => Promise.resolve({ buildId: 'b' })))
   const deps: FlowDeps = {
     resolveTarget: () => {
       const next = resolutions.shift()
@@ -24,33 +24,23 @@ function fakeDeps(opts: FakeOptions = {}) {
       return next instanceof Error ? Promise.reject(next) : Promise.resolve(next)
     },
     ensureAuthDaemon: ensure,
-    probeIdentity: opts.probe ?? (() => Promise.resolve({ kind: 'local' })),
-    onStatus: (text) => {
-      statuses.push(text)
-    },
+    probe,
     rendererBaseUrl: opts.rendererBaseUrl,
   }
-  return { deps, statuses, ensure }
+  return { deps, probe, ensure }
 }
 
 describe('runFlow', () => {
-  it('happy path: resolve, ensure auth daemon, identify, bare origin', async () => {
-    const { deps, statuses, ensure } = fakeDeps()
+  it('happy path: resolve, ensure auth daemon, one probe, bare origin', async () => {
+    const { deps, probe, ensure } = fakeDeps()
     expect(await runFlow(deps)).toEqual({ ok: true, url: `${LOCAL.baseUrl}/` })
     expect(ensure).toHaveBeenCalledTimes(1)
     expect(ensure).toHaveBeenCalledWith(LOCAL)
-    expect(statuses).toEqual([
-      'Locating yaac server…',
-      `Connecting to ${LOCAL.baseUrl}…`,
-      `Opening ${LOCAL.baseUrl}…`,
-    ])
+    expect(probe.mock.calls).toEqual([[LOCAL.baseUrl]])
   })
 
   it('a server elsewhere takes the identical path', async () => {
-    const { deps, ensure } = fakeDeps({
-      resolve: [REMOTE],
-      probe: () => Promise.resolve({ kind: 'tailnet', login: 'a@b', name: 'A' }),
-    })
+    const { deps, ensure } = fakeDeps({ resolve: [REMOTE] })
     expect(await runFlow(deps)).toEqual({ ok: true, url: `${REMOTE.baseUrl}/` })
     expect(ensure).toHaveBeenCalledWith(REMOTE)
   })
@@ -127,51 +117,9 @@ describe('runFlow', () => {
   })
 
   it('rendererBaseUrl overrides the landing origin (Vite dev), not the target', async () => {
-    const { deps, statuses } = fakeDeps({ rendererBaseUrl: 'http://localhost:1420/' })
+    const { deps, probe } = fakeDeps({ rendererBaseUrl: 'http://localhost:1420/' })
     expect(await runFlow(deps)).toEqual({ ok: true, url: 'http://localhost:1420/' })
     // The probe still talked to the real target.
-    expect(statuses).toContain(`Connecting to ${LOCAL.baseUrl}…`)
-    expect(statuses).toContain('Opening http://localhost:1420…')
-  })
-})
-
-describe('probeIdentity', () => {
-  function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
-    return new Response(JSON.stringify(body), {
-      status,
-      headers: { 'content-type': 'application/json', ...headers },
-    })
-  }
-
-  it('asks /whoami with no credential and answers the principal', async () => {
-    const seen: Array<{ url: string; auth: string | null }> = []
-    const fetchImpl: typeof globalThis.fetch = (input, init) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-      seen.push({ url, auth: new Headers(init?.headers).get('authorization') })
-      return Promise.resolve(json({ kind: 'local' }))
-    }
-    await expect(probeIdentity({ resolveTarget: () => Promise.resolve(LOCAL), fetchImpl }))
-      .resolves.toEqual({ kind: 'local' })
-    expect(seen).toEqual([{ url: `${LOCAL.baseUrl}/api/whoami`, auth: null }])
-  })
-
-  it("throws with the server's message when it will not identify this device", async () => {
-    const fetchImpl: typeof globalThis.fetch = () => Promise.resolve(json(
-      { error: { code: 'UNAUTHENTICATED', message: 'tailscale serve sent no user identity' } }, 401,
-    ))
-    await expect(probeIdentity({ resolveTarget: () => Promise.resolve(REMOTE), fetchImpl }))
-      .rejects.toThrow('tailscale serve sent no user identity')
-  })
-
-  it('forces the build-skew warning off — the shell has no build identity', async () => {
-    // The ids differ, so the shared client would normally warn on stderr.
-    vi.stubEnv('YAAC_BUILD_ID', 'shell-build')
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const fetchImpl: typeof globalThis.fetch = () =>
-      Promise.resolve(json({ kind: 'local' }, 200, { 'x-yaac-build-id': 'server-build' }))
-    await probeIdentity({ resolveTarget: () => Promise.resolve(REMOTE), fetchImpl })
-    expect(errorSpy).not.toHaveBeenCalled()
-    errorSpy.mockRestore()
-    vi.unstubAllEnvs()
+    expect(probe).toHaveBeenCalledWith(LOCAL.baseUrl)
   })
 })

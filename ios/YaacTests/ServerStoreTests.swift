@@ -71,6 +71,7 @@ final class ServerStoreTests: XCTestCase {
     XCTAssertEqual(store.offered, "https://up.ts.net")
     await store.connect("https://up.ts.net")
     XCTAssertEqual(store.health["https://up.ts.net"], .ok(login: "ada@example.com"))
+    store.pageReady("https://up.ts.net")
     XCTAssertEqual(store.connected, "https://up.ts.net")
     XCTAssertNil(store.offered)
     XCTAssertNil(store.failure)
@@ -84,6 +85,51 @@ final class ServerStoreTests: XCTestCase {
     store.disconnect()
     store.remove("https://up.ts.net")
     XCTAssertEqual(store.saved, [])
+  }
+
+  /// The page being left stays on screen, and the selection with it, until
+  /// the next one has something to show.
+  @MainActor
+  func testSwitchWaitsForTheNextPage() async {
+    let whoami = #"{"kind":"tailnet","userId":"u1","login":"ada@example.com","name":"Ada","users":[]}"#
+    StubServers.answers = ["a.ts.net": (200, whoami), "b.ts.net": (200, whoami)]
+    let defaults = UserDefaults(suiteName: UUID().uuidString)!
+    defaults.set("https://a.ts.net", forKey: "servers.selected")
+    let store = ServerStore(defaults: defaults, session: StubServers.session)
+    await store.launch()
+    XCTAssertEqual(store.connected, "https://a.ts.net", "a launch has nothing to keep on screen")
+
+    store.showingServers = true
+    await store.connect("https://b.ts.net")
+    XCTAssertEqual(store.opening, "https://b.ts.net")
+    XCTAssertEqual(store.connecting, "https://b.ts.net")
+    XCTAssertEqual(store.connected, "https://a.ts.net")
+    XCTAssertTrue(store.showingServers)
+
+    store.loadFailed("https://b.ts.net", URLError(.cannotConnectToHost))
+    XCTAssertNil(store.opening)
+    XCTAssertFalse(store.busy)
+    XCTAssertEqual(store.selected, "https://a.ts.net")
+    XCTAssertEqual(store.connected, "https://a.ts.net")
+    XCTAssertTrue(store.failure?.contains("https://b.ts.net") ?? false)
+
+    await store.connect("https://b.ts.net")
+    store.pageReady("https://a.ts.net")
+    XCTAssertEqual(store.connected, "https://a.ts.net", "only the page being opened counts")
+    store.pageReady("https://b.ts.net")
+    XCTAssertEqual(store.connected, "https://b.ts.net")
+    XCTAssertEqual(store.selected, "https://b.ts.net")
+    XCTAssertFalse(store.busy)
+    XCTAssertFalse(store.showingServers)
+  }
+
+  @MainActor
+  func testThemeOutlivesTheApp() {
+    let defaults = UserDefaults(suiteName: UUID().uuidString)!
+    let store = ServerStore(defaults: defaults, session: StubServers.session)
+    XCTAssertNil(store.theme)
+    store.theme = .dark
+    XCTAssertEqual(ServerStore(defaults: defaults, session: StubServers.session).theme, .dark)
   }
 }
 

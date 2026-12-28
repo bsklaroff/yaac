@@ -9,7 +9,8 @@ vi.mock('#lib/useSnapshot', () => ({
   useSnapshotSelect: (select: (s: unknown) => unknown) => select(snapshot()),
 }))
 
-import { SettingsButton, SettingsDialog } from '#components/SettingsButton'
+import { SettingsButton } from '#components/SettingsButton'
+import { SettingsDialog } from '#components/SettingsDialog'
 import { useUiStore } from '#lib/store'
 import { AUTH_LIST_KEY } from '#lib/useAuthList'
 import { mockFetch, renderWithClient, serverError, testQueryClient, type FetchMock } from './harness'

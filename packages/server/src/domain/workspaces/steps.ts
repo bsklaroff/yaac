@@ -29,17 +29,9 @@ import { isWorkspaceTerminating, readWorkspaceWindows } from '#runtime/status'
 import { killStepWindowExec, stepScript, stepWindowExec } from '#runtime/terminals'
 import { serverLog } from '#lib/log'
 import { ServerError } from '@yaac/shared/errors'
+import { parseStepGraph } from '@yaac/shared/step-graph'
 import {
-  findCycle,
-  fullNeed,
-  lifeDirName,
-  parseStepGraph,
-  stepFullName,
-  stepSatisfiesNeeds,
-  stepSettled,
-  type StepGraph,
-  type StepState,
-  type WorkspaceStep,
+  findCycle, fullNeed, lifeDirName, stepFullName, stepSatisfiesNeeds, stepSettled, type StepGraph, type StepState, type WorkspaceStep,
 } from '@yaac/shared/steps'
 import { inFlightWorkspaceIds } from './provisioning'
 import { openTerminalLogs } from './life'

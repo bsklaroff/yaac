@@ -29,7 +29,8 @@ import { handleFixture, installFakeWorkspaceDriver } from '#test/support/fake-dr
 import { DEMO_PROJECT_ID, seedProject } from '@yaac/test-utils/project-fixture'
 import { KEEPER_WINDOW, WorkspaceExecError, type RuntimeHandle, type RuntimeSnapshot, type WorkspaceWindow } from '#drivers/contract'
 import { terminalLogDir } from '@yaac/shared/project-paths'
-import { lifeDirName, parseStepGraph } from '@yaac/shared/steps'
+import { parseStepGraph } from '@yaac/shared/step-graph'
+import { lifeDirName } from '@yaac/shared/steps'
 import { workspaceDelegate } from '#test/support/delegate'
 
 const local = { kind: 'local', userId: BUILT_IN_USER_ID } as const

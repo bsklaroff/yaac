@@ -149,12 +149,10 @@ export function ownedGroupIds(
 }
 
 /** The list header's title: the project's name, which opens its settings
- *  on the General page, or the app name with no project. Before the first
- *  snapshot frame lists the selected project, it shows nothing rather than
- *  the project's raw id. */
-export function ListTitle({ scope }: { scope: ProjectScope }): JSX.Element | null {
+ *  on the General page, or the app name with no project. */
+export function ListTitle({ scope }: { scope: ProjectScope }): JSX.Element {
   const { project } = scope
-  if (!project) return scope.projectId ? null : <span className="font-semibold tracking-tight">yaac</span>
+  if (!project) return <span className="font-semibold tracking-tight">yaac</span>
   const openProjectSettings = (): void => {
     const { openSettings, setSettingsProjectId } = useUiStore.getState()
     openSettings('project-general')

@@ -10,6 +10,13 @@ contextBridge.exposeInMainWorld('yaacWindow', {
   app: { kind: 'desktop', version: env.version, gitCommit: env.gitCommit },
   // Open a URL in the system browser (the preview's "open external" action).
   openExternal: (url: string) => ipcRenderer.send('window:open-external', url),
+  // The page has something to show, so whatever covers it can go
+  // (docs/first-load.md "In a native shell").
+  ready: () => ipcRenderer.send('window:ready'),
+  // The app's theme, which the page draws in from its first paint, and a
+  // choice of another. Undefined until one has been made.
+  theme: ipcRenderer.sendSync('window:theme') as string | undefined,
+  setTheme: (theme: string) => ipcRenderer.send('window:set-theme', theme),
   // Show the shell's Servers page (the SPA's Servers button and server badge).
   showServers: () => ipcRenderer.send('window:show-servers'),
   // Hide the macOS traffic lights while a dialog covers them.
@@ -56,6 +63,8 @@ contextBridge.exposeInMainWorld('yaacWindow', {
 contextBridge.exposeInMainWorld('yaacServer', {
   switchTo: (selection: unknown) => ipcRenderer.invoke('server:switch', selection),
   addRemote: (url: string) => ipcRenderer.invoke('server:add-remote', url),
+  // Abandon the connect under way, whichever of those made it.
+  cancelConnect: () => ipcRenderer.invoke('server:cancel-connect'),
   remove: (selection: unknown) => ipcRenderer.invoke('server:remove', selection),
   // Deselect the selected server (`yaac remote disconnect`).
   disconnect: () => ipcRenderer.invoke('server:disconnect'),

@@ -38,21 +38,14 @@ const chord = { code: 'KeyG', alt: true, ctrl: false, meta: false, shift: false 
  * (the only other writer) last.
  */
 describe('shortcuts route', () => {
-  it('GET /shortcuts/get returns no overrides initially', async () => {
+  it('POST /shortcuts/set persists a rebind that GET /whoami then answers with', async () => {
     const client = makeTestApiClient(buildApp({ buildId: 'test' }))
-    const res = await client.shortcuts.get.$get()
-    expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ overrides: {} })
-  })
-
-  it('POST /shortcuts/set persists a rebind that GET then reflects', async () => {
-    const client = makeTestApiClient(buildApp({ buildId: 'test' }))
+    expect(await (await client.whoami.$get()).json()).toMatchObject({ shortcuts: {} })
     const set = await client.shortcuts.set.$post({ json: { id: 'new-session', chord } })
     expect(set.status).toBe(200)
     expect(await set.json()).toEqual({ ok: true })
 
-    const get = await client.shortcuts.get.$get()
-    expect(await get.json()).toEqual({ overrides: { 'new-session': chord } })
+    expect(await (await client.whoami.$get()).json()).toMatchObject({ shortcuts: { 'new-session': chord } })
   })
 
   it('POST /shortcuts/set rejects a malformed chord', async () => {
@@ -69,8 +62,7 @@ describe('shortcuts route', () => {
     await client.shortcuts.set.$post({ json: { id: 'new-session', chord } })
     const reset = await client.shortcuts.reset.$post()
     expect(reset.status).toBe(200)
-    const get = await client.shortcuts.get.$get()
-    expect(await get.json()).toEqual({ overrides: {} })
+    expect((await (await client.whoami.$get()).json()).shortcuts).toEqual({})
   })
 })
 

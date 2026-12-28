@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { z } from 'zod'
 import { projectRef, zv } from '#routes/validator'
-import { deployTimeoutMinutesSchema, repoStartSchema } from '@yaac/shared/types'
+import { deployTimeoutMinutesSchema, repoStartSchema } from '@yaac/shared/schemas'
 import {
   createSite,
   deleteSite,

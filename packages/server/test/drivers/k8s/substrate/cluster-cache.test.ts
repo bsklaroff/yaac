@@ -202,7 +202,7 @@ describe('ClusterCache', () => {
       status: {},
     }))
     const { cache, informers } = makeCache()
-    cache.start()
+    void cache.start()
     await flush()
 
     const pods = informers.get(`/api/v1/namespaces/${ns}/pods`)
@@ -234,7 +234,7 @@ describe('ClusterCache', () => {
 
   it('watches the proxy’s two outputs and maps them into records and rotations', async () => {
     const { cache, informers, deltas } = makeCache()
-    cache.start()
+    void cache.start()
     await flush()
     const state = informers.get(`/api/v1/namespaces/${ns}/configmaps`)
     const refreshed = informers.get(`/api/v1/namespaces/${ns}/secrets`)
@@ -281,7 +281,7 @@ describe('ClusterCache', () => {
 
   it('watches this install\'s netd pods, answering each node\'s address only while healthy', async () => {
     const { cache, informers, deltas } = makeCache()
-    cache.start()
+    void cache.start()
     await flush()
     const netd = informers.get('netd')
     expect(netd?.selector).toBe('app=yaac-netd')
@@ -316,7 +316,7 @@ describe('ClusterCache', () => {
 
   it('skips Job objects it cannot map', async () => {
     const { cache, informers, deltas } = makeCache()
-    cache.start()
+    void cache.start()
     await flush()
     const jobs = informers.get(`/apis/batch/v1/namespaces/${ns}/jobs`)!.informer
     // A Job without workspace labels, or with no shape at all, is ignored.
@@ -329,7 +329,7 @@ describe('ClusterCache', () => {
 
   it('maps session-pod deltas into the cache, emits the source, and skips unmappable rows', async () => {
     const { cache, informers, deltas } = makeCache()
-    cache.start()
+    void cache.start()
     await flush()
     const pods = informers.get(`/api/v1/namespaces/${ns}/pods`)!.informer
     pods.emit('add', rawPod('p1', 'alpha'))
@@ -353,7 +353,7 @@ describe('ClusterCache', () => {
 
   it('healthy() tracks the underlying informer state', async () => {
     const { cache, informers } = makeCache()
-    cache.start()
+    void cache.start()
     await flush() // seeds both from their (empty) lists
     expect(cache.healthy('workspace-pods')).toBe(false)
     informers.get(`/api/v1/namespaces/${ns}/pods`)!.informer.emit('connect')
@@ -370,7 +370,7 @@ describe('ClusterCache', () => {
     cache.onDelta(() => { throw new Error('boom') })
     const seen: DeltaSource[] = []
     cache.onDelta((s) => seen.push(s))
-    cache.start()
+    void cache.start()
     await flush()
     informers.get(`/api/v1/namespaces/${ns}/pods`)!.informer.emit('add', rawPod('p1'))
     expect(seen).toContain('workspace-pods')
@@ -381,7 +381,7 @@ describe('ClusterCache', () => {
   it('restarts a failed informer with doubling backoff, resetting after a long-lived watch', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'Date'] })
     const { cache, informers } = makeCache()
-    cache.start()
+    void cache.start()
     await flush()
     const pods = informers.get(`/api/v1/namespaces/${ns}/pods`)!.informer
     expect(pods.startCalls).toBe(1)
@@ -420,7 +420,7 @@ describe('ClusterCache', () => {
       relistIntervalMs: 3_600_000,
       log: () => {},
     })
-    cache.start()
+    void cache.start()
     await flush()
     const pods = informers.get(`/api/v1/namespaces/${ns}/pods`)!
     pods.startImpl = () => Promise.resolve()
@@ -429,11 +429,32 @@ describe('ClusterCache', () => {
     cache.stop()
   })
 
+  it('start() resolves once every first list has succeeded, asking a failed one again with the watch', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'Date'] })
+    listNamespacedPodMock.mockImplementation(() => Promise.reject(new Error('apiserver down')))
+    const { cache, informers } = makeCache()
+    let started = false
+    void cache.start().then(() => { started = true })
+    await flush()
+    expect(started).toBe(false)
+
+    listNamespacedPodMock.mockImplementation(() => listOf(rawPod('p1')))
+    // Both caches of pods.
+    for (const key of [`/api/v1/namespaces/${ns}/pods`, 'netd']) {
+      expect(started).toBe(false)
+      informers.get(key)!.informer.emit('error', new Error('apiserver down'))
+      await vi.advanceTimersByTimeAsync(1_000)
+    }
+    expect(started).toBe(true)
+    expect(cache.workspacePods().map((p) => p.podName)).toEqual(['p1'])
+    cache.stop()
+  })
+
   it('relists on the interval, repairing ghost rows, and keeps the cache when a relist fails', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'Date'] })
     listNamespacedPodMock.mockImplementation(() => listOf(rawPod('p1')))
     const { cache, deltas, log } = makeCache({ relistIntervalMs: 60_000 })
-    cache.start()
+    void cache.start()
     await flush()
     expect(cache.workspacePods().map((p) => p.podName)).toEqual(['p1'])
 
@@ -454,7 +475,7 @@ describe('ClusterCache', () => {
   it('stop() halts every informer, its restarts and its relists', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'Date'] })
     const { cache, informers } = makeCache({ relistIntervalMs: 60_000 })
-    cache.start()
+    void cache.start()
     await flush()
     const pods = informers.get(`/api/v1/namespaces/${ns}/pods`)!.informer
     pods.emit('error', new Error('watch died'))

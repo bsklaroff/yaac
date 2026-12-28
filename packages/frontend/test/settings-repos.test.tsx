@@ -15,6 +15,7 @@ import {
 
 const WHOAMI: Whoami = {
   kind: 'tailnet', userId: TEST_USER_ID, login: 'me@x.com', name: 'Me',
+  shortcuts: {},
   users: [
     { id: TEST_USER_ID, login: 'me@x.com', name: 'Me', role: 'admin' },
     { id: 'u-ada', login: 'ada@x.com', name: 'Ada', role: 'member' },

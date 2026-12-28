@@ -5,12 +5,8 @@ import { getDb } from './client'
 import { toolCredentials } from './schema'
 import { secretConfig } from './secret-key'
 import { serverLog } from '#lib/log'
+import { claudeCredentialsFileSchema, codexCredentialsFileSchema, ompCredentialsFileSchema, opencodeCredentialsFileSchema, piCredentialsFileSchema } from '@yaac/shared/schemas'
 import {
-  claudeCredentialsFileSchema,
-  codexCredentialsFileSchema,
-  ompCredentialsFileSchema,
-  opencodeCredentialsFileSchema,
-  piCredentialsFileSchema,
   type AgentTool,
   type ToolCredentialBundle,
 } from '@yaac/shared/types'

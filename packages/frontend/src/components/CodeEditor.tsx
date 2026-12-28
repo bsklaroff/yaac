@@ -4,7 +4,8 @@ import CodeMirror, { EditorView, ExternalChange, type ReactCodeMirrorRef } from 
 import { syntaxHighlighting } from '@codemirror/language'
 import type { Extension } from '@codemirror/state'
 import { classHighlighter } from '@lezer/highlight'
-import { editorLanguage, type HighlightLanguage } from '#lib/highlight'
+import type { HighlightLanguage } from '#lib/highlight'
+import { editorLanguage } from '#lib/highlighter'
 import { findPanel } from '#components/FindPanel'
 
 /**

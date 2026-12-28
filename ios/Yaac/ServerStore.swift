@@ -11,12 +11,17 @@ enum Health: Equatable {
   case refused(String)
 }
 
+/// The webapp's theme choice (`ThemePref` in packages/frontend/src/lib/theme.ts).
+enum Theme: String {
+  case system, light, dark
+}
+
 /**
  * The saved servers and which one is selected: the rules of the CLI's
  * `~/.yaac-client/server.json` (docs/server-selection.md), kept in
- * UserDefaults. A server is selected only after it answers `/api/whoami` for
- * this phone, so the selection is never one that will not, and every
- * selection moves its origin to the front of the list.
+ * UserDefaults, with the app's theme. A server is selected only after it
+ * answers `/api/whoami` for this phone, so the selection is never one that
+ * will not, and every selection moves its origin to the front of the list.
  */
 @MainActor @Observable
 final class ServerStore {
@@ -25,6 +30,19 @@ final class ServerStore {
   private(set) var selected: String?
   /// The origin the web view shows; nil shows the list full screen.
   private(set) var connected: String?
+  /// The origin being switched to, whose page loads out of sight until it
+  /// has something to show. The list, and the page under it, stay until then.
+  private(set) var opening: String? {
+    didSet { fallback?.cancel() }
+  }
+  /// Shows the page being opened once it has had `readyFallback`. Cancelled
+  /// whenever `opening` is set, so it never speaks for a later attempt.
+  @ObservationIgnored private var fallback: Task<Void, Never>?
+  /// The app's theme: chosen on any server's page, and handed to every one,
+  /// so switching servers keeps it. Nil until the first page says.
+  var theme: Theme? {
+    didSet { defaults.set(theme?.rawValue, forKey: Self.themeKey) }
+  }
   /// Why the list is showing instead of a server.
   var failure: String?
   var health: [String: Health] = [:]
@@ -36,20 +54,26 @@ final class ServerStore {
   var preview: Preview?
   /// The launch probe has not answered yet.
   private(set) var launching = true
-  /// A connect is in flight.
-  private(set) var busy = false
+  /// The origin a connect is in flight to, from its probe until its page shows.
+  private(set) var connecting: String?
+  var busy: Bool { connecting != nil }
 
   private let defaults: UserDefaults
   private let session: URLSession
 
   private static let savedKey = "servers.saved"
   private static let selectedKey = "servers.selected"
+  private static let themeKey = "theme"
+  /// How long a page may take to say it has something to show before it is
+  /// shown anyway, in case it never does.
+  private static let readyFallback = Duration.seconds(10)
 
   init(defaults: UserDefaults = .standard, session: URLSession = ServerStore.probeSession) {
     self.defaults = defaults
     self.session = session
     saved = defaults.stringArray(forKey: Self.savedKey) ?? []
     selected = defaults.string(forKey: Self.selectedKey)
+    theme = defaults.string(forKey: Self.themeKey).flatMap(Theme.init(rawValue:))
   }
 
   /// No cookies or cache, and the desktop's 5-second probe timeout.
@@ -72,24 +96,43 @@ final class ServerStore {
   }
 
   /**
-   * Probe `origin` and, when it identifies this phone, save it, select it and
-   * show it. Connect on the selected origin is a real retry, which is how the
-   * list reaches a server that has come back. An origin that fails is not
-   * saved; the failure shows above the list.
+   * Probe `origin` and, when it identifies this phone, open its page, which
+   * is shown once it is ready (`pageReady`). Connect on the selected origin
+   * is a real retry, which is how the list reaches a server that has come
+   * back. An origin that fails is not saved; the failure shows above the list.
    */
   func connect(_ origin: String) async {
-    busy = true
-    defer { busy = false }
+    connecting = origin
     let found = await probe(origin)
     health[origin] = found
     guard case .ok = found else {
+      connecting = nil
       failure = Self.describe(found, origin)
       return
     }
+    failure = nil
+    // At launch there is nothing worth keeping on screen meanwhile, and the
+    // page it already shows needs no loading.
+    if launching || origin == connected { return show(origin) }
+    opening = origin
+    fallback = Task {
+      guard (try? await Task.sleep(for: Self.readyFallback)) != nil else { return }
+      pageReady(origin)
+    }
+  }
+
+  /// `origin`'s page has something to show.
+  func pageReady(_ origin: String) {
+    if opening == origin { show(origin) }
+  }
+
+  /// Save `origin`, select it and put its page on screen.
+  private func show(_ origin: String) {
     saved = [origin] + saved.filter { $0 != origin }
     selected = origin
     persist()
-    failure = nil
+    opening = nil
+    connecting = nil
     connected = origin
     showingServers = false
     preview = nil
@@ -115,12 +158,19 @@ final class ServerStore {
     persist()
   }
 
-  /// The web view could not load the connected server.
+  /// A web view could not load its server. One being switched to leaves the
+  /// list, and the page under it, as they were.
   func loadFailed(_ origin: String, _ error: Error) {
-    guard connected == origin else { return }
-    connected = nil
-    showingServers = false
-    preview = nil
+    if opening == origin {
+      opening = nil
+      connecting = nil
+    } else if connected == origin {
+      connected = nil
+      showingServers = false
+      preview = nil
+    } else {
+      return
+    }
     failure = "Could not connect to \(origin): \(Self.describe(error))"
   }
 

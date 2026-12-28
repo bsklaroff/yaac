@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type JSX, type ReactNode } from 'react'
 import clsx from 'clsx'
 import { useFindChord } from '#components/ConversationFind'
-import { PaneFindBar, useFindQuery } from '#components/FindPanel'
+import { PaneFindBar, useFindQuery } from '#components/PaneFindBar'
 import { previewPartition } from '@yaac/shared/workspace-hosts'
 import { windowApi } from '#lib/platform'
 import { normalizePreviewNav, shareablePreviewUrl } from '#lib/preview'

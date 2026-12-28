@@ -1471,14 +1471,10 @@ describe('SidebarTabs', () => {
 })
 
 describe('ListTitle', () => {
-  it('shows nothing for a project the snapshot does not list yet, then its name, which opens its settings', () => {
+  it('is the project\'s name, which opens its settings', () => {
     useUiStore.setState({ settingsOpen: false, settingsSection: 'shortcuts', settingsProjectId: null })
     const project = { id: 'proj', name: 'widgets', repos: [] as ProjectRepo[] } as ProjectSummary
-    const scope = { projectId: 'proj', project: undefined } as ProjectScope
-    const { container, unmount } = renderWithClient(<ListTitle scope={scope} />)
-    expect(container.textContent).toBe('')
-    unmount()
-    renderWithClient(<ListTitle scope={{ ...scope, project }} />)
+    renderWithClient(<ListTitle scope={{ projectId: 'proj', project } as ProjectScope} />)
     fireEvent.click(screen.getByRole('button', { name: 'widgets' }))
     expect(useUiStore.getState()).toMatchObject({ settingsOpen: true, settingsSection: 'project-general', settingsProjectId: 'proj' })
   })

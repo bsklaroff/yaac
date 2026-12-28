@@ -11,8 +11,8 @@ import { workspaceDriver } from '#drivers/driver'
 import { ServerError } from '@yaac/shared/errors'
 import { env } from '@yaac/shared/env'
 import { API_KEY_TOOLS, ENDPOINT_EFFORTS, type ApiKeyTool, type EndpointEffort, type EndpointModel } from '@yaac/shared/tool-providers'
+import { endpointModelSchema } from '@yaac/shared/schemas'
 import {
-  endpointModelSchema,
   type CustomEndpointCreate,
   type CustomEndpointPatch,
   type EndpointDiscoverRequest,

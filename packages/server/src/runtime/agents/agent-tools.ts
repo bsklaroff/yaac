@@ -6,7 +6,8 @@
  * callers.
  */
 import path from 'node:path'
-import { AGENT_TOOLS, MAX_MODEL_LENGTH, PERMISSION_MODES, conversationIdSchema } from '@yaac/shared/types'
+import { conversationIdSchema } from '@yaac/shared/schemas'
+import { AGENT_TOOLS, MAX_MODEL_LENGTH, PERMISSION_MODES } from '@yaac/shared/types'
 import type { AgentMode, AgentStatus, AgentTool, PermissionMode } from '@yaac/shared/types'
 import { acpPermissionModeFor } from './acp-client'
 import { acpAdapterFor } from './acp-adapters'

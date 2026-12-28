@@ -80,7 +80,6 @@ try {
 
   check('GET /whoami → 2xx', ok2xx(hit('GET', /^\/api\/whoami$/)))
   check('GET /auth/list → 2xx', ok2xx(hit('GET', /^\/api\/auth\/list$/)))
-  check('GET /shortcuts/get → 2xx', ok2xx(hit('GET', /^\/api\/shortcuts\/get$/)))
   check('POST /workspace/create → 2xx', ok2xx(hit('POST', /^\/api\/workspace\/create$/)))
   check('POST /workspace/:id/title → 2xx', ok2xx(hit('POST', /^\/api\/workspace\/[^/]+\/title$/)))
   check('POST /workspace/stop → 2xx', ok2xx(hit('POST', /^\/api\/workspace\/stop$/)))

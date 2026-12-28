@@ -31,7 +31,8 @@ import {
 import { resolveStart, storedSelection, withBaseSelection, type StartRequest, type WorkspaceStart } from './checkouts'
 import { delegateSession } from './calling-session'
 import { ServerError } from '@yaac/shared/errors'
-import { FULL_COMMIT_PATTERN, graphHasTask, parseStepGraph, type StepGraph } from '@yaac/shared/steps'
+import { parseStepGraph } from '@yaac/shared/step-graph'
+import { FULL_COMMIT_PATTERN, graphHasTask, type StepGraph } from '@yaac/shared/steps'
 import {
   type AgentMode,
   type AgentOptions,

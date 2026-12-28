@@ -7,7 +7,8 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { z } from 'zod'
 import { projectConfigDir } from '@yaac/shared/project-paths'
-import { parseStepGraph, type StepGraph } from '@yaac/shared/steps'
+import { parseStepGraph } from '@yaac/shared/step-graph'
+import type { StepGraph } from '@yaac/shared/steps'
 import type { ProjectConfig } from '@yaac/shared/types'
 import {
   backfillWorkspaceScratchDirs, insertNamedWorkflow, listNamedWorkflows, listProjectRows, setProjectConfig, setProjectScratchDirs,

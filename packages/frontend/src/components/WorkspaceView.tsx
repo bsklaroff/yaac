@@ -3,12 +3,11 @@ import clsx from 'clsx'
 import { isSessionUnread, layoutOf, useUiStore } from '#lib/store'
 import { WorkspaceTerminal } from '#components/WorkspaceTerminal'
 import { ErrorBoundary } from '#components/ErrorBoundary'
+import { LoadFailed } from '#components/LoadFailed'
 import { WorkspacePreview } from '#components/WorkspacePreview'
 import { useHostsPort } from '#lib/useHostsPort'
 import { workspaceHostUrl } from '@yaac/shared/workspace-hosts'
 import { WorkspaceCommits } from '#components/WorkspaceCommits'
-import { WorkspaceFiles } from '#components/WorkspaceFiles'
-import { WorkspaceFile } from '#components/WorkspaceFile'
 import { isPreviewTarget, portLabel, previewLabel, previewTarget, previewTargetPort } from '#lib/preview'
 import {
   discardFileSavers, fileKey, fileTabLabels, fileTargetPath, flushFileSavers, isChangesTarget, isFileTarget, changesRange,
@@ -51,7 +50,7 @@ import { api } from '#lib/api'
 import { closeSession } from '#lib/createWorkspace'
 import { useWhoami } from '#lib/viewer'
 import { usePressDrag } from '#lib/usePressDrag'
-import { useKeptPanes } from '#lib/useKeptPanes'
+import { useEagerCount, useKeptPanes } from '#lib/useKeptPanes'
 import { usePaneShortcuts } from '#lib/usePaneShortcuts'
 import {
   computeColumns,
@@ -73,6 +72,10 @@ import type {
   WorkspaceListEntry,
 } from '@yaac/shared/types'
 import { cn, YButton, YConfirm, YMenu, YMenuItem, YMenuPopup, YStatus } from '#ui'
+import { later } from '#lib/later'
+
+const WorkspaceFile = later(() => import('#components/WorkspaceFile').then((m) => m.WorkspaceFile), LoadFailed)
+const WorkspaceFiles = later(() => import('#components/WorkspaceFiles').then((m) => m.WorkspaceFiles), LoadFailed)
 
 /* Panes sit flush: columns touch, cut apart by a 1px line on each
  * column's left edge, and a pane's body fills its frame. */
@@ -308,7 +311,8 @@ export function WorkspaceView({
   // Eager attach: after a page load, each live workspace's default pane
   // (`defaultPaneTarget`) is kept mounted hidden. Only the default pane,
   // since it exists for every workspace and persisted window ids may be
-  // stale. Limited by EAGER_ATTACH_MAX.
+  // stale.
+  const eagerCount = useEagerCount(isMobile ? MOBILE_EAGER_ATTACH_MAX : EAGER_ATTACH_MAX)
   const { mounted, forget, lastRects } = useKeptPanes({
     sid,
     layout,
@@ -316,7 +320,7 @@ export function WorkspaceView({
     workspaces,
     eagerKeys: workspaces
       .filter((s) => !s.stopping && defaultPaneTarget(s) !== undefined)
-      .slice(0, isMobile ? MOBILE_EAGER_ATTACH_MAX : EAGER_ATTACH_MAX)
+      .slice(0, eagerCount)
       .map((s) => `${s.workspaceId}|${defaultPaneTarget(s) ?? ''}`),
     // The tabs-mode rect, which is the size a pane is first shown at.
     eagerRect: wsSize.w > 0 && wsSize.h > 0
@@ -964,12 +968,14 @@ export function WorkspaceView({
                 )
               ) : file ? (
                 <div className="h-full w-full overflow-hidden">
-                  <WorkspaceFile
-                    workspaceId={id}
-                    path={fileTargetPath(target)}
-                    visible={onScreen}
-                    onClose={() => dropPane(id, target)}
-                  />
+                  <ErrorBoundary>
+                    <WorkspaceFile
+                      workspaceId={id}
+                      path={fileTargetPath(target)}
+                      visible={onScreen}
+                      onClose={() => dropPane(id, target)}
+                    />
+                  </ErrorBoundary>
                 </div>
               ) : commits ? (
                 <div className="h-full w-full overflow-hidden">
@@ -977,11 +983,13 @@ export function WorkspaceView({
                 </div>
               ) : explorer ? (
                 <div className="h-full w-full overflow-hidden">
-                  <WorkspaceFiles
-                    workspaceId={id}
-                    changedOnly={isChangesTarget(target)}
-                    range={changesRange(target)}
-                  />
+                  <ErrorBoundary>
+                    <WorkspaceFiles
+                      workspaceId={id}
+                      changedOnly={isChangesTarget(target)}
+                      range={changesRange(target)}
+                    />
+                  </ErrorBoundary>
                 </div>
               ) : (
                 <div className="relative h-full w-full overflow-hidden bg-sunken px-2.5 py-1.5">

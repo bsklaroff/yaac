@@ -9,10 +9,13 @@ import { PathLabel } from '#components/PathLabel'
 import { formatModel } from '#lib/agentLabel'
 import { useImageSrc } from '#lib/attachments'
 import { codeLines, unfence } from '#lib/code'
-import { diffTextPair, type DiffLine } from '#lib/diff'
+import type * as CodeTools from '#lib/codeTools'
+import type { DiffLine } from '#lib/diff'
 import { fileLinksIn, resolveFilePath, type CheckoutFiles, type FileRef } from '#lib/files'
 import { languageForFence, languageForPath } from '#lib/highlight'
 import { fullTime, messageTime, useTimeZone } from '#lib/time'
+import { useLater } from '#lib/later'
+import { codeTools } from '#lib/useCodeTools'
 import {
   ChevronIcon, CompactionIcon, DeleteIcon, DoneIcon, ExecuteIcon, FailedIcon, FileTextIcon, ForkIcon, InProgressIcon, LoadingIcon,
   InterruptedIcon, MonitorIcon, MoreIcon, MoveIcon, PendingIcon, PlanIcon, PreviewIcon, RenameIcon, SearchIcon, SubagentIcon,
@@ -512,10 +515,19 @@ interface EditGroup {
   hunks: DiffLine[][]
 }
 
-function groupDiffs(diffs: AcpDiff[]): EditGroup[] {
+/** An edit as its whole old text and its whole new one. */
+function undiffed({ oldText = '', newText }: AcpDiff): DiffLine[] {
+  const lines = (kind: 'del' | 'add', text: string): DiffLine[] =>
+    (text === '' ? [] : text.replace(/\n$/, '').split('\n')).map((line) => ({ kind, text: line, oldNo: null, newNo: null }))
+  return [...lines('del', oldText), ...lines('add', newText)]
+}
+
+/** While the diff code (`codeTools`) loads, each hunk has no lines. If it
+ *  cannot be loaded, each shows its two texts whole. */
+function groupDiffs(diffs: AcpDiff[], { module: tools, failed }: ReturnType<typeof useLater<typeof CodeTools>>): EditGroup[] {
   const groups: EditGroup[] = []
   for (const d of diffs) {
-    const lines = diffTextPair(d.oldText, d.newText)
+    const lines = tools?.diffTextPair(d.oldText, d.newText) ?? (failed ? undiffed(d) : [])
     const last = groups[groups.length - 1]
     if (last !== undefined && last.path === d.path) last.hunks.push(lines)
     else groups.push({ path: d.path, hunks: [lines] })
@@ -728,7 +740,8 @@ export function ToolRow({
     () => (call.content ?? []).filter((c): c is AcpDiff => c.type === 'diff'),
     [call.content],
   )
-  const edits = useMemo(() => groupDiffs(diffs), [diffs])
+  const { module: tools, failed } = useLater(codeTools)
+  const edits = useMemo(() => groupDiffs(diffs, { module: tools, failed }), [diffs, tools, failed])
   const images = useMemo(
     () => (call.content ?? []).filter((c): c is MessageImage => c.type === 'image'),
     [call.content],
@@ -758,12 +771,13 @@ export function ToolRow({
   const [expanded, setExpanded] = useOpen(reveal, defaultOpen || edits.length > 0)
   const open = expanded && hasContent
   const stats = useMemo(() => {
-    const lines = edits.flatMap((g) => g.hunks.flat())
+    // Whole texts are not a count of what changed.
+    const lines = tools ? edits.flatMap((g) => g.hunks.flat()) : []
     return {
       additions: lines.filter((l) => l.kind === 'add').length,
       deletions: lines.filter((l) => l.kind === 'del').length,
     }
-  }, [edits])
+  }, [edits, tools])
   return (
     <div>
       <DisclosureRow

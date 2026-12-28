@@ -66,4 +66,33 @@ describe('reconnectingSocket', () => {
     window.dispatchEvent(new Event('online'))
     expect(FakeSocket.instances).toHaveLength(before + 1)
   })
+
+  it('takes over a socket opened before it, with the frames it has had', () => {
+    const early = new FakeSocket('/api/x')
+    early.open()
+    const seen: string[] = []
+    const sock = reconnectingSocket(() => '/api/x', {
+      open: () => seen.push('open'),
+      message: (d) => seen.push(d as string) > 0,
+    }, { socket: early as unknown as WebSocket, frames: ['first', 'second'] })
+    early.deliver('third')
+    expect(seen).toEqual(['open', 'first', 'second', 'third'])
+    expect(FakeSocket.instances).toEqual([early])
+    // A drop reconnects as any other's does.
+    early.close()
+    retryDelay()
+    expect(FakeSocket.instances).toHaveLength(2)
+    sock.close()
+  })
+
+  it('opens its own socket when the one before it has already closed', () => {
+    const early = new FakeSocket('/api/x')
+    early.close()
+    const seen: unknown[] = []
+    const sock = reconnectingSocket(() => '/api/x', { message: (d) => seen.push(d) > 0 },
+      { socket: early as unknown as WebSocket, frames: ['stale'] })
+    expect(FakeSocket.instances).toHaveLength(2)
+    expect(seen).toEqual([])
+    sock.close()
+  })
 })

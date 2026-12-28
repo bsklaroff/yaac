@@ -1,18 +1,16 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { describe, it, expect } from 'vitest'
+import { customEndpointCreateSchema, queuedWorkspaceSettingsSchema, routineSettingsSchema } from '#schemas'
 import {
   ACP_ADAPTERS,
   AGENT_CLIS,
   AGENT_TOOLS,
-  customEndpointCreateSchema,
   defaultPermissionMode,
   normalizeTool,
   PERMISSION_MODES,
-  queuedWorkspaceSettingsSchema,
   REPO_DIR_RE,
   resolveToolCreateDefaults,
-  routineSettingsSchema,
   SUPPORTED_PERMISSION_MODES,
   toolSupportsPermissionMode,
   type PermissionMode,

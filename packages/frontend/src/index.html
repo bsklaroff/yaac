@@ -25,22 +25,50 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="yaac" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <!-- Set the theme before first paint so a forced light/dark choice never
-         flashes the other palette. Mirrors the themePref entry in lib/store.ts;
-         'system' (the default) then follows the prefers-color-scheme media
-         query in index.css. -->
+    <!-- The faces the first text is drawn in, so it does not reflow. -->
+    <link rel="preload" as="font" type="font/woff2" crossorigin href="../node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2" />
+    <link rel="preload" as="font" type="font/woff2" crossorigin href="../node_modules/@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2" />
+    <!-- The page's start (docs/first-load.md), in what order it can go:
+         - The theme, before first paint, so a forced light/dark choice never
+           flashes the other palette: the native shell's, else the themePref
+           entry of lib/store.ts. 'system' follows prefers-color-scheme.
+         - The first two requests, while the bundle downloads. lib/early.ts
+           hands their answers to the app. -->
     <script>
-      try {
-        var t = localStorage.getItem('yaac.theme.v1')
-        document.documentElement.dataset.theme = t === 'light' || t === 'dark' ? t : 'system'
-      } catch (e) {
-        document.documentElement.dataset.theme = 'system'
+      window.yaacMarks = { script: Math.round(performance.now()) }
+      var stored = function (key) { try { return localStorage.getItem(key) } catch (e) { return null } }
+      var theme = (window.yaacWindow && window.yaacWindow.theme) || stored('yaac.theme.v1')
+      document.documentElement.dataset.theme = theme === 'light' || theme === 'dark' ? theme : 'system'
+      if (!new URLSearchParams(location.search).has('catalog')) {
+        var events = { socket: new WebSocket(location.origin.replace(/^http/, 'ws') + '/api/events'), frames: [] }
+        events.socket.onmessage = function (e) { events.frames.push(e.data) }
+        var whoami = fetch('/api/whoami', { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(10000) })
+        whoami.catch(function () {})
+        window.yaacEarly = { whoami: whoami, events: events }
       }
     </script>
   </head>
 
   <body>
     <div id="root"></div>
+    <!-- What shows until the app has a true first view (lib/boot.ts): the
+         shell's columns, empty, as wide as they were left. On a phone it is
+         one blank screen. Its words wait a second, so a quick load never
+         shows them. -->
+    <div id="boot" class="fixed inset-0 z-50 bg-shell">
+      <div class="absolute inset-y-0 left-0 w-[45px] border-r border-line max-md:hidden"></div>
+      <div class="absolute inset-y-0 left-(--boot-pane-left) right-0 flex items-center justify-center border-l border-line bg-surface max-md:left-0 max-md:border-0 max-md:bg-shell">
+        <p id="boot-caption" role="status" class="boot-caption px-8 text-center text-base text-subtle"></p>
+      </div>
+      <div class="titlebar-drag absolute inset-x-0 top-0 h-bar border-b border-line max-md:hidden"></div>
+    </div>
+    <script>
+      if (new URLSearchParams(location.search).has('catalog')) document.getElementById('boot').remove()
+      else {
+        document.getElementById('boot').style.setProperty('--boot-pane-left', 45 + (Number(stored('yaac.sidebarwidth.v1')) || 256) + 'px')
+        document.getElementById('boot-caption').textContent = 'Connecting to ' + location.host + '…'
+      }
+    </script>
     <script type="module" src="/main.tsx"></script>
   </body>
 </html>

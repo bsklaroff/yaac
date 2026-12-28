@@ -35,8 +35,14 @@ struct ServersView: View {
             .autocorrectionDisabled()
             .submitLabel(.go)
             .onSubmit(add)
-          Button("Add server", action: add)
-            .disabled(ServerStore.origin(from: address) == nil)
+          HStack {
+            Button("Add server", action: add)
+              .disabled(ServerStore.origin(from: address) == nil)
+            if let connecting = store.connecting, !store.saved.contains(connecting) {
+              Spacer()
+              ProgressView()
+            }
+          }
           Button {
             scanning = true
           } label: {
@@ -91,7 +97,7 @@ struct ServersView: View {
     Task { await store.connect(origin) }
   }
 
-  /// Tap connects. The selected server can be disconnected but not removed,
+  /// Tap connects, and the row says so until the page shows. The selected server can be disconnected but not removed,
   /// as on the desktop; any other can be removed.
   private func row(_ origin: String) -> some View {
     Button {
@@ -103,7 +109,9 @@ struct ServersView: View {
           Text(status(origin)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
         }
         Spacer()
-        if origin == store.connected {
+        if origin == store.connecting {
+          ProgressView()
+        } else if origin == store.connected {
           Image(systemName: "checkmark").foregroundStyle(.green)
         }
       }
@@ -118,6 +126,7 @@ struct ServersView: View {
   }
 
   private func status(_ origin: String) -> String {
+    if origin == store.connecting { return "Connecting…" }
     switch store.health[origin] {
     case nil: return "Checking…"
     case .ok(let login): return login.map { "Signed in as \($0)" } ?? "Reachable"

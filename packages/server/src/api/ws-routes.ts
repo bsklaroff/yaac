@@ -9,7 +9,7 @@ import { findWorkspaceRow } from '#db'
 import { attachPty, type SocketLike, TUNNEL_DIAL_FAILED, attachPortTunnel } from '#runtime/terminals'
 import { attachAcp } from '#runtime/agents'
 import { errorText, serverLog } from '#lib/log'
-import { conversationIdSchema } from '@yaac/shared/types'
+import { conversationIdSchema } from '@yaac/shared/schemas'
 import { ServerError } from '@yaac/shared/errors'
 
 /**
@@ -144,11 +144,9 @@ export function registerWebSocketRoutes(app: Hono<IdentityEnv>, hub: EventHub): 
         // onClose/onError; the guard just skips sends while closing.
         conn = {
           send: (data: string) => { if (raw.readyState === WS_OPEN) raw.send(data) },
+          close: () => raw.close(1011, 'snapshot failed'),
         }
-        hub.add(conn)
-        void hub.sendSnapshotTo(conn).catch(
-          (err: unknown) => serverLog(`[server] events: initial snapshot failed: ${errorText(err)}`),
-        )
+        void hub.add(conn)
       },
       onClose: () => { if (conn) hub.remove(conn) },
       onError: () => { if (conn) hub.remove(conn) },

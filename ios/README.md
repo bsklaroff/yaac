@@ -117,7 +117,11 @@ UserDefaults:
   (a swipe on the selected row) deselects it without forgetting it.
 
 At launch the app probes the selected server and shows its page, or the list
-with the failure above it. Over a connected page the list is a sheet, opened
+with the failure above it. A server connected to from the list loads its page
+out of sight while its row says "Connecting…"; the list, and the page under
+it, give way once the new page says it has something to show, or after 10
+seconds (docs/first-load.md "In a native shell"). The server is saved and
+selected then too, so one whose page will not load changes nothing. Over a connected page the list is a sheet, opened
 from the **Servers** row of the webapp's projects screen, so "Back" uncovers
 the page as it was, its sockets and scroll position intact.
 
@@ -147,9 +151,11 @@ with everything typed into it.
 ## The web view
 
 - **The bridge.** A script injected at document start defines
-  `window.yaacWindow` with `showServers`, `openExternal` and `openPreview`,
-  the three calls the SPA makes of a native shell (`windowApi()` in
-  `packages/frontend/src/lib/platform.ts`). The SPA shows its
+  `window.yaacWindow` with `ready`, `setTheme`, `showServers`, `openExternal`
+  and `openPreview`, the calls the SPA makes of a native shell
+  (`windowApi()` in `packages/frontend/src/lib/platform.ts`), and `theme`,
+  the app's own: whichever server's page sets it, the whole app and every
+  other server's page follow. The SPA shows its
   Servers row (`ServersButton`) only when `showServers` exists, its Preview
   entries only when `openPreview` does, and its window controls only under
   Electron;
@@ -181,8 +187,7 @@ with everything typed into it.
 - **Lifecycle.** iOS suspends a backgrounded app and drops its sockets; the
   SPA reconnects them on `visibilitychange` (`reconnectingSocket`). A page
   whose process iOS killed under memory pressure is reloaded. The default
-  data store keeps each origin's localStorage (theme, selection, mobile
-  screen).
+  data store keeps each origin's localStorage (selection, mobile screen).
 
 ## Previews
 
@@ -259,7 +264,7 @@ xcodebuild test -project ios/Yaac.xcodeproj -scheme Yaac \
 runs `YaacTests`: origin parsing (typed, scanned and linked forms),
 connect against a stubbed network (refused, look-alike and unreachable
 servers are never saved; the selected server cannot be removed; the list
-survives a relaunch), and the URL a preview's tunnel opens. Nothing in this
+and theme survive a relaunch; a switch waits for the next page), and the URL a preview's tunnel opens. Nothing in this
 repo's CI builds the app.
 
 ## Distribute through TestFlight
@@ -289,7 +294,11 @@ On a real iPhone with Tailscale connected, against a `tailnet` server:
 - Scan the same code with the in-app scanner; then a QR of the bare https
   origin.
 - Add a second server by typing its bare host. Switch between them with the
-  projects screen's Servers row; "Back" returns to the page with no reload.
+  projects screen's Servers row: the tapped row says "Connecting…", then the
+  other server's projects appear with nothing in between. "Back" returns to
+  the page with no reload.
+- Choose Dark in one server's settings and switch: the list and the other
+  server are dark too, and still are after a relaunch.
 - Turn Tailscale off and relaunch: the list shows the server as stopped, and
   the error names Tailscale. Turn it on and tap the row: the webapp loads.
 - From a tagged device, or against a `local`-mode server: refused, with the

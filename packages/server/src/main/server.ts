@@ -27,7 +27,8 @@ import { workspaceDriver } from '#drivers/driver'
 import { PACKAGE_ROOT } from '@yaac/shared/paths'
 import { MAX_ATTACHMENT_BYTES } from '@yaac/shared/attachments'
 import type { AccessMode, Delegate, Whoami } from '@yaac/shared/types'
-import { listUsers } from '#db'
+import { getShortcutOverrides, listUsers } from '#db'
+import { isPerson, personId } from '#domain/access'
 import { z } from 'zod'
 import { errorText, serverLog } from '#lib/log'
 import { env } from '@yaac/shared/env'
@@ -35,8 +36,9 @@ import { env } from '@yaac/shared/env'
 export interface ServerAppDeps {
   buildId: string
   /**
-   * Whether startup init (DB open and first-boot migrations) has finished,
-   * reported on `/health` as `ready`. The port and lock exist before init,
+   * Whether startup has finished (DB open, first-boot migrations, and the
+   * running workspaces found and observed), reported on `/health` as
+   * `ready`. The port and lock exist before init,
    * so `yaac server start` waits on this rather than bare liveness.
    * Defaults to always-ready for tests that never open the DB.
    */
@@ -190,7 +192,9 @@ function apiRoutes(
     // has no login until a switch from local gives it one.
     .get('/whoami', async (c) => {
       const users = (await listUsers()).filter((u) => access() === 'local' || u.login !== null)
-      return c.json({ ...c.get('principal'), users } satisfies Whoami)
+      const principal = c.get('principal')
+      const shortcuts = isPerson(principal) ? await getShortcutOverrides(personId(principal)) : {}
+      return c.json({ ...principal, users, shortcuts } satisfies Whoami)
     })
     .post(
       '/feedback',
@@ -211,6 +215,7 @@ function apiRoutes(
             build: z.string().max(100).optional(),
             gitCommit: z.string().max(100).optional(),
           }).optional(),
+          boot: z.record(z.string().max(20), z.number()).optional(),
         }).optional(),
       })),
       async (c) => {

@@ -3,6 +3,7 @@ import { useMutation } from '@tanstack/react-query'
 import { DraftImage } from '#components/DraftImage'
 import { api } from '#lib/api'
 import { imageFiles, useDraftImages } from '#lib/attachments'
+import { bootMarks, type Marks } from '#lib/bootMarks'
 import { AttachImageIcon, FeedbackIcon } from '#lib/icons'
 import { useSnapshotSelect } from '#lib/useSnapshot'
 import { windowApi, type ShellApp } from '#lib/platform'
@@ -46,9 +47,9 @@ export function FeedbackDialog({ open, onOpenChange }: { open: boolean; onOpenCh
   )
 }
 
-/** This webapp build, the browser running it, and the native app around
- *  it if any, sent with each report. */
-function thisClient(): { version?: string; gitCommit?: string; userAgent: string; app?: ShellApp } {
+/** This webapp build, the browser running it, the native app around it if
+ *  any, and how long the page took to load, sent with each report. */
+function thisClient(): { version?: string; gitCommit?: string; userAgent: string; app?: ShellApp; boot: Marks } {
   const { YAAC_VERSION: version, YAAC_GIT_COMMIT: gitCommit } = import.meta.env
   const app = windowApi()?.app
   return {
@@ -56,6 +57,7 @@ function thisClient(): { version?: string; gitCommit?: string; userAgent: string
     ...(gitCommit ? { gitCommit } : {}),
     userAgent: navigator.userAgent,
     ...(app ? { app } : {}),
+    boot: bootMarks(),
   }
 }
 

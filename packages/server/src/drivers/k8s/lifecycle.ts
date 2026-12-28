@@ -54,6 +54,10 @@ export function triggerFor(source: WorkspaceDeltaSource): K8sTrigger {
   return source === 'workspace-pods' ? 'workspaces' : 'units'
 }
 
+/** How long the start waits for the caches' first lists. An API server that
+ *  does not answer must not keep the reconcile loop from starting. */
+const FIRST_LIST_WAIT_MS = 10_000
+
 let clusterCache: ClusterCache | null = null
 let portDetector: PortDetectorManager | null = null
 let stopDiskWatch: (() => void) | null = null
@@ -77,7 +81,9 @@ export async function startK8sDriver(sinks: DriverSinks): Promise<void> {
     const n = await relabelLegacyObjects(legacy)
     if (n > 0) serverLog(`[server] labelled ${String(n)} object(s) with the install id`)
   }
-  await (async () => {
+  // Clients are not kept waiting for it: a registry that does not come up
+  // takes minutes to say so, and the workspace list needs none of it.
+  const bootstrap = (async () => {
     // Before the first build, which a leaked pod's memory reservation
     // could keep from scheduling. Its failure must not skip the rest.
     await deleteLeakedBuilderPods().catch((err: unknown) =>
@@ -129,20 +135,28 @@ export async function startK8sDriver(sinks: DriverSinks): Promise<void> {
     }
     sinks.trigger(triggerFor(source))
   })
-  cache.start()
+  const seeded = cache.start()
   setActiveClusterCache(cache)
   stopDiskWatch = watchNodeDisks(sinks.trigger)
   stopAgentWatch = watchMountd()
   // In the background: each waits on a rollout, and nothing here needs it.
-  void proxyClient.rollIfStale()
+  // Their images come from the registry.
+  void bootstrap.then(() => proxyClient.rollIfStale())
     .catch((err: unknown) => serverLog(`[server] proxy redeploy failed: ${String(err)}`))
   // On this server's build, which mountd must report for its node to
   // take starts (docs/generic-workspace-pods.md "Server restarts and
   // upgrades").
-  void ensureMountd()
+  void bootstrap.then(() => ensureMountd())
     .catch((err: unknown) => serverLog(`[server] mountd rollout failed: ${String(err)}`))
 
-  sinks.attached()
+  // With the lists in, the status watchers have been told of every running
+  // workspace.
+  await Promise.race([seeded, new Promise<void>((resolve) => { setTimeout(resolve, FIRST_LIST_WAIT_MS).unref() })])
+  // Neither is said once the driver has been stopped meanwhile.
+  if (clusterCache !== cache) return
+  sinks.listed()
+  await bootstrap
+  if (clusterCache === cache) sinks.attached()
 }
 
 /** See `WorkspaceDriver.stop`. */

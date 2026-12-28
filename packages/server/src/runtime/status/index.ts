@@ -39,6 +39,7 @@ export {
   readWorkspaceWindows,
   type ObservedWindow,
 } from './status-store'
+export { beginSettling, isSettling, workspacesListed } from './settling'
 export {
   reconnectStatusWatcher,
   StatusWatcherManager,

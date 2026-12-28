@@ -1,18 +1,22 @@
-import React from 'react'
+import React, { lazy, Suspense } from 'react'
 import ReactDOM from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import '@fontsource-variable/geist'
 import '@fontsource-variable/geist-mono'
 import App from './App'
-import { CatalogPage } from '#catalog/CatalogPage'
 import { ErrorBoundary } from '#components/ErrorBoundary'
 import './index.css'
 
+const CatalogPage = lazy(() => import('#catalog/CatalogPage').then((m) => ({ default: m.CatalogPage })))
+
 // Queries are refreshed by explicit invalidation after the writes that
-// change them, so React Query never refetches on its own.
+// change them, so React Query never refetches on its own. It asks whether
+// or not the machine is online, since the server may be this machine.
 const queryClient = new QueryClient({
   defaultOptions: {
+    mutations: { networkMode: 'always' },
     queries: {
+      networkMode: 'always',
       staleTime: Infinity,
       gcTime: Infinity,
       refetchOnWindowFocus: false,
@@ -41,7 +45,7 @@ ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
     <QueryClientProvider client={queryClient}>
       <ErrorBoundary>
         {/* `?catalog` shows the component catalog instead of the app. */}
-        {new URLSearchParams(window.location.search).has('catalog') ? <CatalogPage /> : <App />}
+        {new URLSearchParams(window.location.search).has('catalog') ? <Suspense><CatalogPage /></Suspense> : <App />}
       </ErrorBoundary>
     </QueryClientProvider>
   </React.StrictMode>,

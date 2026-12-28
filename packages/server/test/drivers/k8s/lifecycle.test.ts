@@ -13,9 +13,15 @@ import type { DriverSinks, RuntimeHandle } from '#drivers/contract'
 
 const order: string[] = []
 const onDeltaHandlers: Array<(source: string) => void> = []
+/** What the caches' first lists wait on. */
+let firstLists: Promise<void>
 const cacheStub = {
   onDelta: (fn: (source: string) => void) => { onDeltaHandlers.push(fn) },
-  start: () => { order.push('cache.start') },
+  start: async () => {
+    order.push('cache.start')
+    await firstLists
+    order.push('cache.seeded')
+  },
   stop: () => { order.push('cache.stop') },
   workspacePods: () => [{ workspaceId: 'w1', projectId: 'demo', jobName: 'yaac-w1' }],
 }
@@ -63,12 +69,14 @@ function sinks(): DriverSinks {
     trigger: (s) => { order.push(`trigger:${s}`); reported.triggers.push(s) },
     workspacesChanged: (w) => { reported.workspaces.push(w) },
     recover: async () => { order.push('recover'); await Promise.resolve() },
+    listed: () => { order.push('listed') },
     attached: () => { order.push('attached') },
   }
 }
 
 beforeEach(() => {
   order.length = 0
+  firstLists = Promise.resolve()
   onDeltaHandlers.length = 0
   reported = { triggers: [], workspaces: [] }
 })
@@ -84,16 +92,56 @@ describe('startK8sDriver', () => {
 
     // Recovery rebuilds what the last server left running, so it needs the
     // cluster bootstrapped first and must finish before deltas start.
-    // `attached` comes last, so the reconcile loop never starts early.
+    // `listed` waits for the caches' first lists, so no client is told a
+    // partial set, and `attached`, which starts the reconcile loop, is last.
     expect(order.indexOf('bootstrap')).toBeLessThan(order.indexOf('recover'))
     expect(order.indexOf('recover')).toBeLessThan(order.indexOf('cache.start'))
-    expect(order.indexOf('cache.start')).toBeLessThan(order.indexOf('attached'))
+    expect(order.indexOf('recover')).toBeLessThan(order.indexOf('cache.seeded'))
+    expect(order.indexOf('cache.seeded')).toBeLessThan(order.indexOf('listed'))
+    expect(order.indexOf('listed')).toBeLessThan(order.indexOf('attached'))
     // An upgrade rolls the proxy and mountd at once rather than at
     // the next launch, and the server starts reading the agents' reports,
     // which decide the nodes a start may use.
     expect(order).toContain('proxy.roll')
     expect(order).toContain('agent.ensure')
     expect(order.indexOf('agent.watch')).toBeLessThan(order.indexOf('attached'))
+  })
+
+  it('tells clients the list while the registry is still coming up, and starts what needs it only then', async () => {
+    let registryUp!: () => void
+    vi.mocked(ensureMainRegistry).mockReturnValueOnce(new Promise((resolve) => { registryUp = resolve }))
+    const attaching = startK8sDriver(sinks())
+    await vi.waitFor(() => { expect(order).toContain('listed') })
+    // The queue launches from the registry's images, and the rollouts pull them.
+    for (const later of ['attached', 'proxy.roll', 'agent.ensure']) expect(order).not.toContain(later)
+
+    registryUp()
+    await attaching
+    for (const later of ['attached', 'proxy.roll', 'agent.ensure']) expect(order).toContain(later)
+  })
+
+  it('attaches without the first lists when they do not come, unless it was stopped meanwhile', async () => {
+    vi.useFakeTimers()
+    try {
+      firstLists = new Promise(() => {})
+      const attaching = startK8sDriver(sinks())
+      await vi.advanceTimersByTimeAsync(9_999)
+      expect(order).not.toContain('attached')
+      await vi.advanceTimersByTimeAsync(1)
+      await attaching
+      expect(order).toContain('attached')
+
+      order.length = 0
+      const stopped = startK8sDriver(sinks())
+      await vi.advanceTimersByTimeAsync(5_000)
+      stopK8sDriver()
+      await vi.advanceTimersByTimeAsync(5_000)
+      await stopped
+      expect(order).not.toContain('listed')
+      expect(order).not.toContain('attached')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('attaches without waiting on mountd\'s rollout, and survives its failure', async () => {

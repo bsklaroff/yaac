@@ -16,7 +16,7 @@ import {
   projectDir,
   workspaceDir,
 } from '@yaac/shared/project-paths'
-import { conversationIdSchema } from '@yaac/shared/types'
+import { conversationIdSchema } from '@yaac/shared/schemas'
 import { openRoot, type ConfinedRoot } from '#lib/confined-fs'
 import {
   applyWorkspaceEvent,

@@ -1,5 +1,5 @@
 import type { EndpointModel } from '#tool-providers'
-import { endpointModelsSchema } from '#types'
+import { endpointModelsSchema } from '#schemas'
 
 /**
  * How a custom endpoint's fetched model list differs from the stored one,

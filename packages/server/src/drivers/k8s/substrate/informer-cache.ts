@@ -73,6 +73,7 @@ export class InformerCache<T> {
   private informer: InformerLike | null = null
   private stopped = true
   private seeded = false
+  private onSeeded = (): void => {}
   private connected = false
   private startedAtMs = 0
   private restartTimer: NodeJS.Timeout | null = null
@@ -112,7 +113,8 @@ export class InformerCache<T> {
     return this.seeded && this.connected
   }
 
-  start(): void {
+  /** Resolves once a first list has succeeded. */
+  start(): Promise<void> {
     this.stopped = false
     const informer = this.deps.makeInformerFn(
       this.deps.path, this.deps.listFn, this.deps.labelSelector)
@@ -124,9 +126,11 @@ export class InformerCache<T> {
     informer.on('error', (err) => this.onError(err))
     // Seed via our own relist so `items()` works even if the watch is
     // broken.
+    const seeded = new Promise<void>((resolve) => { this.onSeeded = resolve })
     void this.relist()
     this.startInformer()
     this.relistTimer = setInterval(() => void this.relist(), this.deps.relistIntervalMs)
+    return seeded
   }
 
   stop(): void {
@@ -157,6 +161,8 @@ export class InformerCache<T> {
     this.restartTimer = setTimeout(() => {
       this.restartTimer = null
       this.startInformer()
+      // What broke the watch likely failed the first list too.
+      if (!this.seeded) void this.relist()
     }, this.backoffMs)
     this.backoffMs = Math.min(this.backoffMs * 2, this.deps.maxRestartDelayMs)
   }
@@ -208,6 +214,7 @@ export class InformerCache<T> {
     this.cache.clear()
     for (const [key, item] of next) this.cache.set(key, item)
     this.seeded = true
+    this.onSeeded()
     if (changed) this.notify()
   }
 }

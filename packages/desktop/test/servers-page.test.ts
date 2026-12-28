@@ -107,6 +107,20 @@ describe('serversPageHtml', () => {
     expect(html).not.toContain('name="token"')
   })
 
+  it('before this Mac\'s installs are read, says it is looking rather than that anything is missing', () => {
+    const boot = serversPageHtml({
+      error: { title: 'No yaac server selected' }, targets: { current: null, saved: [] }, local: NOTHING_READ, reading: true, tailnet: true,
+    })
+    expect(boot).toContain('<h1>Servers</h1>')
+    expect(boot).toContain('Looking for this Mac’s servers…')
+    expect(boot).not.toContain('No servers configured yet.')
+    expect(boot).not.toContain('No yaac server selected')
+    // A failure to reach a saved server is one either way.
+    const failed = serversPageHtml({ ...STATE, reading: true })
+    expect(failed).toContain('Could not connect to http://127.0.0.1:8787')
+    expect(failed).toContain('Looking for this Mac’s servers…')
+  })
+
   it('drives the preload bridge, not IPC of its own', () => {
     const html = serversPageHtml(STATE)
     expect(html).toContain('window.yaacServer')
@@ -266,7 +280,7 @@ describe('serversPageUrl', () => {
 /** The page's inline script, run against jsdom and a stub preload bridge. */
 describe('serversPageHtml (running in a document)', () => {
   interface Calls {
-    switchTo: unknown[]; addRemote: unknown[][]; removed: unknown[]; disconnects: number; back: number
+    switchTo: unknown[]; addRemote: unknown[][]; cancelledConnects: number; removed: unknown[]; disconnects: number; back: number
     started: unknown[]; stopped: unknown[]; setups: unknown[]; cancels: number
   }
 
@@ -278,7 +292,7 @@ describe('serversPageHtml (running in a document)', () => {
   function mount(state: ServersPageState, outcome: unknown = { ok: false, error: 'cannot reach it' }) {
     polled = state.local
     const calls: Calls = {
-      switchTo: [], addRemote: [], removed: [], disconnects: 0, back: 0, started: [], stopped: [], setups: [], cancels: 0,
+      switchTo: [], addRemote: [], cancelledConnects: 0, removed: [], disconnects: 0, back: 0, started: [], stopped: [], setups: [], cancels: 0,
     }
     const w = window as unknown as Record<string, unknown>
     w.yaacServer = {
@@ -289,6 +303,10 @@ describe('serversPageHtml (running in a document)', () => {
       addRemote: (url: string) => {
         calls.addRemote.push([url])
         return Promise.resolve(outcome)
+      },
+      cancelConnect: () => {
+        calls.cancelledConnects += 1
+        return Promise.resolve()
       },
       remove: (sel: unknown) => {
         calls.removed.push(sel)
@@ -349,14 +367,26 @@ describe('serversPageHtml (running in a document)', () => {
     expect(calls.switchTo).toEqual([{ url: 'https://b.ts.net' }])
     expect(document.getElementById('status')?.textContent).toContain('cannot reach it')
     expect(row?.disabled).toBe(false)
+    expect(row?.textContent).toBe('Connect')
+    expect(row?.closest('li')?.textContent).not.toContain('Connecting…')
   })
 
-  it('a successful Connect leaves "Connecting…" up — the shell relands the window', async () => {
+  it('a Connect says so on its row and becomes a Cancel, until the shell moves the window', async () => {
     const calls = mount(STATE, { ok: true })
-    document.querySelector<HTMLButtonElement>('button.connect')?.click()
+    const button = document.querySelector<HTMLButtonElement>('button.connect[data-url="https://b.ts.net"]')!
+    button.click()
     await settle()
     expect(calls.switchTo).toHaveLength(1)
-    expect(document.getElementById('status')?.textContent).toContain('Connecting…')
+    expect(button.closest('li')?.textContent).toContain('Connecting…')
+    // Everything else waits.
+    expect([...document.querySelectorAll('button')].filter((b) => !b.disabled && b.id !== 'run-cancel')).toEqual([button])
+    expect(button.textContent).toBe('Cancel')
+
+    button.click()
+    expect(calls.cancelledConnects).toBe(1)
+    expect(calls.switchTo).toHaveLength(1)
+    // The shell renders the page again once it has given up.
+    expect(button.disabled).toBe(true)
   })
 
   it('the add form passes the origin, and refuses an empty one itself', async () => {

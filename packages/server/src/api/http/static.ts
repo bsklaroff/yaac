@@ -27,7 +27,8 @@ export function spaCsp(html: string): string {
 /**
  * Serve the built SPA bundle from `frontendDir`:
  *   GET /            → index.html (CSP, no cache)
- *   GET /assets/...  → hashed assets (immutable, long cache)
+ *   GET /assets/...  → hashed assets (immutable, long cache), as the build's
+ *                      `.br` beside each when the request accepts brotli
  * `serveStatic` refuses `..` paths, so a request can't escape the bundle.
  */
 export function registerStaticRoutes<E extends Env>(app: Hono<E>, frontendDir: string): void {
@@ -47,5 +48,5 @@ export function registerStaticRoutes<E extends Env>(app: Hono<E>, frontendDir: s
   app.get('/assets/*', async (c, next) => {
     await next()
     if (c.res.ok) c.res.headers.set('Cache-Control', 'public, max-age=31536000, immutable')
-  }, serveStatic({ root: frontendDir }))
+  }, serveStatic({ root: frontendDir, precompressed: true }))
 }

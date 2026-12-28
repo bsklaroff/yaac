@@ -14,6 +14,7 @@ import { activeImageBuilds } from '#domain/images'
 import { workspaceDriver } from '#drivers/driver'
 import { planUsageForSnapshot } from '#domain/auth'
 import { feedbackHost } from '#domain/feedback'
+import { isSettling } from '#runtime/status'
 import { errorText, serverLog } from '#lib/log'
 import { previewed, withPreviews } from '#api/prompt-previews'
 import type { ServerEvent, ServerSnapshot } from '@yaac/shared/types'
@@ -21,9 +22,13 @@ import type { ServerEvent, ServerSnapshot } from '@yaac/shared/types'
 /** When this module loaded, which is when the server started. */
 const STARTED_AT_MS = Date.now()
 
+/** A snapshot build slower than this is logged: every page load waits on one. */
+const SLOW_BUILD_MS = 500
+
 /** Minimal surface the hub needs from a WebSocket connection. */
 export interface WsLike {
   send(data: string): void
+  close(): void
 }
 
 /**
@@ -31,6 +36,8 @@ export interface WsLike {
  * data the HTTP reads return, in one message.
  */
 export async function buildSnapshot(): Promise<ServerSnapshot> {
+  // Read before the rows, so rows read while it was settling say so.
+  const settling = isSettling()
   const rows = Promise.all([listActiveWorkspaces(), listHeldWorkspaces()])
     .then(([active, held]) => ({ active, held, provisioning: listProvisioning() }))
   // Shared by the project and group summaries. A stop is recorded before its
@@ -67,6 +74,7 @@ export async function buildSnapshot(): Promise<ServerSnapshot> {
     driver: workspaceDriver().kind,
     feedbackHost: feedbackHost(),
     startedAtMs: STARTED_AT_MS,
+    settling,
     workspaces: active.workspaces.filter((w) => !hidden.has(w.workspaceId)).map(withPreviews),
     workspaceGroups,
     stale: active.stale,
@@ -89,11 +97,12 @@ export async function buildSnapshot(): Promise<ServerSnapshot> {
  * Fan-out hub for the `/events` stream: holds every open connection and
  * pushes snapshots to them. It is the only consumer of `#lib/notify`, which
  * every store the snapshot reads emits on change (docs/layered-server.md).
- * Snapshots are broadcast only when they differ from the last one sent.
+ * Each connection gets a snapshot when it opens, then only those that differ
+ * from the last one it was sent.
  */
 export class EventHub {
-  private readonly conns = new Set<WsLike>()
-  private lastSerialized: string | null = null
+  /** Each connection, with the last frame it was sent. */
+  private readonly conns = new Map<WsLike, string | null>()
   private readonly build: () => Promise<ServerSnapshot>
   /** A build is running; concurrent publishes fold into `publishAgain`. */
   private publishing = false
@@ -104,8 +113,11 @@ export class EventHub {
     this.build = build
   }
 
-  add(ws: WsLike): void {
-    this.conns.add(ws)
+  /** Add a connection and send it the current snapshot, through the same
+   *  serialized builds as every later one. */
+  add(ws: WsLike): Promise<void> {
+    this.conns.set(ws, null)
+    return this.publishSnapshot()
   }
 
   remove(ws: WsLike): void {
@@ -116,21 +128,14 @@ export class EventHub {
     return this.conns.size
   }
 
-  /** Send the current snapshot to a single connection (on connect). */
-  async sendSnapshotTo(ws: WsLike): Promise<void> {
-    const snapshot = await this.build()
-    ws.send(JSON.stringify({ type: 'snapshot', data: snapshot } satisfies ServerEvent))
-  }
-
   /**
-   * Rebuild the snapshot and broadcast it if it changed since the last
-   * broadcast. No-op when nothing is connected.
+   * Rebuild the snapshot and send it to each connection it is news to.
+   * No-op when nothing is connected.
    *
    * Builds never run concurrently: two in flight could resolve out of order
-   * and leave clients (and `lastSerialized`) on stale state until the next
-   * notify. A publish that arrives mid-build makes the running build loop
-   * once more, so a burst of notifies coalesces instead of costing one
-   * rebuild each.
+   * and leave clients on stale state until the next notify. A publish that
+   * arrives mid-build makes the running build loop once more, so a burst of
+   * notifies coalesces instead of costing one rebuild each.
    */
   async publishSnapshot(): Promise<void> {
     if (this.publishing) {
@@ -151,22 +156,28 @@ export class EventHub {
   private async buildAndBroadcast(): Promise<void> {
     if (this.conns.size === 0) return
     let snapshot: ServerSnapshot
+    const started = performance.now()
     try {
       snapshot = await this.build()
     } catch (err) {
       serverLog(`[server] events: snapshot build failed: ${errorText(err)}`)
+      // One still waiting for its first frame would wait until something
+      // changes; closed, its client retries.
+      for (const [ws, last] of [...this.conns]) {
+        if (last !== null) continue
+        this.conns.delete(ws)
+        ws.close()
+      }
       return
     }
+    const tookMs = performance.now() - started
+    if (tookMs > SLOW_BUILD_MS) serverLog(`[server] events: snapshot build took ${tookMs.toFixed(0)}ms`)
     const serialized = JSON.stringify({ type: 'snapshot', data: snapshot } satisfies ServerEvent)
-    if (serialized === this.lastSerialized) return
-    this.lastSerialized = serialized
-    this.broadcast(serialized)
-  }
-
-  private broadcast(serialized: string): void {
-    for (const ws of this.conns) {
+    for (const [ws, last] of [...this.conns]) {
+      if (last === serialized) continue
       try {
         ws.send(serialized)
+        this.conns.set(ws, serialized)
       } catch (err) {
         serverLog(`[server] events: send failed, dropping conn: ${errorText(err)}`)
         this.conns.delete(ws)

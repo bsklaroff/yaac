@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { screen, fireEvent, waitFor, within } from '@testing-library/react'
 import type { Whoami } from '@yaac/shared/types'
-import { SettingsDialog } from '#components/SettingsButton'
+import { SettingsDialog } from '#components/SettingsDialog'
 import { useUiStore } from '#lib/store'
 import { TEST_USER_ID, mockFetch, renderWithClient, serverError, testQueryClient } from './harness'
 
@@ -12,6 +12,7 @@ import { TEST_USER_ID, mockFetch, renderWithClient, serverError, testQueryClient
 
 const whoami = (myRole: 'admin' | 'member'): Whoami => ({
   kind: 'tailnet', userId: TEST_USER_ID, login: 'me@x.com', name: 'Me',
+  shortcuts: {},
   users: [
     { id: TEST_USER_ID, login: 'me@x.com', name: 'Me', role: myRole },
     { id: 'u-ada', login: 'ada@x.com', name: 'Ada', role: 'member' },
