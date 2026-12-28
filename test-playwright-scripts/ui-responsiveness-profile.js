@@ -30,11 +30,10 @@
  * Chromium did not run it on its compositor, if it did not (the trace's
  * `compositeFailed` bits, named in Chromium's compositor_animations.h, and
  * the properties it could not composite). Some Chromium versions record
- * nothing for an animation they composite, and none does for one that
- * starts paused. An animation the compositor runs costs the main
- * thread nothing; any other costs it a frame every time the screen
- * refreshes. Tracing has a cost of its own, so compare a TRACE run only
- * with another.
+ * nothing for an animation they composite. An animation the compositor
+ * runs costs the main thread nothing; any other costs it a frame every
+ * time the screen refreshes. Tracing has a cost of its own, so compare a
+ * TRACE run only with another.
  *
  * Numbers are from headless Chromium on the machine that runs the script,
  * so compare the states with each other, not with a desktop browser.
