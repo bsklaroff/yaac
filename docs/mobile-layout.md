@@ -151,6 +151,10 @@ from `window.visualViewport`.
   user's. So the hook publishes `0` while `scale` is above 1.01. The margin
   exists because a browser may leave `scale` slightly off 1 after a pinch, and
   a strict `> 1` would switch the keyboard fix off for good.
+- **Home indicator.** iOS keeps reporting the indicator's inset while the
+  keyboard is over it, which would leave an empty strip above the keyboard.
+  The hook publishes the height the keyboard covers as `--app-covered`, and
+  `safe-area-inset` takes it off the bottom inset.
 
 A fixed root is not a containing block for fixed descendants (only transforms
 and similar create one), so overlays still position against the viewport.
@@ -250,16 +254,19 @@ stops a glide, and that touch's touchend is canceled so it is not also a tap.
 
 ## Chrome
 
-The viewport meta sets `viewport-fit=cover`, and the shell's container has
-`safe-area-inset` in both layouts, so screens inside it clear the notch and
-home indicator. Both layouts need it because a notched phone in landscape is
-wider than `md` and gets the desktop layout. The insets are transparent
-borders, not padding: the phone's screens are `absolute inset-0`, which an
-element's padding would not push in but its border does. The top border is
-6px short of the inset: the mobile top bars are 48px tall around 36px
-controls, and the full-screen dialogs below are padded, so their empty top
-edge may sit in the safe area while their controls start at its line. Off a
-notched device every inset is 0.
+The viewport meta sets `viewport-fit=cover`, and `safe-area-inset` keeps
+content clear of the notch and home indicator. Each phone screen has it, and
+so does the shell's container in the desktop layout, which a notched phone
+gets in landscape (it is wider than `md`). The insets are transparent
+borders, which an element's background paints under, so each screen's own
+colour reaches the display's edges instead of ending in a strip of the
+shell's. The top border is 6px short of the inset: the mobile top bars are
+48px tall around 36px controls, and the full-screen dialogs below are padded,
+so their empty top edge may sit in the safe area while their controls start
+at its line. The bottom border is 12px short, the space under the chat
+composer, so the two do not add up to a gap. It keeps at least 16px, since the
+indicator covers 8–13px from the edge: portrait's 34px inset becomes 22px, and
+landscape's 21px becomes 16px. Off a notched device every inset is 0.
 
 Dialogs are portaled to `<body>`, outside the shell, so `Modal`'s large
 variants clear the insets themselves: full screen they take the same

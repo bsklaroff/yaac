@@ -31,6 +31,8 @@ afterEach(() => {
   window.matchMedia = realMatchMedia
   document.documentElement.style.removeProperty('--app-height')
   document.documentElement.style.removeProperty('--app-top')
+  document.documentElement.style.removeProperty('--app-covered')
+  vi.restoreAllMocks()
 })
 
 /** A pane skips focusing itself on a phone-sized viewport, and on a
@@ -124,6 +126,20 @@ describe('useVisualViewportHeight', () => {
     expect(document.documentElement.style.getPropertyValue('--app-top')).toBe('0px')
   })
 
+  it('publishes how much the keyboard covers, which neither a slide nor a zoom changes', () => {
+    vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(844)
+    const change = stubVisualViewport(844)
+    renderHook(() => useVisualViewportHeight(true))
+    const covered = (): string => document.documentElement.style.getPropertyValue('--app-covered')
+    expect(covered()).toBe('0px')
+
+    act(() => change({ height: 500, offsetTop: 344 }))
+    expect(covered()).toBe('344px')
+
+    act(() => change({ height: 422, offsetTop: 200, scale: 2 }))
+    expect(covered()).toBe('0px')
+  })
+
   it('leaves a pinch-zoomed pan alone — that one is the user looking around', () => {
     const change = stubVisualViewport(844)
     renderHook(() => useVisualViewportHeight(true))
@@ -147,6 +163,7 @@ describe('useVisualViewportHeight', () => {
     renderHook(() => useVisualViewportHeight(false))
     expect(document.documentElement.style.getPropertyValue('--app-height')).toBe('')
     expect(document.documentElement.style.getPropertyValue('--app-top')).toBe('')
+    expect(document.documentElement.style.getPropertyValue('--app-covered')).toBe('')
   })
 
   it('clears the property when the shell stops being mobile', () => {
